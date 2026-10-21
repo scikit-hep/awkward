@@ -84,6 +84,7 @@ from awkward.operations.ak_run_lengths import *
 from awkward.operations.ak_singletons import *
 from awkward.operations.ak_softmax import *
 from awkward.operations.ak_sort import *
+from awkward.operations.ak_stack import *
 from awkward.operations.ak_std import *
 from awkward.operations.ak_strings_astype import *
 from awkward.operations.ak_sum import *
@@ -118,6 +119,7 @@ from awkward.operations.ak_top_k_values import *
 from awkward.operations.ak_transform import *
 from awkward.operations.ak_type import *
 from awkward.operations.ak_unflatten import *
+from awkward.operations.ak_unstack import *
 from awkward.operations.ak_unzip import *
 from awkward.operations.ak_validity_error import *
 from awkward.operations.ak_values_astype import *
