@@ -52,7 +52,7 @@ class KernelReducer(Reducer):
     @classmethod
     def _length_for_kernel(cls, type: DTypeLike, length: ShapeItem) -> ShapeItem:
         # Complex types are implemented as double-wide arrays
-        return 2 * length if type in (np.complex128, np.complex64) else length
+        return 2 * length if np.dtype(type).kind == "c" else length
 
     @classmethod
     def _dtype_for_kernel(cls, dtype: DTypeLike) -> DTypeLike:
@@ -63,6 +63,8 @@ class KernelReducer(Reducer):
             return np.dtype(np.float64)
         elif dtype == np.complex64:
             return np.dtype(np.float32)
+        elif dtype.kind == "c":
+            return np.dtype("longdouble")
         else:
             return dtype
 
@@ -151,7 +153,7 @@ class ArgMin(KernelReducer):
         assert isinstance(array, ak.contents.NumpyArray)
         kernel_array_data = array.data.view(self._dtype_for_kernel(array.dtype))
         result = array.backend.nplike.empty(outlength, dtype=np.int64)
-        if array.dtype.type in (np.complex128, np.complex64):
+        if array.dtype.kind == "c":
             assert offsets.nplike is array.backend.nplike
             array.backend.maybe_kernel_error(
                 array.backend[
@@ -212,7 +214,7 @@ class ArgMax(KernelReducer):
         assert isinstance(array, ak.contents.NumpyArray)
         kernel_array_data = array.data.view(self._dtype_for_kernel(array.dtype))
         result = array.backend.nplike.empty(outlength, dtype=np.int64)
-        if array.dtype.type in (np.complex128, np.complex64):
+        if array.dtype.kind == "c":
             assert offsets.nplike is array.backend.nplike
             array.backend.maybe_kernel_error(
                 array.backend[
@@ -397,7 +399,7 @@ class Sum(KernelReducer):
                 result = array.backend.nplike.astype(result, self._dtype)
             return ak.contents.NumpyArray(result, backend=array.backend)
         else:
-            is_complex = array.dtype.type in (np.complex128, np.complex64)
+            is_complex = array.dtype.kind == "c"
             # A forced float accumulator (self._dtype) sums directly into that
             # dtype via awkward_reduce_sum_<out>_<in>_64 -- no promoted input
             # copy. Not applied to complex, datetime, or timedelta (kinds c/M/m),
@@ -406,7 +408,9 @@ class Sum(KernelReducer):
             use_forced = self._dtype is not None and array.dtype.kind not in "cmM"
             kernel_array_data = array.data.view(self._dtype_for_kernel(array.dtype))
             result_dtype = (
-                self._dtype
+                np.result_type(self._dtype, array.dtype)
+                if use_forced and array.dtype.kind == "f"
+                else self._dtype
                 if use_forced
                 else self._promote_integer_rank(kernel_array_data.dtype)
             )
@@ -469,7 +473,12 @@ class AxisNoneSum(Sum):
         nplike = array.backend.nplike
         reduce_fn = getattr(nplike, self.name)
         if self._dtype is not None and array.dtype.kind != "c":
-            result_scalar = reduce_fn(array.data, axis=None, dtype=self._dtype)
+            dtype = (
+                np.result_type(self._dtype, array.dtype)
+                if array.dtype.kind == "f"
+                else self._dtype
+            )
+            result_scalar = reduce_fn(array.data, axis=None, dtype=dtype)
         else:
             result_scalar = reduce_fn(array.data, axis=None)
         result_array = nplike.reshape(nplike.asarray(result_scalar), (1,))
@@ -719,7 +728,7 @@ class Prod(KernelReducer):
                 self._length_for_kernel(array.dtype.type, outlength),
                 dtype=self._promote_integer_rank(kernel_array_data.dtype),
             )
-            if array.dtype.type in (np.complex128, np.complex64):
+            if array.dtype.kind == "c":
                 assert offsets.nplike is array.backend.nplike
                 array.backend.maybe_kernel_error(
                     array.backend[
@@ -773,7 +782,7 @@ class Any(KernelReducer):
         kernel_array_data = array.data.view(self._dtype_for_kernel(array.dtype))
         result = array.backend.nplike.empty(outlength, dtype=np.bool_)
 
-        if array.dtype.type in (np.complex128, np.complex64):
+        if array.dtype.kind == "c":
             assert offsets.nplike is array.backend.nplike
             array.backend.maybe_kernel_error(
                 array.backend[
@@ -823,7 +832,7 @@ class All(KernelReducer):
         kernel_array_data = array.data.view(self._dtype_for_kernel(array.dtype))
         result = array.backend.nplike.empty(outlength, dtype=np.bool_)
 
-        if array.dtype.type in (np.complex128, np.complex64):
+        if array.dtype.kind == "c":
             assert offsets.nplike is array.backend.nplike
             array.backend.maybe_kernel_error(
                 array.backend[
@@ -926,7 +935,7 @@ class Min(KernelReducer):
                 self._length_for_kernel(array.dtype.type, outlength),
                 dtype=kernel_array_data.dtype,
             )
-            if array.dtype.type in (np.complex128, np.complex64):
+            if array.dtype.kind == "c":
                 assert offsets.nplike is array.backend.nplike
                 array.backend.maybe_kernel_error(
                     array.backend[
@@ -1064,7 +1073,7 @@ class Max(KernelReducer):
                 self._length_for_kernel(array.dtype.type, outlength),
                 dtype=kernel_array_data.dtype,
             )
-            if array.dtype.type in (np.complex128, np.complex64):
+            if array.dtype.kind == "c":
                 assert offsets.nplike is array.backend.nplike
                 array.backend.maybe_kernel_error(
                     array.backend[
