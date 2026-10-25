@@ -2317,6 +2317,20 @@ def awkward_RegularArray_rpad_and_clip_axis1(toindex, target, size, length):
     toindex[: length * target] = cp.where(j < shorter, i * dtype(size) + j, dtype(-1))
 
 
+# IS NOT USED (keep for archive). Takes too long to check for error cases.
+# Normalizes indices for a regular array of size `size`:
+# adds size to negative values, then checks bounds.
+# Raises ValueError immediately if any index is still out of [0, size).
+#
+# Example (size=5): fromarray=[-1, 2, 0] → toarray=[4, 2, 0]
+def awkward_RegularArray_getitem_next_array_regularize(
+    toarray, fromarray, lenarray, size
+):
+    from awkward._connect.cuda import _regulararray
+
+    return _regulararray.regularize(toarray, fromarray, lenarray, size)
+
+
 # Builds a gather index for selecting one element per row from a RegularArray.
 # A RegularArray stores `length` rows of exactly `size` elements in a flat buffer,
 # so row i occupies flat positions [i*size, (i+1)*size).
@@ -4104,22 +4118,17 @@ def awkward_UnionArray_validity(tags, index, length, numcontents, lencontents):
     )
 
 
-def awkward_ListOffsetArray_reduce_nonlocal_outstartsstops_64(
-    outstarts, outstops, distincts, lendistincts, outlength
-):
-    if outlength == 0:
-        return
-    if lendistincts == 0:
-        outstarts[:outlength] = 0
-        outstops[:outlength] = 0
-        return
+def awkward_RegularArray_reduce_local_nextparents_64(nextparents, size, length):
+    from awkward._connect.cuda import _regulararray
 
-    maxcount = lendistincts // outlength
-    starts = cp.arange(outlength, dtype=cp.int64) * maxcount
-    # Stops extend to the last present slot, not the number of present slots:
-    # holes within a group must retain their coordinates, as in the reference.
-    columns = cp.arange(1, maxcount + 1, dtype=cp.int64)
-    present = distincts[:lendistincts].reshape(outlength, maxcount) != -1
-    last = cp.max(cp.where(present, columns, 0), axis=1)
-    outstarts[:outlength] = starts
-    outstops[:outlength] = starts + last
+    return _regulararray.local_parents(nextparents, size, length)
+
+
+def awkward_RegularArray_combinations_64(
+    tocarry, toindex, fromindex, n, replacement, size, length
+):
+    from awkward._connect.cuda import _regulararray
+
+    return _regulararray.combinations(
+        tocarry, toindex, fromindex, n, replacement, size, length
+    )
