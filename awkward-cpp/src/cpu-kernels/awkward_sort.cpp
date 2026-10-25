@@ -3,7 +3,6 @@
 #define FILENAME(line) FILENAME_FOR_EXCEPTIONS_C("src/cpu-kernels/awkward_sort.cpp", line)
 
 #include "awkward/kernels.h"
-#include "awkward/numeric-sort.h"
 #include "awkward/kernel-utils.h"
 
 #include <algorithm>
