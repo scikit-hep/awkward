@@ -60,7 +60,7 @@ ERROR awkward_sort(
   }
 
   // In the offsets representation, the number of elements to copy out is
-  // the final offset. Values before the first segment are copied unchanged.
+  // simply the end of the last bin (offsets[0] == 0 by contract).
   // The output suffix beyond that boundary is intentionally left untouched.
   int64_t total = (offsetslength > 0) ? offsets[offsetslength - 1] : 0;
   int64_t copy_length = (total < length) ? total : length;

@@ -4172,17 +4172,11 @@ kernels:
           - {name: ascending, type: "bool", dir: in, role: ListArray-replacement}
           - {name: stable, type: "bool", dir: in, role: ListArray-replacement}
     description: >-
-      For nondecreasing offsets in [0, length], sort each segment
+      For normalized, nondecreasing offsets in [0, length], sort each segment
       and return segment-local indices. Only the first offsetslength entries
       of the offsets buffer are used. Offsets may cover less than length;
-      uncovered prefix and suffix carry entries retain their initial global
-      identity indices. The first offset need not be zero.
+      uncovered carry entries retain their initial global identity indices.
       Empty or zero-coverage offsets still initialize the full carry.
-      Negative length/count, negative offsets, offsets exceeding length,
-      or decreasing offsets raise an error before any
-      output writes, in that validation order at the first invalid offset.
-      Backing buffers must contain the declared counts; their allocation size
-      is a caller precondition, not encoded in the C ABI.
     definition: |
       def _validate_sort_offsets(offsets, offsetslength, length):
           if length < 0:
@@ -4200,8 +4194,8 @@ kernels:
       def awkward_argsort(
         toptr, fromptr, length, offsets, offsetslength, ascending, stable
       ):
-          _validate_sort_offsets(offsets, offsetslength, length)
           result = list(range(length))
+          indices = list(range(length))
           for i in range(offsetslength - 1):
               sub_indices = result[offsets[i]:offsets[i+1]]
               sorted_indices = sorted(
@@ -5816,17 +5810,11 @@ kernels:
           - {name: ascending, type: "bool", dir: in, role: ListArray-replacement}
           - {name: stable, type: "bool", dir: in, role: ListArray-replacement}
     description: >-
-      For nondecreasing offsets in [0, length], sort each segment.
+      For normalized, nondecreasing offsets in [0, length], sort each segment.
       Only the first offsetslength entries of the offsets buffer are used.
       Write only the covered prefix ending at offsets[offsetslength - 1];
-      values before the first segment are copied unchanged, and the destination
-      suffix remains untouched. Empty or zero-coverage offsets
+      the destination suffix remains untouched. Empty or zero-coverage offsets
       perform no writes.
-      Negative length/count, negative offsets, offsets exceeding length,
-      or decreasing offsets raise an error before any
-      output writes, in that validation order at the first invalid offset.
-      Backing buffers must contain the declared counts; their allocation size
-      is a caller precondition, not encoded in the C ABI.
     definition: |
       def awkward_sort(
           toptr, fromptr, length, offsets, offsetslength, ascending, stable

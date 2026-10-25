@@ -19,11 +19,6 @@ ERROR awkward_argsort(
   int64_t offsetslength,
   bool ascending,
   bool stable) {
-  const auto error = awkward::kernel::validate_sort_offsets(
-      offsets, offsetslength, length, FILENAME(__LINE__));
-  if (error.str != nullptr) {
-    return error;
-  }
   // The uncovered suffix retains global identity indices, including zero coverage.
   std::iota(toptr, toptr + length, int64_t{0});
 

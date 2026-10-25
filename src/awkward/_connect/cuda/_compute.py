@@ -425,14 +425,16 @@ def segmented_sort(
     cupy_nplike = Cupy.instance()
     cp = cupy_nplike._module
 
-    offsets, num_items, origin = _validated_sort_offsets(
-        offsets, offsetslength, length, "awkward_sort"
-    )
+    # Only the declared prefix of the offsets buffer belongs to this call.
+    offsets = offsets[:offsetslength]
+
+    # Ensure offsets are int64 as expected by segmented_sort
+    if offsets.dtype != cp.int64:
+        offsets = offsets.astype(cp.int64, copy=False)
+
     num_segments = offsetslength - 1
 
-    if num_items == origin:
-        if origin:
-            toptr[:origin] = fromptr[:origin]
+    if num_items == 0:
         return
 
     # Match CPU prefix-only writes; the destination suffix must stay untouched.
@@ -515,9 +517,13 @@ def segmented_argsort(
     cupy_nplike = Cupy.instance()
     cp = cupy_nplike._module
 
-    offsets, num_items, origin = _validated_sort_offsets(
-        offsets, offsetslength, length, "awkward_argsort"
-    )
+    # Only the declared prefix of the offsets buffer belongs to this call.
+    offsets = offsets[:offsetslength]
+
+    # Ensure offsets are int64 as expected by segmented_sort
+    if offsets.dtype != cp.int64:
+        offsets = offsets.astype(cp.int64, copy=False)
+
     # CPU argsort initializes every carry entry, even with no covered items.
     values_in = cp.arange(length, dtype=cp.int64)
     toptr[:length] = values_in
