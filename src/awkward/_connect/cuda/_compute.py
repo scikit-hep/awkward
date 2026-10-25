@@ -2231,6 +2231,12 @@ def awkward_RegularArray_getitem_next_at(tocarry, at, length, size):
     tocarry[:length] = cp.arange(length, dtype=dtype) * dtype(size) + dtype(regular_at)
 
 
+def awkward_ListOffsetArray_toRegularArray(size, fromoffsets, offsetslength):
+    from awkward._connect.cuda import _listoffsetarray
+
+    return _listoffsetarray.to_regular(size, fromoffsets, offsetslength)
+
+
 # Pads each sublist to at least target length (longer sublists kept as-is).
 # Writes new sublist boundaries to tooffsets and total output length to tolength[0].
 #
@@ -2255,6 +2261,12 @@ def awkward_ListOffsetArray_rpad_length_axis1(
     tolength[:1] = tooffsets[fromlength : fromlength + 1].astype(
         tolength.dtype, copy=False
     )  # GPU→GPU, no sync
+
+
+def awkward_ListOffsetArray_rpad_axis1(toindex, fromoffsets, fromlength, target):
+    from awkward._connect.cuda import _listoffsetarray
+
+    return _listoffsetarray.rpad(toindex, fromoffsets, fromlength, target)
 
 
 # Builds a flat gather index for padding/clipping each sublist to exactly `target` elements.
@@ -2308,6 +2320,114 @@ def awkward_ListOffsetArray_local_preparenext_64(tocarry, fromindex, length):
     if length == 0:
         return
     tocarry[:length] = cp.argsort(fromindex[:length])
+
+
+def awkward_ListOffsetArray_flatten_offsets(
+    tooffsets, outeroffsets, outeroffsetslen, inneroffsets
+):
+    from awkward._connect.cuda import _listoffsetarray
+
+    return _listoffsetarray.flatten_offsets(
+        tooffsets, outeroffsets, outeroffsetslen, inneroffsets
+    )
+
+
+def awkward_ListOffsetArray_drop_none_indexes(
+    tooffsets, noneindexes, fromoffsets, length_offsets, length_indexes
+):
+    from awkward._connect.cuda import _listoffsetarray
+
+    return _listoffsetarray.drop_none(
+        tooffsets, noneindexes, fromoffsets, length_offsets, length_indexes
+    )
+
+
+## NOT USED (revisit later)
+# Validates that each non-empty row satisfies 0 <= starts[i] <= stops[i] <= lencontent.
+# Empty rows (starts[i] == stops[i]) are skipped.
+# Raises ValueError on the first failing row
+#
+# Example: starts=[0,2,5], stops=[2,5,8], lencontent=8  → no error
+# Example: starts=[0,3], stops=[2,1], lencontent=8      → raises "start[i] > stop[i]"
+def awkward_ListArray_validity(starts, stops, length, lencontent):
+    if length == 0:
+        return
+    s = starts[:length]
+    e = stops[:length]
+    nonempty = s != e
+    # Fuse all three condition checks into one cp.any() so the happy path
+    # (no errors, the common case) only needs a single GPU→CPU sync instead of three.
+    if not cp.any(nonempty & ((s > e) | (s < 0) | (e > lencontent))):
+        return
+    # Error path: identify which condition failed and find its first index.
+    mask = nonempty & (s > e)
+    if cp.any(mask):
+        raise ValueError(f"start[i] > stop[i] at i={int(cp.argmax(mask))}")
+    mask = nonempty & (s < 0)
+    if cp.any(mask):
+        raise ValueError(f"start[i] < 0 at i={int(cp.argmax(mask))}")
+    mask = nonempty & (e > lencontent)
+    raise ValueError(f"stop[i] > len(content) at i={int(cp.argmax(mask))}")
+
+
+## NOT USED (revisit later)
+# Pads each sublist to at least `target` elements, writing -1 for padding slots.
+# Also writes tostarts/tostops describing the new (padded) layout.
+# Unlike the ListOffsetArray variant, starts/stops are separate arrays rather than a single offsets array.
+#
+# For each row i with rangeval = stops[i] - starts[i]:
+#   tostarts[i] = cumulative offset of row i in the output
+#   tostops[i]  = tostarts[i] + max(rangeval, target)
+#   toindex[tostarts[i]+j] = starts[i]+j  for j < rangeval  (copy from source)
+#   toindex[tostarts[i]+j] = -1           for j >= rangeval  (padding)
+#
+# Example: starts=[0,3,3], stops=[3,3,5], target=4
+#   tostarts=[0,4,8], tostops=[4,8,9]  (row 1 is empty → padded to 4; row 2 has 2 elems → stays 4 max(2,4)=4... wait)
+#   Actually: max(3,4)=4, max(0,4)=4, max(2,4)=4 → tostarts=[0,4,8], tostops=[4,8,12]
+#   toindex = [0,1,2,-1, -1,-1,-1,-1, 3,4,-1,-1]
+def awkward_ListArray_rpad_axis1(
+    toindex, fromstarts, fromstops, tostarts, tostops, target, length
+):
+    if length == 0:
+        return
+    counts = fromstops[:length] - fromstarts[:length]
+    row_starts = cp.empty(length + 1, dtype=tostarts.dtype)
+    row_starts[0] = 0
+    inclusive_scan(
+        d_in=cp.maximum(counts, target).astype(row_starts.dtype, copy=False),
+        d_out=row_starts[1 : length + 1],
+        op=OpKind.PLUS,
+        init_value=None,
+        num_items=length,
+    )
+    tostarts[:length] = row_starts[:length]
+    tostops[:length] = row_starts[1 : length + 1]
+    total = int(row_starts[length])
+    if total == 0:
+        return
+    dtype = toindex.dtype.type
+
+    def fill(q):
+        lo = 0
+        hi = length - 1
+        while lo < hi:
+            mid = (lo + hi + 1) >> 1
+            if row_starts[mid] <= q:
+                lo = mid
+            else:
+                hi = mid - 1
+        i = lo
+        j = q - row_starts[i]
+        if j < counts[i]:
+            return dtype(fromstarts[i] + j)
+        return dtype(-1)
+
+    unary_transform(
+        d_in=CountingIterator(dtype(0)),
+        d_out=toindex[:total],
+        op=fill,
+        num_items=total,
+    )
 
 
 # Computes the total output length for rpad_axis1 on a ListArray:
@@ -3996,19 +4116,18 @@ def awkward_UnionArray_validity(tags, index, length, numcontents, lencontents):
 def awkward_ListOffsetArray_reduce_nonlocal_outstartsstops_64(
     outstarts, outstops, distincts, lendistincts, outlength
 ):
-    if outlength == 0:
-        return
-    if lendistincts == 0:
-        outstarts[:outlength] = 0
-        outstops[:outlength] = 0
-        return
+    from awkward._connect.cuda import _listoffsetarray
 
-    maxcount = lendistincts // outlength
-    starts = cp.arange(outlength, dtype=cp.int64) * maxcount
-    # Stops extend to the last present slot, not the number of present slots:
-    # holes within a group must retain their coordinates, as in the reference.
-    columns = cp.arange(1, maxcount + 1, dtype=cp.int64)
-    present = distincts[:lendistincts].reshape(outlength, maxcount) != -1
-    last = cp.max(cp.where(present, columns, 0), axis=1)
-    outstarts[:outlength] = starts
-    outstops[:outlength] = starts + last
+    return _listoffsetarray.nonlocal_ranges(
+        outstarts, outstops, distincts, lendistincts, outlength
+    )
+
+
+def awkward_ListOffsetArray_reduce_local_nextparents_64(
+    nextparents, offsets, length, nextparents_length
+):
+    from awkward._connect.cuda import _listoffsetarray
+
+    return _listoffsetarray.local_parents(
+        nextparents, offsets, length, nextparents_length
+    )
