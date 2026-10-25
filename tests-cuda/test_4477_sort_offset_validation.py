@@ -14,6 +14,7 @@ cp = pytest.importorskip("cupy")
     [
         ([], 0, -1, "length must be non-negative"),
         ([0], -1, 5, "offsetslength must be non-negative"),
+        ([1, 2], 2, 5, "offsets[0] must be zero"),
         ([0, 3, 2], 3, 5, "offsets must be nondecreasing"),
         ([0, 6], 2, 5, "offsets exceed length"),
         ([0, 6, -1], 3, 5, "offsets exceed length"),
