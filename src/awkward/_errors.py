@@ -8,7 +8,6 @@ import warnings
 from collections import deque
 from collections.abc import Callable, Collection, Iterable, Mapping
 from functools import cached_property, wraps
-from itertools import islice
 
 import numpy
 
