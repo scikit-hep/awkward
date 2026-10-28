@@ -77,6 +77,7 @@ def kernels():
         ),
     )
     namespace = {
+        "__name__": "awkward._connect.cuda._unionarray",
         "cp": module,
         "lru_cache": lru_cache,
         "RLock": RLock,
@@ -185,17 +186,19 @@ def test_pointer_load_native():
     from numba.extending import intrinsic
 
     source = ROOT / "src/awkward/_connect/cuda/_unionarray.py"
-    tree = ast.parse(source.read_text())
-    tree.body = [
-        n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_load_i64"
-    ]
-    namespace = {"types": types, "intrinsic": intrinsic}
-    exec(compile(tree, str(source), "exec"), namespace)
-    load = namespace["_load_i64"]
-
-    @numba.njit
-    def read(address, index):
-        return load(address, index)
+    node = next(
+        n
+        for n in ast.parse(source.read_text()).body
+        if isinstance(n, ast.FunctionDef) and n.name == "_load_i64"
+    )
+    assert ast.unparse(node.decorator_list[0]) == "numba_cuda.jit(device=True)"
+    node.decorator_list = []
+    namespace = {"__name__": "awkward._connect.cuda._unionarray", "ctypes": ctypes}
+    exec(
+        compile(ast.Module(body=[node], type_ignores=[]), str(source), "exec"),
+        namespace,
+    )
+    read = namespace["_load_i64"]
 
     values = np.array([123, -(2**63), 2**63 - 1], dtype=np.int64)
     for i, value in enumerate(values):
@@ -290,3 +293,35 @@ def test_prepared_nested_rebinding_workspace_and_no_upload(kernels, length, over
     assert all(state.array is None for state in setup.states)
     for actual, expected in retained:
         np.testing.assert_array_equal(actual, expected)
+
+
+def test_actual_union_proxy_metadata_lifecycle():
+    import awkward as ak
+
+    source = Path(ak.__file__).parent / "_connect/cuda/_unionarray.py"
+    node = next(
+        n
+        for n in ast.parse(source.read_text()).body
+        if isinstance(n, ast.ClassDef) and n.name == "_ArrayState"
+    )
+    namespace = {"__name__": "awkward._connect.cuda._unionarray", "np": np}
+    exec(
+        compile(ast.Module(body=[node], type_ignores=[]), str(source), "exec"),
+        namespace,
+    )
+    state = namespace["_ArrayState"](np.int64)
+    assert len(state) == 0 and state.data_ptr() == 0
+    state.bind(
+        SimpleNamespace(
+            __cuda_array_interface__={
+                "shape": (3,),
+                "strides": None,
+                "typestr": np.dtype(np.int64).str,
+                "data": (4096, False),
+                "version": 3,
+            }
+        )
+    )
+    assert len(state) == 3 and state.data_ptr() == 4096
+    state.clear()
+    assert len(state) == 0 and state.data_ptr() == 0
