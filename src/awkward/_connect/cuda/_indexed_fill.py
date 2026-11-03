@@ -9,6 +9,7 @@ from cuda.compute import make_unary_transform
 from cuda.compute.op import make_op_adapter
 
 from awkward._nplikes.cupy import Cupy
+from awkward._connect.cuda._artifact_cache import load_or_build
 from awkward._nplikes.numpy import Numpy
 
 cp = Cupy.instance()._module
@@ -44,7 +45,8 @@ class _PreparedFill:
                     self.base.fill(base)
                     self.last_base = base
                 if self.transform is None:
-                    self.transform = make_unary_transform(
+                    self.transform = load_or_build(
+                        make_unary_transform, source_path=__file__,
                         d_in=source, d_out=output, op=self.operation
                     )
                 self.transform(
