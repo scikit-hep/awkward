@@ -3736,7 +3736,12 @@ def awkward_IndexedArray_numnull(numnull, fromindex, lenindex):
 
     h_init = np.array([0], dtype=index_dtype)
     reduce_into(
-        d_in=null_iter, d_out=numnull, op=OpKind.PLUS, num_items=lenindex, h_init=h_init
+        d_in=null_iter,
+        d_out=numnull,
+        op=OpKind.PLUS,
+        num_items=lenindex,
+        h_init=h_init,
+        stream=_Stream(),
     )
 
 
