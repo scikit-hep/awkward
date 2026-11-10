@@ -7,55 +7,8 @@
 #include <vector>
 
 #include "awkward/kernels.h"
+#include "awkward/numeric-sort.h"
 #include "awkward/kernel-utils.h"
-
-// Per-segment argsort. Integer types compare directly (no isnan, no
-// conversion to double — casting int64/uint64 through double would round
-// values beyond 2^53 and break strict weak ordering). Floating-point types
-// keep the NaN-aware path: NaNs compare "less" than everything, regardless
-// of direction, so they are pushed to the low end (same behavior as the
-// older hand-rolled comparator; note this differs from NumPy, which sorts
-// NaNs to the high end).
-//
-// Explicit specializations must appear before implicit instantiations.
-// argsort_order_ascending/descending for bool: no NaN, just direct comparison.
-template <typename T>
-bool argsort_order_ascending(T l, T r);
-
-template <typename T>
-bool argsort_order_descending(T l, T r);
-
-template <>
-bool argsort_order_ascending(bool l, bool r)
-{
-  return l < r;
-}
-
-template <>
-bool argsort_order_descending(bool l, bool r)
-{
-  return l > r;
-}
-
-template <typename T>
-bool argsort_order_ascending(T l, T r)
-{
-  if constexpr (std::is_integral_v<T>) {
-    return l < r;
-  } else {
-    return !std::isnan(r) && (std::isnan(l) || l < r);
-  }
-}
-
-template <typename T>
-bool argsort_order_descending(T l, T r)
-{
-  if constexpr (std::is_integral_v<T>) {
-    return l > r;
-  } else {
-    return !std::isnan(r) && (std::isnan(l) || l > r);
-  }
-}
 
 template <typename T, typename U>
 ERROR awkward_argsort(
