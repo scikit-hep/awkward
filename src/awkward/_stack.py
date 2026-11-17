@@ -71,4 +71,24 @@ def field_lists(layout):
             layout.index,
             [field_lists(content) for content in layout.contents],
         )
-    return ak.operations.ak_singletons._wrap_singletons(layout, regular=True)
+    return ak.contents.RegularArray(layout, 1)
+
+
+def simplify_union(tags, index, contents, *, parameters=None):
+    # Merging a later branch can make an earlier pair mergeable (for example,
+    # lists of integers become compatible with lists of strings once another
+    # branch contributes a union of both). Canonicalize until no further
+    # branches merge. The number of branches bounds the number of passes.
+    previous = len(contents) + 1
+    result = ak.contents.UnionArray.simplified(
+        tags, index, contents, parameters=parameters
+    )
+    while result.is_union and len(result.contents) < previous:
+        previous = len(result.contents)
+        result = ak.contents.UnionArray.simplified(
+            result.tags,
+            result.index,
+            result.contents,
+            parameters=result._parameters,
+        )
+    return result
