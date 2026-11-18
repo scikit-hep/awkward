@@ -131,9 +131,9 @@ def _impl(array, axis, size, highlevel, behavior, attrs):
             widths[path] = max(widths.get(path, 0), width)
             return node
 
-    if size is None:
-        walk(layout, collect, rebuild=False)
-    converted = False
+    walk(layout, collect, rebuild=False)
+    if not widths:
+        raise AxisError(f"no list dimension at axis={axis} to lists_to_tuples")
 
     def action(node, depth, path):
         nonlocal converted
