@@ -86,7 +86,7 @@ def field_lists(layout):
             layout.index,
             [field_lists(content) for content in layout.contents],
         )
-    return ak.contents.RegularArray(layout, 1)
+    return ak.operations.ak_singletons._wrap_singletons(layout, regular=True)
 
 
 def simplify_union(tags, index, contents, *, parameters=None):
