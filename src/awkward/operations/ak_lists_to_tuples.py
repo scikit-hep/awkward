@@ -131,15 +131,16 @@ def _impl(array, axis, size, highlevel, behavior, attrs):
             widths[path] = max(widths.get(path, 0), width)
             return node
 
-    walk(layout, collect, rebuild=False)
-    if not widths:
-        raise AxisError(f"no list dimension at axis={axis} to lists_to_tuples")
+    if size is None:
+        walk(layout, collect, rebuild=False)
+    converted = False
 
     def action(node, depth, path):
         nonlocal converted
         if not selected(node, depth):
             return None
-        width = widths[path]
+        converted = True
+        width = widths[path] if size is None else size
         if node.is_regular and node.size >= width:
             padded = node
         else:
