@@ -175,6 +175,11 @@ def _reduce_extended(reducer, array, offsets, starts, shifts, outlength):
             result = _numpy.full(outlength, identity, dtype=data.dtype)
             found = positions >= 0
             result[found] = data[positions[found]]
+            if reducer.initial is not None:
+                combine = _numpy.minimum if name == "min" else _numpy.maximum
+                result = combine(
+                    result, _numpy.asarray(reducer.initial, dtype=data.dtype)
+                )
             return NumpyArray(result, backend=backend)
 
         uniq, inverse = _numpy.unique(data, return_inverse=True)
