@@ -1,6 +1,6 @@
 name: C++23 evaluation
 
-# Evaluation only: production targets and release wheels continue to require C++17.
+# Evaluate C++23 builds across compiler families. Release wheels are tested separately.
 on:
   workflow_dispatch:
   pull_request:
@@ -14,7 +14,6 @@ on:
       - pyproject.toml
       - tests/*forth*
       - tests/test_4467_extended_reduction_edges.py
-      - tests/test_4467_cuda_statistics_contract.py
   push:
     branches:
       - main
@@ -30,7 +29,6 @@ on:
       - pyproject.toml
       - tests/*forth*
       - tests/test_4467_extended_reduction_edges.py
-      - tests/test_4467_cuda_statistics_contract.py
 
 permissions:
   contents: read
@@ -115,6 +113,11 @@ jobs:
           tests/test_3209_awkwardforth_read_negative_number_of_items.py
           tests/test_4105_forth_vm_and_libawkward_fixes.py
           tests/test_4359_forth_output_strides.py
+          tests/test_4270_extended_precision_operations.py
+          tests/test_4270_float16_float128_complex256_reducers.py
+          tests/test_4270_complex_nan_reducers.py
+          tests/test_4270_fused_statistics.py
+          tests/test_4467_extended_reduction_edges.py
 
       - name: Configure header-only tests in C++23 mode
         shell: python {0}
