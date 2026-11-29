@@ -777,6 +777,17 @@ def test_union_empty():
     assert str(ak.types.from_datashape(str(t), highlevel=False)) == str(t)
 
 
+def test_union_empty_parameters():
+    # GH#4568: empty union with parameters must not print a leading comma.
+    # The typo form was union[, parameters=...]. The datashape grammar still
+    # requires at least one content type in union_parm, so this string is not
+    # a round-trip yet; only the printer is fixed here.
+    t = UnionType([], parameters={"x": 1})
+    assert str(t) == 'union[parameters={"x": 1}]'
+    form = ak.forms.UnionForm("i8", "i64", [], parameters={"x": 1})
+    assert str(form.type) == 'union[parameters={"x": 1}]'
+
+
 def test_union_float64():
     t = UnionType([NumpyType("float64")])
     assert str(ak.types.from_datashape(str(t), highlevel=False)) == str(t)

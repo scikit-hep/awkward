@@ -87,8 +87,11 @@ class UnionType(Type):
 
             if params is None:
                 out = ["union[", pre, *flat_children, post, "]"]
-            else:
+            elif flat_children:
+                # Avoid a leading comma when there are no contents (#4568).
                 out = ["union[", pre, *flat_children, ", ", post, params, "]"]
+            else:
+                out = ["union[", pre, params, post, "]"]
 
         return [self._str_categorical_begin(), *out, self._str_categorical_end()]
 
