@@ -229,9 +229,187 @@ def _impl(array, counts, axis, highlevel, behavior, attrs):
 
     else:
 
+        def union_in_logical_order(layout, first_row_first=False):
+            # For each branch, the logical rows that its rows belong to, in
+            # storage order. A branch whose rows are not used exactly once is
+            # projected first (this expands repeated indices); so is the branch
+            # of row 0 if row 0 must come first in it (leading empty counts).
+            nplike = layout.backend.nplike
+            tags = layout.tags.data
+            index = nplike.asarray(layout.index.data[: tags.shape[0]], dtype=np.int64)
+            contents, rows = [], []
+            for tag, content in enumerate(layout.contents):
+                is_tag = tags == tag
+                (logical,) = nplike.nonzero(is_tag)
+                positions = index[logical]
+                n = logical.shape[0]
+                keep = content.length == n and nplike.array_equal(
+                    nplike.sort(positions), nplike.arange(n, dtype=np.int64)
+                )
+                if keep and first_row_first and n != 0 and logical[0] == 0:
+                    keep = positions[0] == 0
+                if keep:
+                    if isinstance(nplike, Jax):
+                        logical = (
+                            nplike.zeros(n, dtype=np.int64).at[positions].set(logical)
+                        )
+                    else:
+                        inverse = nplike.empty(n, dtype=np.int64)
+                        inverse[positions] = logical
+                        logical = inverse
+                else:
+                    content = layout.project(tag).to_packed(True)
+                    index = nplike.where(
+                        is_tag,
+                        nplike.cumsum(nplike.asarray(is_tag, dtype=np.int64)) - 1,
+                        index,
+                    )
+                contents.append(content)
+                rows.append(logical)
+            return tags, index, contents, rows
+
+        def consumed_per_row(layout, depth):
+            # Mirror of `apply` below: how many items at the unflattened axis
+            # each row of `layout` takes from `counts`, or None if the rows do
+            # not take them as contiguous runs.
+            nplike = layout.backend.nplike
+            layout = layout.to_packed(False)
+            if maybe_posaxis(layout, axis, depth) == depth and layout.is_list:
+                offsets = layout.to_ListOffsetArray64(True).offsets.data
+                return offsets[1:] - offsets[:-1]
+            elif layout.is_list:
+                inner = consumed_per_row(layout.content, depth + 1)
+                if inner is None:
+                    return None
+                offsets = layout.to_ListOffsetArray64(False).offsets.data
+                total = nplike.concat(
+                    [nplike.zeros(1, dtype=np.int64), nplike.cumsum(inner)]
+                )
+                if total[offsets[0]] != 0 or total[offsets[-1]] != total[-1]:
+                    return None
+                return total[offsets[1:]] - total[offsets[:-1]]
+            elif layout.is_option:
+                inner = consumed_per_row(layout.content, depth)
+                if inner is None:
+                    return None
+                if layout.is_indexed:
+                    index = layout.index.data
+                    padded = nplike.concat([inner, nplike.zeros(1, dtype=np.int64)])
+                    out = padded[nplike.where(index < 0, inner.shape[0], index)]
+                else:
+                    out = inner[: layout.length]
+                if out.sum() != inner.sum():
+                    return None
+                return out
+            elif layout.is_union:
+                tags, new_index, contents, _ = union_in_logical_order(layout)
+                parts = [consumed_per_row(c, depth) for c in contents]
+                if any(p is None for p in parts):
+                    return None
+                starts = nplike.asarray(
+                    [0] + [p.shape[0] for p in parts[:-1]], dtype=np.int64
+                )
+                return nplike.concat(parts)[nplike.cumsum(starts)[tags] + new_index]
+            elif layout.is_record:
+                parts = [consumed_per_row(c, depth) for c in layout.contents]
+                if any(p is None for p in parts):
+                    return None
+                used = [p[: layout.length] for p in parts if p.sum() != 0]
+                if len(used) > 1:
+                    # Fields take their counts one after the other, not row by row.
+                    return None
+                return used[0] if used else nplike.zeros(layout.length, dtype=np.int64)
+            else:
+                return nplike.zeros(layout.length, dtype=np.int64)
+
+        def unflatten_union_in_row_order(
+            action, layout, depth, depth_context, lateral_context, options
+        ):
+            # Union rows take their counts in logical order, but each branch
+            # is unflattened in its own storage order. Gather each row's run of
+            # counts into branch order, unflatten every branch once, and keep
+            # the union's tags (#4574).
+            nonlocal current_offsets
+
+            nplike = layout.backend.nplike
+            leading_empty = current_offsets.size > 1 and current_offsets[1] == 0
+            tags, index, contents, rows = union_in_logical_order(
+                layout, first_row_first=leading_empty
+            )
+            parts = [consumed_per_row(c, depth) for c in contents]
+            if any(p is None for p in parts):
+                return None
+            starts = nplike.cumsum(
+                nplike.asarray([0] + [p.shape[0] for p in parts[:-1]], dtype=np.int64)
+            )
+            per_row = nplike.concat(parts)[starts[tags] + index]
+
+            # Each row's run of counts; empty counts go to the row before,
+            # except leading ones, which go to row 0.
+            items = nplike.concat(
+                [nplike.zeros(1, dtype=np.int64), nplike.cumsum(per_row)]
+            )
+            bounds = nplike.searchsorted(current_offsets, items, side="right") - 1
+            if not nplike.array_equal(current_offsets[bounds], items):
+                raise ValueError(
+                    "structure imposed by 'counts' does not fit in the array or partition "
+                    f"at axis={axis}"
+                )
+            bounds = nplike.concat([nplike.zeros(1, dtype=np.int64), bounds[1:]])
+            used = int(bounds[-1])
+            row_counts = current_offsets[1 : used + 1] - current_offsets[:used]
+            rest = current_offsets[used:] - current_offsets[used]
+
+            # Unflatten each branch once, with its rows' runs in storage order.
+            out = []
+            for content, logical in zip(contents, rows):
+                run_starts = bounds[:-1][logical]
+                run_lengths = bounds[1:][logical] - run_starts
+                gather = nplike.repeat(
+                    run_starts - (nplike.cumsum(run_lengths) - run_lengths),
+                    run_lengths,
+                ) + nplike.arange(int(run_lengths.sum()), dtype=np.int64)
+                current_offsets = nplike.concat(
+                    [
+                        nplike.zeros(1, dtype=np.int64),
+                        nplike.cumsum(row_counts[gather]),
+                    ]
+                )
+                out.append(
+                    content._recursively_apply(
+                        action, depth, depth_context, lateral_context, options
+                    )
+                )
+                if current_offsets.size != 1:
+                    raise ValueError(
+                        "structure imposed by 'counts' does not fit in the array or partition "
+                        f"at axis={axis}"
+                    )
+            current_offsets = rest
+
+            return ak.contents.UnionArray(
+                ak.index.Index8(tags, nplike=nplike),
+                ak.index.Index64(index, nplike=nplike),
+                out,
+                parameters=layout.parameters,
+            )
+
         def recursively_apply_to_content(
             action, layout, depth, depth_context, lateral_context, options, **kwargs
         ):
+            if (
+                layout.is_union
+                and current_offsets is not None
+                and isinstance(mask, (bool, np.bool_))
+                and layout.backend.nplike.known_data
+                and layout.length != 0
+            ):
+                out = unflatten_union_in_row_order(
+                    action, layout, depth, depth_context, lateral_context, options
+                )
+                if out is not None:
+                    return out
+
             if layout.is_list or layout.is_option:
                 return layout.copy(
                     content=layout.content._recursively_apply(
@@ -241,25 +419,6 @@ def _impl(array, counts, axis, highlevel, behavior, attrs):
                         lateral_context,
                         options,
                     )
-                )
-            elif (
-                layout.is_union
-                and current_offsets is not None
-                and layout.backend.nplike.known_data
-                and layout.length != 0
-            ):
-                # Consume counts in logical order, including repeated union indices.
-                contents = []
-                for i in range(layout.length):
-                    content = layout.contents[layout.tags[i]]
-                    index = layout.index[i]
-                    contents.append(
-                        content[index : index + 1]._recursively_apply(
-                            action, depth, depth_context, lateral_context, options
-                        )
-                    )
-                return ak.operations.concatenate(contents, highlevel=False).copy(
-                    parameters=layout.parameters
                 )
             elif layout.is_union or layout.is_record:
                 return layout.copy(
