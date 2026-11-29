@@ -10,9 +10,7 @@ import awkward as ak
 
 def unflatten_both(array, counts, axis):
     result = ak.unflatten(array, counts, axis=axis)
-    tracer = ak.unflatten(
-        ak.Array(array.layout.to_typetracer()), counts, axis=axis
-    )
+    tracer = ak.unflatten(ak.Array(array.layout.to_typetracer()), counts, axis=axis)
     assert result.layout.form == tracer.layout.form
     return result
 
