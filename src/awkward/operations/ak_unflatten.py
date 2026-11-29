@@ -365,9 +365,11 @@ def _impl(array, counts, axis, highlevel, behavior, attrs):
             for content, logical in zip(contents, rows):
                 run_starts = bounds[:-1][logical]
                 run_lengths = bounds[1:][logical] - run_starts
+                # np.repeat casts `repeats` to np.intp with the 'safe' rule,
+                # which refuses int64 where np.intp is int32.
                 gather = nplike.repeat(
                     run_starts - (nplike.cumsum(run_lengths) - run_lengths),
-                    run_lengths,
+                    nplike.astype(run_lengths, np.intp),
                 ) + nplike.arange(int(run_lengths.sum()), dtype=np.int64)
                 current_offsets = nplike.concat(
                     [

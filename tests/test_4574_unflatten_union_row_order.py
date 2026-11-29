@@ -19,9 +19,8 @@ def unflatten_both(array, counts, axis):
 @pytest.mark.parametrize("order", [[0, 1, 2], [2, 1, 0], [0, 1, 0]])
 @pytest.mark.parametrize("counts, split_row", [([2, 1, 1, 2], 1), ([2, 2, 1, 1], 2)])
 def test_union(axis, order, counts, split_row):
-    array = ak.concatenate([np.array([[1, 2]]), [["a", "b"]], np.array([[3, 4]])])[
-        order
-    ]
+    ints = np.array([[1, 2], [3, 4]], dtype=np.int64)
+    array = ak.concatenate([ints[:1], [["a", "b"]], ints[1:]])[order]
     assert array.layout.is_union
 
     expected = [[row] for row in ak.to_list(array)]
@@ -57,7 +56,8 @@ def test_union_keeps_numeric_branches():
 
 
 def test_union_keeps_unused_branch():
-    array = ak.concatenate([np.array([[1, 2], [3, 4]]), [["x", "y"]]])[:2]
+    ints = np.array([[1, 2], [3, 4]], dtype=np.int64)
+    array = ak.concatenate([ints, [["x", "y"]]])[:2]
     result = unflatten_both(array, [2, 2], 1)
     assert str(result.type) == "2 * union[var * var * int64, var * var * string]"
     assert result.to_list() == [[[1, 2]], [[3, 4]]]
