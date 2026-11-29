@@ -362,7 +362,7 @@ def _impl(array, counts, axis, highlevel, behavior, attrs):
 
             # Unflatten each branch once, with its rows' runs in storage order.
             out = []
-            for content, logical in zip(contents, rows):
+            for content, logical in zip(contents, rows, strict=True):
                 run_starts = bounds[:-1][logical]
                 run_lengths = bounds[1:][logical] - run_starts
                 # np.repeat casts `repeats` to np.intp with the 'safe' rule,
