@@ -147,3 +147,51 @@ def test_invalid_guard_precedes_content_transfer(monkeypatch):
             ak.to_backend(result, "cpu")
         assert transfers == []
         cuda.synchronize_cuda(stream)
+
+
+@pytest.mark.parametrize("invalid", [False, True])
+def test_guarded_index_consumed_on_another_stream(invalid):
+    with cp.cuda.Stream(non_blocking=True) as producer:
+        inner = ak.contents.IndexedArray(
+            ak.index.Index64(cp.asarray([1, 0])),
+            ak.contents.NumpyArray(cp.asarray([10, 20])),
+        )
+        result = ak.contents.IndexedArray.simplified(
+            ak.index.Index64(cp.asarray([0, 99 if invalid else 1])), inner
+        )
+    with cp.cuda.Stream(non_blocking=True) as consumer:
+        if invalid:
+            for _ in range(2):
+                with pytest.raises(ValueError, match="index out of range") as caught:
+                    cp.asarray(result.index.data)
+                assert (caught.value.id, caught.value.attempt) == (1, 99)
+        else:
+            exported = cp.asarray(result.index.data)
+            consumer.synchronize()
+            np.testing.assert_array_equal(cp.asnumpy(exported), [1, 0])
+    cuda.synchronize_cuda(producer)
+
+
+def test_failed_batch_cannot_publish_later_guarded_output():
+    with cp.cuda.Stream(non_blocking=True) as stream:
+        inner = ak.contents.IndexedArray(
+            ak.index.Index64(cp.asarray([1, 0])),
+            ak.contents.NumpyArray(cp.asarray([10, 20])),
+        )
+        failed = ak.contents.IndexedArray.simplified(
+            ak.index.Index64(cp.asarray([99])), inner
+        )
+        later = ak.contents.IndexedArray.simplified(
+            ak.index.Index64(cp.asarray([0])), inner
+        )
+        with pytest.raises(ValueError, match="index out of range"):
+            cuda.synchronize_cuda(stream)
+        for result in (failed, later):
+            with pytest.raises(ValueError, match="index out of range"):
+                cp.asarray(result.index.data)
+        # Draining the failed batch does not poison new, independently validated work.
+        fresh = ak.contents.IndexedArray.simplified(
+            ak.index.Index64(cp.asarray([0])), inner
+        )
+        assert ak.to_list(fresh) == [20]
+        cuda.synchronize_cuda(stream)
