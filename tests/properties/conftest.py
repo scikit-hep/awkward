@@ -35,4 +35,15 @@ else:
         # The inherited "ci" value (True) would test the same examples nightly.
         derandomize=False,
     )
+    # GPU validation includes first-use JIT builds and shared-GPU contention.
+    # Match CI's no-deadline behavior without changing normal local defaults
+    # or reducing the default profile's example count.
+    settings.register_profile(
+        "cuda-validation",
+        parent=settings.get_profile("default"),
+        deadline=None,
+        derandomize=True,
+        database=None,
+        print_blob=True,
+    )
     settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "default"))
