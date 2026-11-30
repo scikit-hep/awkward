@@ -25,7 +25,7 @@ git rev-parse HEAD > "$OUT/candidate-sha.txt"
 git status --short > "$OUT/checkout-status.txt"
 "$PY" -m pip freeze > "$OUT/pip-freeze.txt"
 nvidia-smi > "$OUT/nvidia-smi.txt"
-"$PY" - <<'PY' > "$OUT/environment.txt" 2>&1
+if ! "$PY" - <<'PY' > "$OUT/environment.txt" 2>&1
 import importlib.metadata
 import importlib.util
 import sys
@@ -46,6 +46,11 @@ print(sys.executable, sys.version)
 print("Awkward source:", ak.__file__)
 cp.show_config()
 PY
+then
+    cat "$OUT/environment.txt" >&2
+    echo "STOP: GPU validation preflight failed; no tests ran." >&2
+    exit 1
+fi
 
 # Canonical generated tests/signatures; no native code or package pin changes.
 "$PY" dev/generate-kernel-signatures.py > "$OUT/generate-signatures.log" 2>&1
