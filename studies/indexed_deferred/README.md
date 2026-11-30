@@ -350,7 +350,9 @@ The default interpreter is
 `/home/iosborne/.conda/envs/awkward-cuda-bench/bin/python`; an alternative can be
 passed as the script's first argument. The runner explicitly sets the Conda and
 CUDA roots even with `--export=NONE`. It requests four CPU cores, one GPU, 64 GiB
-host memory and four hours. Adjust Slurm resource directives to site policy if
+host memory and four hours. Do not specify a partition: Della rejects explicit
+`--partition=gpu` and selects the partition through its submission policy.
+Adjust other Slurm resource directives to site policy if
 needed; use the produced logs rather than treating a queue disappearance as success.
 
 For the returned job ID:
