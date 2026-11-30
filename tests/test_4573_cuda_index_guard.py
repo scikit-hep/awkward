@@ -1,6 +1,7 @@
 # BSD 3-Clause License; see https://github.com/scikit-hep/awkward/blob/main/LICENSE
 
 import copy
+import sys
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -53,6 +54,7 @@ def test_failed_validation_never_exposes_partial_output(consume):
     np.testing.assert_array_equal(output, [2, 9999999, 9999999])
 
 
+@pytest.mark.skipif(sys.platform == "emscripten", reason="requires threads")
 def test_concurrent_consumers_validate_once():
     calls = []
     state = PendingValidation(lambda: calls.append("checked"))

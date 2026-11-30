@@ -1,6 +1,6 @@
 # BSD 3-Clause License; see https://github.com/scikit-hep/awkward/blob/main/LICENSE
 
-"""Experimental index-consumption barrier; not enabled in production dispatch."""
+"""Index-consumption barrier for deferred public CUDA simplification."""
 
 from contextvars import ContextVar
 from threading import RLock

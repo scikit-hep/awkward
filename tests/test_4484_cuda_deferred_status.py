@@ -1,5 +1,6 @@
 # BSD 3-Clause License; see https://github.com/scikit-hep/awkward/blob/main/LICENSE
 
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -291,6 +292,7 @@ def test_completion_record_return_and_terminal_registration(state):
         cuda._active_invocation.reset(token)
 
 
+@pytest.mark.skipif(sys.platform == "emscripten", reason="requires threads")
 def test_concurrent_completion_checks_read_status_once(state):
     from concurrent.futures import ThreadPoolExecutor
 
@@ -363,3 +365,44 @@ def test_consumer_error_notes_are_metadata_only_and_not_shared(state, external_d
         assert "<NeverFormat>" in caught.value.__notes__[1]
         assert len(caught.value.__notes__) == 2
     assert invocation.completion._error.__notes__ == ["producer"]
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_compute_only_drain_reuses_untouched_legacy_word(state, monkeypatch, fail):
+    invocation, status = enqueue(state, [2, 99] if fail else [-1, 0])
+    invocation.legacy = False
+    word = Status(cuda.NO_ERROR)
+    cuda.cuda_streamptr_to_contexts[state.ptr] = (word, [invocation])
+
+    def no_allocation(*args):
+        raise AssertionError("compute-only drain allocated a legacy error word")
+
+    monkeypatch.setattr(cuda.cupy, "array", no_allocation)
+    if fail:
+        with pytest.raises(ValueError, match="at 2: 99"):
+            cuda.synchronize_cuda(state)
+        with pytest.raises(ValueError, match="at 2: 99"):
+            invocation.completion.check()
+    else:
+        cuda.synchronize_cuda(state)
+        invocation.completion.check()
+    assert status.reads == 1
+    assert word.reads == 0
+    assert cuda.cuda_streamptr_to_contexts[state.ptr] == (word, [])
+
+
+def test_legacy_error_after_compute_only_batch_is_still_read(state, monkeypatch):
+    first, _ = enqueue(state, [-1, 0])
+    first.legacy = False
+    word = Status(cuda.NO_ERROR)
+    cuda.cuda_streamptr_to_contexts[state.ptr] = (word, [first])
+    cuda.synchronize_cuda(state)
+    assert word.reads == 0
+    legacy = cuda.Invocation("legacy", None)
+    monkeypatch.setitem(cuda.kernel_errors, "legacy", ["legacy error"])
+    word.value = 0
+    cuda.cuda_streamptr_to_contexts[state.ptr][1].append(legacy)
+    with pytest.raises(ValueError, match="legacy error"):
+        cuda.synchronize_cuda(state)
+    assert word.reads == 1
+    first.completion.check()
