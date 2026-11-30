@@ -257,3 +257,61 @@ PY
 Use the unprofiled comparison to establish latency; this profile is for attribution.
 The instrumentation/report regression tests run without a GPU. No Della profile
 results for this new focused mode have been collected by the developer machine.
+
+## Error-path optimization after the focused profile
+
+The Della focused profile at `b95f3ac56` retained parity and showed zero
+`NumpyArray._to_backend` entries for bounds failures. Observed status transfers
+fell from two/24 bytes to one/16 bytes. The remaining candidate error path copied
+exceptions twice and captured/decorated both producer and consumer contexts.
+These are diagnostic counts; inclusive durations overlap and are not latencies.
+
+The next candidate makes two scoped changes:
+
+- The canonical simplify decoder returns an internal `_OwnedError` wrapper,
+  transferring its fresh, private ValueError to the completion record. This skips
+  the initial defensive copy only if it has no traceback, cause or context and
+  decoration has not replaced it. Generic decoders and raised errors retain
+  defensive copies. Each raise still creates an isolated exception/notes list.
+  Exact builtin ValueError copies avoid the generic copy/reduction protocol;
+  custom exception classes retain that protocol.
+- Failed guard consumption captures the consumer's array node kind and length,
+  rather than traversing its Form/type tree. Both producer and consumer operation
+  notes remain. Producer capture retains its existing type summary; CPU error
+  formatting is unchanged. No stream fence or validation status read is removed.
+
+Local validation: 2,062 host tests passed. Regression coverage checks owned versus
+borrowed errors, previously raised errors, custom exception constructors, cached
+first-error attributes, independently mutable raised notes, and consumer summaries
+that never access Array.type. A GPU test checks the real simplify decoder makes
+one copy per consumer and retains both notes across repeated failed transfers;
+its execution remains pending.
+
+A CPU-only helper check (Python 3.12, seven alternating batches of 10,000 calls)
+measured error copying at 0.524 -> 0.211 microseconds and consumer capture plus
+note construction at 3.856 -> 2.082 microseconds. These small host-only checks do
+not predict CUDA/public-operation latency. The authoritative next measurement is
+the same unprofiled three-pair comparison against #4484:
+
+```bash
+export CUDA_PATH="$CONDA_PREFIX/targets/x86_64-linux"
+export CUDA_HOME="$CUDA_PATH"
+PY="$CONDA_PREFIX/bin/python"
+
+"$PY" -m pytest -x -q --tb=short \
+  tests/test_4484_cuda_deferred_status.py \
+  tests/test_4484_cuda_context_metadata.py \
+  tests/test_4573_cuda_index_guard.py \
+  tests-cuda/test_4484_indexedarray_simplify_compute.py \
+  tests-cuda/test_4573_indexed_simplify_deferred.py \
+  tests-cuda/test_4573_cuda_index_guard.py \
+  tests-cuda/test_4484_cuda_deferred_status.py &&
+"$PY" studies/indexed_deferred/compare.py \
+  --baseline ../awkward-indexed-baseline \
+  --candidate . --pairs 3 --samples 100 --warmup 3 \
+  --output results/indexed-deferred-error-optimized
+```
+
+Repeat `--error-diagnostics --pairs 1` separately if the remaining regression
+needs further attribution. This patch does not change kernel algorithms, direct
+kernel error semantics, scratch ownership or native package versions.

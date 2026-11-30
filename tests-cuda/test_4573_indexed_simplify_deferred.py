@@ -195,3 +195,37 @@ def test_failed_batch_cannot_publish_later_guarded_output():
         )
         assert ak.to_list(fresh) == [20]
         cuda.synchronize_cuda(stream)
+
+
+def test_owned_simplify_error_copies_once_per_consumer(monkeypatch):
+    copies = []
+    original = cuda._copy_error
+
+    def copy_error(error):
+        copies.append(1)
+        return original(error)
+
+    monkeypatch.setattr(cuda, "_copy_error", copy_error)
+    with cp.cuda.Stream(non_blocking=True) as stream:
+        inner = ak.contents.IndexedArray(
+            ak.index.Index64(cp.asarray([1, 0])),
+            ak.contents.NumpyArray(cp.asarray([10, 20])),
+        )
+        source = ak.Array(
+            ak.contents.IndexedArray(
+                ak.index.Index64(cp.asarray([0, 99])),
+                ak.contents.RecordArray([inner], ["x"]),
+            )
+        )
+        result = source["x"]
+        for attempt in range(2):
+            with pytest.raises(ValueError, match="index out of range") as caught:
+                ak.to_backend(result, "cpu")
+            assert len(copies) == attempt + 1
+            assert (caught.value.id, caught.value.attempt) == (1, 99)
+            assert len(caught.value.__notes__) == 2
+            assert "attempting to slice" in caught.value.__notes__[0]
+            assert "ak.to_backend" in caught.value.__notes__[1]
+            assert "length=2 layout=IndexedArray" in caught.value.__notes__[1]
+            caught.value.__notes__.append("consumer mutation")
+        cuda.synchronize_cuda(stream)

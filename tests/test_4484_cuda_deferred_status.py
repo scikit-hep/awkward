@@ -406,3 +406,103 @@ def test_legacy_error_after_compute_only_batch_is_still_read(state, monkeypatch)
         cuda.synchronize_cuda(state)
     assert word.reads == 1
     first.completion.check()
+
+
+@pytest.mark.parametrize("owned", [False, True])
+def test_decoder_error_ownership_and_raised_copy_isolation(state, monkeypatch, owned):
+    original = ValueError("index out of range")
+    original.id, original.attempt = 3, 99
+    original.add_note("producer")
+    invocation, status = enqueue(state, [-1, 0])
+    invocation.legacy = False
+    invocation.deferred_statuses[0] = (
+        status,
+        lambda _: cuda._OwnedError(original) if owned else original,
+        (),
+    )
+    cuda.cuda_streamptr_to_contexts[state.ptr] = (Status(cuda.NO_ERROR), [invocation])
+    copies = []
+    copy_error = cuda._copy_error
+
+    def counted(error):
+        copies.append(1)
+        return copy_error(error)
+
+    monkeypatch.setattr(cuda, "_copy_error", counted)
+    with pytest.raises(ValueError) as caught:
+        cuda.synchronize_cuda(state)
+    assert len(copies) == (1 if owned else 2)
+    cached = invocation.completion._error
+    assert (cached is original) == owned
+    assert caught.value is not cached
+    caught.value.id = -1
+    caught.value.__notes__.append("consumer mutation")
+    assert (cached.id, cached.attempt) == (3, 99)
+    assert cached.__notes__ == ["producer"]
+    with pytest.raises(ValueError) as repeated:
+        invocation.completion.check()
+    assert repeated.value is not caught.value
+    assert (repeated.value.id, repeated.value.attempt) == (3, 99)
+    assert repeated.value.__notes__ == ["producer"]
+    assert cached.__traceback__ is None
+
+
+def test_owned_error_with_traceback_is_defensively_copied(state):
+    try:
+        raise ValueError("decoder previously raised this error")
+    except ValueError as caught:
+        original = caught
+    invocation, status = enqueue(state, [-1, 0])
+    invocation.deferred_statuses[0] = (status, lambda _: cuda._OwnedError(original), ())
+    cuda.cuda_streamptr_to_contexts[state.ptr] = (Status(cuda.NO_ERROR), [invocation])
+    with pytest.raises(ValueError):
+        cuda.synchronize_cuda(state)
+    assert invocation.completion._error is not original
+    assert invocation.completion._error.__traceback__ is None
+
+
+def test_exception_copy_preserves_custom_constructor_protocol():
+    class CustomError(ValueError):
+        def __init__(self, message, *, code):
+            super().__init__(message)
+            self.code = code
+
+        def __reduce__(self):
+            return rebuild, (str(self), self.code)
+
+    def rebuild(message, code):
+        return CustomError(message, code=code)
+
+    error = CustomError("custom", code=42)
+    error.add_note("producer")
+    copied = cuda._copy_error(error)
+    assert type(copied) is CustomError
+    assert copied.code == 42
+    assert copied.__notes__ == ["producer"]
+    copied.__notes__.append("consumer")
+    assert error.__notes__ == ["producer"]
+
+
+def test_consumer_summary_skips_array_type_traversal(state, monkeypatch):
+    import awkward as ak
+
+    class ProducerContext:
+        def decorate_exception(self, cls, error):
+            error.add_note("producer")
+            return error
+
+    invocation, _ = enqueue(state, [1, 99], ProducerContext())
+    cuda.cuda_streamptr_to_contexts[state.ptr] = (Status(cuda.NO_ERROR), [invocation])
+    array = ak.Array([1, 2])
+
+    def forbidden(self):
+        raise AssertionError("consumer traversed the array type")
+
+    monkeypatch.setattr(ak.Array, "type", property(forbidden))
+    with pytest.raises(ValueError) as caught:
+        with ak._errors.OperationErrorContext("ak.to_backend", [array, "cpu"], {}):
+            invocation.completion.check()
+    assert caught.value.__notes__[0] == "producer"
+    assert "ak.to_backend" in caught.value.__notes__[1]
+    assert "<Array length=2 layout=NumpyArray>" in caught.value.__notes__[1]
+    assert invocation.completion._error.__notes__ == ["producer"]
