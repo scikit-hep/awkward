@@ -366,3 +366,34 @@ cat results/JOBID/indexed-full-gpu/summary.md
 If a stage fails, inspect `indexed-guard-full-gpu-JOBID.log` and that stage's log;
 do not mark the gate complete. CUDA 12.9 Della results and CUDA 13 CI coverage
 must be reported separately.
+
+
+### Full-suite dependency preparation
+
+Job `18662389` stopped in preflight: the benchmark environment lacked Hypothesis,
+hypothesis-awkward, PyArrow, Uproot, Pandas and cuDF. No GPU tests ran. This is a
+suite-dependency failure, not a guarded-integration test result.
+
+Prepare a separate validation environment on the login node to preserve the
+working benchmark environment:
+
+```bash
+conda create -n awkward-cuda-validation --clone awkward-cuda-bench
+conda install -n awkward-cuda-validation --freeze-installed \
+  --override-channels -c rapidsai -c conda-forge \
+  "cudf>=25.02" "cuda-version=12.9" pandas pyarrow
+conda activate awkward-cuda-validation
+python -m pip install -r requirements-test-gpu.txt
+```
+
+If the frozen solve cannot satisfy cuDF, inspect its conflict before relaxing
+constraints; do not silently replace the known-working compiler stack. The
+validation runner accepts this environment's interpreter as its first argument:
+
+```bash
+sbatch --export=NONE studies/indexed_deferred/run-full-gpu.sbatch \
+  "$CONDA_PREFIX/bin/python"
+```
+
+Preflight failures are now echoed into the Slurm log as well as retained in
+`environment.txt`. The full GPU gate remains open until a complete run succeeds.
