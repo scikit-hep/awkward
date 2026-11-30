@@ -46,5 +46,6 @@ for counts, provenance and skipped-coverage limitations. Runtime code is unchang
 from benchmark SHA `4c35f934c`.
 
 cuDF/pylibcudf interoperability and candidate CUDA 13 validation remain OPEN.
-Skipped cases do not count as exercised coverage; two virtual-array skip reasons
-still need classification. Green baseline #4484 CI does not cover this candidate.
+Skipped cases do not count as exercised coverage. The two virtual-array skips
+are existing explicit CCCL argmin/argmax exclusions; their classification is
+complete. Green baseline #4484 CI does not cover this candidate.
