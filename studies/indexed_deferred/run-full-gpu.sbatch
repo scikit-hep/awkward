@@ -1,6 +1,5 @@
 #!/bin/bash
 #SBATCH --job-name=indexed-guard-full-gpu
-#SBATCH --partition=gpu
 #SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=64G
