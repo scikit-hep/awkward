@@ -3632,7 +3632,7 @@ def awkward_IndexedArray_simplify(
         from awkward._connect.cuda._indexedarray import simplify_status
 
         if _defer_simplify.get():
-            from awkward._connect.cuda import defer_status
+            from awkward._connect.cuda import _OwnedError, defer_status
 
             scratch = []
             status = simplify_status(
@@ -3654,7 +3654,7 @@ def awkward_IndexedArray_simplify(
                 )
                 error.id = row
                 error.attempt = attempt
-                return error
+                return _OwnedError(error)
 
             return defer_status(
                 status,

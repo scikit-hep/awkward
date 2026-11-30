@@ -116,12 +116,32 @@ _drain_lock = RLock()
 
 def _copy_error(error):
     """Copy a cached outcome without sharing mutable notes or traceback owners."""
-    result = copy.copy(error).with_traceback(None)
+    if type(error) is ValueError:
+        # The canonical validation error has only args and Python attributes.
+        # Avoid copy's generic reduction protocol, keeping custom types on it.
+        result = ValueError(*error.args)
+        result.__dict__.update(error.__dict__)
+    else:
+        result = copy.copy(error).with_traceback(None)
     result.__context__ = None
     result.__cause__ = None
     if hasattr(error, "__notes__"):
         result.__notes__ = list(error.__notes__)
     return result
+
+
+class _OwnedError:
+    """Transfer a newly constructed, private decoder error to its completion.
+
+    The decoder must not retain/publish the error or put device objects in its
+    args/attributes. Generic decoders continue to return exceptions directly and
+    receive a defensive copy. Even owned errors are copied if already raised.
+    """
+
+    __slots__ = ("error",)
+
+    def __init__(self, error):
+        self.error = error
 
 
 class CompletionRecord:
@@ -156,7 +176,7 @@ class CompletionRecord:
                         # not pretty-print an invalid, CUDA-backed result.
                         from awkward._errors import ErrorContext
 
-                        ErrorContext.cuda_primary()
+                        ErrorContext.cuda_primary(concise=True)
                         raise
                     if not self._resolved:
                         raise RuntimeError(
@@ -167,7 +187,7 @@ class CompletionRecord:
             # completed batches and their scratch through the persistent record.
             from awkward._errors import ErrorContext
 
-            ErrorContext.cuda_primary()
+            ErrorContext.cuda_primary(concise=True)
             raise _copy_error(self._error)
 
     def _resolve(self, error):
@@ -186,6 +206,7 @@ def defer_status(status, decode, *, stream, keepalive=()):
     downstream reads/writes on device; registration alone does not do that.
     Scratch must be private to the invocation and remain unmodified until drain.
     Returns a persistent CompletionRecord suitable for guard_index validation.
+    Internal decoders may return _OwnedError to transfer a private fresh error.
     """
     active = _active_invocation.get()
     if active is None:
@@ -313,9 +334,12 @@ def _synchronize_cuda(stream):
         for index, invocation in enumerate(contexts):
             if first_error is None:
                 error = None
+                owns_error = False
                 try:
                     for status, decode, _keepalive in invocation.deferred_statuses:
-                        error = decode(status.get(stream=stream).tolist())
+                        decoded = decode(status.get(stream=stream).tolist())
+                        owns_error = isinstance(decoded, _OwnedError)
+                        error = decoded.error if owns_error else decoded
                         if error is not None:
                             break
                     if error is None and index == legacy_index:
@@ -324,15 +348,27 @@ def _synchronize_cuda(stream):
                             f"{kernel_errors[invocation.name][code]} in compiled CUDA code ({invocation.name})"
                         )
                     if error is not None and invocation.error_context is not None:
+                        original = error
                         error = invocation.error_context.decorate_exception(
                             type(error), error
                         )
+                        owns_error = owns_error and error is original
                 except Exception as decoding_error:
                     error = decoding_error
+                    owns_error = False
                 if error is not None:
-                    # Store a traceback-free copy; decoder tracebacks can own
-                    # buffers even though they never appear in the message.
-                    first_error = _copy_error(error)
+                    # A fresh, privately transferred decoder error has never
+                    # acquired a traceback or consumer notes. Store it directly;
+                    # only raised copies may escape the completion record.
+                    if (
+                        owns_error
+                        and error.__traceback__ is None
+                        and error.__context__ is None
+                        and error.__cause__ is None
+                    ):
+                        first_error = error
+                    else:
+                        first_error = _copy_error(error)
             invocation.completion._resolve(first_error)
     except Exception as transfer_error:
         first_error = _copy_error(transfer_error)
