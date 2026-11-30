@@ -144,6 +144,14 @@ class InputNode(OpNode):
         return self.array
 
 
+def is_numeric_scalar(value) -> bool:
+    """Return True for Python or NumPy numeric and boolean scalars."""
+    return isinstance(value, (int, float, complex)) or (
+        isinstance(value, (np.number, np.bool_))
+        and not isinstance(value, np.timedelta64)
+    )
+
+
 class ConstantNode(OpNode):
     """Represents a constant value.
 
@@ -160,8 +168,10 @@ class ConstantNode(OpNode):
             dtype = value.dtype
         super().__init__(op_type=OpType.CONSTANT, dtype=dtype)
 
-        if isinstance(value, (int, float, np.ndarray)) or (
-            cp is not None and isinstance(value, cp.ndarray)
+        if (
+            is_numeric_scalar(value)
+            or isinstance(value, np.ndarray)
+            or (cp is not None and isinstance(value, cp.ndarray))
         ):
             self.value = value
         else:

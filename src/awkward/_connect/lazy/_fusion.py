@@ -370,22 +370,35 @@ def py_scalar_literal(value) -> str:
     """Emit a folded scalar constant as valid Python source.
 
     ``repr`` renders ``inf`` / ``nan`` as bare names that do not exist in the
-    compiled op's namespace (a ``NameError`` at exec time, which used to escape
-    the fusion fallback), so this emits explicit ``float(...)`` calls instead.
-    (The CUDA codegen instead resolves the bare names via exec globals — numba
-    cannot compile ``float(str)`` in device code — so both backends stay correct
-    for non-finite constants.)
+    compiled op's default namespace (a ``NameError`` at exec time, which used
+    to escape the fusion fallback), so this emits explicit ``float(...)`` calls
+    for Python floats and ``np.<type>(inf)`` / ``np.<type>(nan)`` (resolving
+    ``inf`` and ``nan`` from the op globals, as Numba rejects string arguments
+    like ``np.float32('inf')`` in device code).
 
     Args:
         value: The folded constant (typically an ``int`` or ``float``).
 
     Returns a string of Python source that evaluates to ``value``.
     """
+    if isinstance(value, (np.number, np.bool_)):
+        if isinstance(value, np.floating):
+            if math.isinf(value):
+                return (
+                    f"np.{type(value).__name__}(inf)"
+                    if value > 0
+                    else f"np.{type(value).__name__}(-inf)"
+                )
+            if math.isnan(value):
+                return f"np.{type(value).__name__}(nan)"
+        return f"np.{type(value).__name__}({value.item()!r})"
+
     if isinstance(value, float):
         if math.isinf(value):
             return "float('inf')" if value > 0 else "float('-inf')"
         if math.isnan(value):
             return "float('nan')"
+
     return repr(value)
 
 
