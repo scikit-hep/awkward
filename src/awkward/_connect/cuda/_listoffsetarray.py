@@ -80,12 +80,35 @@ def flatten_offsets(tooffsets, outeroffsets, outeroffsetslen, inneroffsets):
 
 
 def to_regular(size, fromoffsets, offsetslength):
+    boundary = None
+    if hasattr(fromoffsets, "__cuda_array_interface__"):
+        from awkward._connect.cuda._listoffset_boundary import _regular_boundary
+
+        request = _regular_boundary.get()
+        if request is not None and request[2] is size:
+            boundary = request[:2]
     if offsetslength <= 1:
         size[:1] = 0
+        if boundary is not None:
+            packed, _scratch = boundary
+            packed[1:2] = 0
+            packed[2:] = fromoffsets[:1]
         return None
     if hasattr(fromoffsets, "__cuda_array_interface__"):
         from awkward._connect.cuda._prepared_gather import regular_status
 
+        if boundary is not None:
+            packed, scratch = boundary
+            regular_status(
+                size,
+                fromoffsets,
+                offsetslength,
+                _Stream(),
+                status=packed[1:2],
+                bounds=packed[2:],
+                keepalive=scratch,
+            )
+            return None
         status = regular_status(size, fromoffsets, offsetslength, _Stream())
     else:
         # Host execution used by the canonical parity tests.
@@ -122,7 +145,10 @@ def to_regular(size, fromoffsets, offsetslength):
             stream=_Stream(),
         )
     # Zero means success; sign distinguishes the error, magnitude its first row.
-    code = int(status.get()[0])
+    return _regular_error(int(status.get()[0]))
+
+
+def _regular_error(code):
     row = abs(code) - 1
     if code:
         message = (
@@ -172,8 +198,41 @@ def drop_none(tooffsets, noneindexes, fromoffsets, length_offsets, length_indexe
     if length_offsets == 0:
         return None
     if hasattr(fromoffsets, "__cuda_array_interface__"):
+        from awkward._connect.cuda._listoffset_boundary import _defer_drop_none
         from awkward._connect.cuda._prepared_gather import drop_status
 
+        request = _defer_drop_none.get()
+        if request and request[0] is tooffsets:
+            from awkward._connect.cuda import _OwnedError, defer_status
+
+            scratch = []
+            status = drop_status(
+                tooffsets,
+                noneindexes,
+                fromoffsets,
+                length_offsets,
+                length_indexes,
+                _Stream(),
+                keepalive=scratch,
+            )
+
+            def decode(values):
+                if values[0] >= 0:
+                    return None
+                error = ValueError(
+                    "offsets[i] > len(content) "
+                    "(in compiled code: cuda.compute (awkward_ListOffsetArray_drop_none_indexes))"
+                )
+                error.id = length_offsets - 1
+                error.attempt = _SLICE_NONE
+                return _OwnedError(error)
+
+            return defer_status(
+                status,
+                decode,
+                stream=cp.cuda.get_current_stream(),
+                keepalive=(tooffsets, noneindexes, fromoffsets, *scratch),
+            )
         status = drop_status(
             tooffsets,
             noneindexes,
