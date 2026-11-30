@@ -416,3 +416,21 @@ kernel stage and all other stages are still rerun; previous passes are not reuse
 Update the checkout and submit the same batch command with the validation
 interpreter and `--allow-missing-cudf`. This addresses the shown timing failures;
 actual value/error mismatches must still fail validation.
+
+
+### Full-suite progress: job 18666774
+
+The supplied Della log shows the host stage passed, generated CUDA kernel suites
+passed (12,983 passed / 205 skipped), and the CUDA property stage passed (5 tests).
+The Python CUDA stage stopped with 1 failed / 1,649 passed / 9 skipped. Its failing
+`test_invalid_field_projection_uses_metadata_note` still expected eager failure
+from field selection; the guarded integration intentionally reports at stream
+drain or first data consumption.
+
+The regression test now checks both boundaries on a nonblocking stream, preserves
+metadata-only producer diagnostics, checks the canonical row/attempt, and verifies
+repeated CPU transfer remains rejected after the first error/drain. This is a test
+contract correction; no producer, guard or drain behavior was changed. A focused
+`guard-cuda` stage now runs these integration tests before the slower generated
+suites. The full Python and separate virtual-array stages still need a passing run.
+cuDF interoperability and CUDA 13 remain open as previously recorded.
