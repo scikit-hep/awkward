@@ -192,3 +192,68 @@ remained slower: valid field ratios 1.070–1.101, valid CPU transfer 1.105–1.
 bounds field 1.135–1.206, bounds CPU transfer 1.349–1.454. Do not treat the new
 drain optimization as a measured speedup or enable this in #4484 before rerunning
 the validation/comparison above. ListArray and RegularArray adoption is separate.
+
+
+## Focused invalid-transfer profile
+
+The user-supplied Della run of `da92f226f` versus `6d623ccb2` passed CPU output/error
+parity for all 48 public cases in three alternating pairs. Completed valid field
+calls improved 12.7–16.1%, valid CPU transfers improved 5.6–8.5%, and bounds field
+calls improved 8.5–10.4%. Bounds CPU transfers remained 10.2–14.5% slower
+(approximately 25–28 microseconds). These are unprofiled measurements; the full
+GPU test-suite summary has not yet been supplied.
+
+Profile this remaining path with valid CPU transfers as controls, at 32 and
+4,096 rows. This mode runs four cases, each in two separate warmed passes:
+Python/C-call tracing, then cProfile. It does not change the simplify algorithm.
+Run on the allocated GPU node, with the benchmark environment active:
+
+```bash
+export CUDA_PATH="$CONDA_PREFIX/targets/x86_64-linux"
+export CUDA_HOME="$CUDA_PATH"
+PY="$CONDA_PREFIX/bin/python"
+
+"$PY" studies/indexed_deferred/compare.py \
+  --baseline ../awkward-indexed-baseline \
+  --candidate . \
+  --error-diagnostics --pairs 1 --samples 100 --warmup 5 \
+  --output results/indexed-deferred-error-profile
+
+cat results/indexed-deferred-error-profile/diagnostics.md
+```
+
+The explicit CUDA root is required in the reported Della environment: system
+`/usr/local/cuda` points to 13.3, whereas the environment uses 12.9 compiler/runtime
+libraries and headers. An earlier compilation failure disappeared after this
+override. Set it before Python starts, including inside batch scripts.
+
+The report includes:
+
+- Guard validation before transfer and persistent completion checks.
+- `_copy_error` calls, error-context capture, exit/decoration, and formatting.
+- Indexed transfer attempts versus actual `NumpyArray._to_backend` entry. A zero
+  is reported only if the Python hook was successfully installed. This proves
+  that particular content-transfer path was not entered, not that all possible
+  GPU-to-host transfers were absent.
+- Observed CuPy get counts/bytes and synchronization hooks. Missing C hooks are
+  not treated as zero transfers.
+- Exclusive cProfile component times plus the largest increases. Inclusive trace
+  durations overlap and must not be summed. All profiling perturbs execution.
+
+`diagnostics.json` includes component caller lists, and the worker directories
+retain raw `.pstats` files. For the remaining bounds/transfer case:
+
+```bash
+"$PY" - <<'PY'
+import pstats
+stats = pstats.Stats(
+    "results/indexed-deferred-error-profile/1-candidate/"
+    "indexed_indexed-4096-8-bounds-to_cpu.pstats"
+).sort_stats("cumulative")
+stats.print_callers("_copy_error|decorate_exception|cuda_primary|_validate_before_transfer|check")
+PY
+```
+
+Use the unprofiled comparison to establish latency; this profile is for attribution.
+The instrumentation/report regression tests run without a GPU. No Della profile
+results for this new focused mode have been collected by the developer machine.
