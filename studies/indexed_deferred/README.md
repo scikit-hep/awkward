@@ -1,5 +1,16 @@
 # Guarded public IndexedArray simplification
 
+**Current status:** core Della CUDA 12.9 suite execution passed in job `18667243`
+at `b634b41fb`, with zero failures/errors across all six stages. Runtime code is
+unchanged from the retained `4c35f934c` benchmark. cuDF, candidate CUDA 13 coverage
+and classification of two virtual-array skips remain open. Bounds CPU transfer
+still has a 10–14 microsecond penalty. See the
+[full validation record](results/della-full-gpu-18667243.md) and
+[public-operation results](results/della-error-optimized-summary.md).
+
+Earlier validation-status sections below are chronological history; this status
+and the linked records supersede their pending core-GPU execution gate.
+
 Experimental integration based on PR #4484 at
 `6d623ccb2035a3d1eb76c08cdd66bdf7b2b27335`, including the null-count stream import fix, plus the deferred-status and guard
 integration. AI-assisted implementation/tests: OpenAI Codex.

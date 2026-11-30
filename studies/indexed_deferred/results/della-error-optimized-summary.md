@@ -37,17 +37,14 @@ preserves canonical row/attempt information, and retains the raw-CuPy stream
 fence. No additional status-read deletion or kernel algorithm change is justified
 by these results.
 
-## Full-suite validation gate: OPEN
+## GPU validation status
 
-The public-operation report does not substitute for the full GPU suite. The
-integration branch has no PR CI result. Green CUDA 12/13 CI on baseline #4484
-covers `6d623ccb2`, not this candidate. Local validation passed 2,062 host tests;
-the developer machine has no CUDA GPU. Della SSH rejected the developer's
-credentials when attempting to submit the final full-suite run.
+Core Della CUDA 12.9 suite execution: PASSED in job `18667243`, tested SHA
+`b634b41fb43cf89200edc05b6365196f5ecfab1c`. All six stages completed with exit
+code zero and no failures/errors. See the [recorded full-suite result](della-full-gpu-18667243.md)
+for counts, provenance and skipped-coverage limitations. Runtime code is unchanged
+from benchmark SHA `4c35f934c`.
 
-Use `studies/indexed_deferred/run-full-gpu.sbatch` from the checkout to run the host guard contracts,
-generated GPU kernel and explicit suites, CUDA property tests, the full Python
-CUDA suite and its separate virtual-array stage. Keep the SHA, environment,
-JUnit reports, exit status and skipped-test logs. Only mark this gate complete
-after every stage passes on the candidate and skipped coverage is reviewed.
-A successful Della CUDA 12.9 run still does not establish CUDA 13 compatibility.
+cuDF/pylibcudf interoperability and candidate CUDA 13 validation remain OPEN.
+Skipped cases do not count as exercised coverage; two virtual-array skip reasons
+still need classification. Green baseline #4484 CI does not cover this candidate.
