@@ -370,30 +370,29 @@ must be reported separately.
 
 ### Full-suite dependency preparation
 
-Job `18662389` stopped in preflight: the benchmark environment lacked Hypothesis,
-hypothesis-awkward, PyArrow, Uproot, Pandas and cuDF. No GPU tests ran. This is a
-suite-dependency failure, not a guarded-integration test result.
+Jobs `18662389` and `18662564` stopped in preflight, not in tests. The frozen
+cuDF install was unsatisfiable: the supplied solver report shows incompatible
+Numba/numba-cuda/cuda-core/CUDA-bindings requirements against the existing
+Numba 0.68, numba-cuda 0.30.4, cuda-core 1.2.2 and CUDA 12.9 stack. Do not
+force-install cuDF with ignored dependencies or downgrade the benchmark stack.
 
-Prepare a separate validation environment on the login node to preserve the
-working benchmark environment:
+The repository's cuDF tests use `pytest.importorskip`. The runner's default
+remains strict, but an explicit `--allow-missing-cudf` second argument now runs
+all GPU test directories without requiring that optional interoperability stack.
+It records missing cuDF/pylibcudf in `optional-coverage.json` and marks their
+coverage OPEN in `summary.md`. This does not close the full dependency-equivalent
+CI gate. No test directories or failing tests are filtered out by this flag.
+
+Use the already cloned validation environment, and prepare the remaining pip
+dependencies on the login node:
 
 ```bash
-conda create -n awkward-cuda-validation --clone awkward-cuda-bench
-conda install -n awkward-cuda-validation --freeze-installed \
-  --override-channels -c rapidsai -c conda-forge \
-  "cudf>=25.02" "cuda-version=12.9" pandas pyarrow
 conda activate awkward-cuda-validation
-python -m pip install -r requirements-test-gpu.txt
-```
-
-If the frozen solve cannot satisfy cuDF, inspect its conflict before relaxing
-constraints; do not silently replace the known-working compiler stack. The
-validation runner accepts this environment's interpreter as its first argument:
-
-```bash
+python -m pip install -r requirements-test-gpu.txt pandas
 sbatch --export=NONE studies/indexed_deferred/run-full-gpu.sbatch \
-  "$CONDA_PREFIX/bin/python"
+  "$CONDA_PREFIX/bin/python" --allow-missing-cudf
 ```
 
-Preflight failures are now echoed into the Slurm log as well as retained in
-`environment.txt`. The full GPU gate remains open until a complete run succeeds.
+A successful run establishes core GPU-suite validation in the recorded CUDA 12.9
+environment. cuDF interoperability and CUDA 13 remain separate open checks.
+Preflight failures are echoed into the Slurm log and retained in environment.txt.

@@ -11,6 +11,12 @@ set -euo pipefail
 cd "${SLURM_SUBMIT_DIR:-$PWD}"
 test -f studies/indexed_deferred/compare.py
 PY="${1:-/home/iosborne/.conda/envs/awkward-cuda-bench/bin/python}"
+export AWKWARD_ALLOW_MISSING_CUDF=0
+case "${2:-}" in
+    "") ;;
+    --allow-missing-cudf) export AWKWARD_ALLOW_MISSING_CUDF=1 ;;
+    *) echo "Unknown validation option: $2" >&2; exit 2 ;;
+esac
 export CONDA_PREFIX="$(dirname "$(dirname "$PY")")"
 export PATH="$CONDA_PREFIX/bin:$PATH"
 export CUDA_PATH="$CONDA_PREFIX/targets/x86_64-linux"
@@ -25,14 +31,19 @@ git rev-parse HEAD > "$OUT/candidate-sha.txt"
 git status --short > "$OUT/checkout-status.txt"
 "$PY" -m pip freeze > "$OUT/pip-freeze.txt"
 nvidia-smi > "$OUT/nvidia-smi.txt"
-if ! "$PY" - <<'PY' > "$OUT/environment.txt" 2>&1
+if ! "$PY" - "$OUT" <<'PY' > "$OUT/environment.txt" 2>&1
 import importlib.metadata
 import importlib.util
+import json
+import os
 import sys
 from pathlib import Path
 
 assert sys.version_info >= (3, 11), sys.version
-required = ["pytest", "xdist", "hypothesis", "hypothesis_awkward", "yaml", "pyarrow", "uproot", "pandas", "cudf"]
+required = ["pytest", "xdist", "hypothesis", "hypothesis_awkward", "yaml", "pyarrow", "uproot", "pandas"]
+missing_cudf = [name for name in ("cudf", "pylibcudf") if importlib.util.find_spec(name) is None]
+if os.environ["AWKWARD_ALLOW_MISSING_CUDF"] != "1":
+    required += ["cudf", "pylibcudf"]
 missing = [name for name in required if importlib.util.find_spec(name) is None]
 assert not missing, f"Missing GPU test dependencies: {missing}; prepare the environment on the login node"
 import cupy as cp
@@ -44,6 +55,8 @@ assert importlib.metadata.version("awkward-cpp") == "59"
 assert cp.cuda.runtime.getDeviceCount() > 0
 print(sys.executable, sys.version)
 print("Awkward source:", ak.__file__)
+print("Missing optional cuDF coverage:", missing_cudf)
+Path(sys.argv[1], "optional-coverage.json").write_text(json.dumps({"missing_cudf": missing_cudf}) + "\n")
 cp.show_config()
 PY
 then
@@ -101,13 +114,17 @@ for name in ("guard-host", "cuda-kernels", "cuda-properties", "cuda-python", "cu
     assert counts["failures"] == counts["errors"] == 0, (name, counts)
     assert counts["cases"] > counts["skipped"], f"{name}: every case skipped"
     stages[name] = counts
-report = {"sha": (root / "candidate-sha.txt").read_text().strip(), "stages": stages}
+coverage = json.loads((root / "optional-coverage.json").read_text())
+report = {"sha": (root / "candidate-sha.txt").read_text().strip(), "stages": stages, **coverage}
 (root / "summary.json").write_text(json.dumps(report, indent=2) + "\n")
 lines = ["# Full GPU suite validation", "", f"Candidate: `{report['sha']}`.", "",
          "All stages exited successfully. Review skipped-test reasons in each log; this validates only the recorded Della environment, not the CUDA 13 CI matrix.", "",
          "| Stage | Cases | Skipped | Failures | Errors |", "| --- | ---: | ---: | ---: | ---: |"]
 for name, counts in stages.items():
     lines.append(f"| {name} | {counts['cases']} | {counts['skipped']} | {counts['failures']} | {counts['errors']} |")
+if coverage["missing_cudf"]:
+    lines[0] = "# GPU suite validation: cuDF coverage OPEN"
+    lines += ["", "cuDF interoperability coverage remains OPEN: " + ", ".join(coverage["missing_cudf"]) + ". This is not a complete dependency-equivalent CI validation.", ""]
 (root / "summary.md").write_text("\n".join(lines) + "\n")
 print("\n".join(lines))
 PY
