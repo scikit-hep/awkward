@@ -1,8 +1,8 @@
 # Guarded public IndexedArray simplification
 
 Experimental integration based on PR #4484 at
-`1c44307ec0fee1e6bf2fc06cef5ae49f4d093918`, including the null-count stream import fix, plus the deferred-status and guard
-prototype. AI-assisted implementation/tests: OpenAI Codex.
+`6d623ccb2035a3d1eb76c08cdd66bdf7b2b27335`, including the null-count stream import fix, plus the deferred-status and guard
+integration. AI-assisted implementation/tests: OpenAI Codex.
 
 Only the public IndexedArray/IndexedOptionArray `simplified` constructors opt in.
 They register status, retain input/output/workspace, and wrap the output index
@@ -34,7 +34,7 @@ git -C awkward-matrix worktree add --detach \
   ../awkward-indexed-deferred FETCH_HEAD
 
 git -C awkward-matrix worktree add --detach \
-  ../awkward-indexed-baseline 1c44307ec0fee1e6bf2fc06cef5ae49f4d093918
+  ../awkward-indexed-baseline 6d623ccb2035a3d1eb76c08cdd66bdf7b2b27335
 
 # Generate canonical signatures in both fresh worktrees (requires PyYAML).
 python awkward-indexed-baseline/dev/generate-kernel-signatures.py
@@ -57,6 +57,7 @@ python -m pytest -q --tb=short \
   tests/test_4484_indexedarray_simplify_compute.py \
   tests/test_4484_cuda_deferred_status.py \
   tests/test_4573_cuda_index_guard.py \
+  tests/test_4484_indexedarray_numnull_import.py \
   tests-cuda/test_4484_indexedarray_simplify_compute.py \
   tests-cuda/test_4573_indexed_simplify_deferred.py \
   tests-cuda/test_4573_cuda_index_guard.py \
@@ -166,3 +167,28 @@ The next candidate adds three targeted changes:
 These changes leave simplify's validation/reduction/gather operations unchanged.
 Guard construction/materialization still has overhead. Re-run separate diagnostics
 and the alternating unprofiled comparison before claiming any improvement.
+
+
+## Current validation and remaining gate
+
+The integration now includes the current #4484 branch. Compute invocations are
+marked separately from legacy CuPy kernels: draining a compute-only batch reads
+only its registered statuses and reuses the untouched legacy error word. Mixed
+batches still transfer/reset the legacy word and preserve invocation ordering.
+The empty-queue fence remains mandatory.
+
+Local validation: 2,055 host tests passed, including virtual-array regressions,
+canonical simplify cases,
+persistent completion/failure lifetime, metadata-only context capture, guard
+aliases, early transfer rejection, and mixed legacy/compute error ordering.
+Two GPU modules were skipped because CuPy/GPU is unavailable locally. New GPU
+cases cover cross-stream consumption and a failed batch followed by a guarded
+result and fresh successful work. Thread-only host tests skip on Emscripten.
+
+GPU correctness and the new unprofiled performance comparison are still required.
+Della SSH was unreachable from the development machine. The last user-supplied
+comparison (`ccb9e69ef`, against the older baseline `1c44307ec`) passed parity but
+remained slower: valid field ratios 1.070–1.101, valid CPU transfer 1.105–1.142,
+bounds field 1.135–1.206, bounds CPU transfer 1.349–1.454. Do not treat the new
+drain optimization as a measured speedup or enable this in #4484 before rerunning
+the validation/comparison above. ListArray and RegularArray adoption is separate.

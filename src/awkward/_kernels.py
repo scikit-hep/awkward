@@ -272,7 +272,8 @@ class CudaComputeKernel(BaseKernel):
             ak_cuda.synchronize_cuda(cupy.cuda.get_current_stream())
         invocation = ak_cuda.Invocation(
             name=self.key[0],
-            error_context=ak._errors.ErrorContext.frozen_primary(),
+            error_context=ak._errors.ErrorContext.cuda_primary(),
+            legacy=False,
         )
         ak_cuda.cuda_streamptr_to_contexts[cupy_stream_ptr][1].append(invocation)
         token = ak_cuda._active_invocation.set(

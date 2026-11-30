@@ -202,7 +202,8 @@ def defer_status(status, decode, *, stream, keepalive=()):
 
 
 class Invocation:
-    def __init__(self, name, error_context):
+    def __init__(self, name, error_context, *, legacy=True):
+        self.legacy = legacy
         self.completion = CompletionRecord()
         self.deferred_statuses = []
         self._name = name
@@ -289,12 +290,21 @@ def _synchronize_cuda(stream):
         # status to transfer or error word to reallocate/reset.
         return
     contexts = batch[1]
+    # Only legacy kernels can write the shared error word. A compute-only
+    # batch leaves it untouched, so retain it without another allocation/read.
+    has_legacy = any(invocation.legacy for invocation in contexts)
+    if has_legacy:
+        with stream:
+            error_word = cupy.array(NO_ERROR)
+    else:
+        error_word = batch[0]
     # Detach only after the fence; scratch remains owned until results resolve.
-    with stream:
-        cuda_streamptr_to_contexts[stream.ptr] = (cupy.array(NO_ERROR), [])
+    cuda_streamptr_to_contexts[stream.ptr] = (error_word, [])
     first_error = None
     try:
-        invocation_index = batch[0].get(stream=stream).tolist()
+        invocation_index = (
+            batch[0].get(stream=stream).tolist() if has_legacy else NO_ERROR
+        )
         legacy_index = (
             None
             if invocation_index == NO_ERROR
