@@ -170,20 +170,25 @@ class IndexedOptionArray(IndexedOptionMeta[Content], Content):
                 inner = content.to_IndexedOptionArray64().index
             result = ak.index.Index64.empty(index.length, nplike=backend.nplike)
 
-            backend.maybe_kernel_error(
-                backend[
-                    "awkward_IndexedArray_simplify",
-                    result.dtype.type,
-                    index.dtype.type,
-                    inner.dtype.type,
-                ](
-                    result.data,
-                    index.data,
-                    index.length,
-                    inner.data,
-                    inner.length,
+            if backend.name == "cuda":
+                from awkward._connect.cuda._index_guard import simplify_index
+
+                result = simplify_index(backend, result, index, inner)
+            else:
+                backend.maybe_kernel_error(
+                    backend[
+                        "awkward_IndexedArray_simplify",
+                        result.dtype.type,
+                        index.dtype.type,
+                        inner.dtype.type,
+                    ](
+                        result.data,
+                        index.data,
+                        index.length,
+                        inner.data,
+                        inner.length,
+                    )
                 )
-            )
             return IndexedOptionArray(
                 result,
                 content.content,
@@ -1013,7 +1018,21 @@ class IndexedOptionArray(IndexedOptionMeta[Content], Content):
             return True
 
         projected = self.project()
-        return projected._is_unique(negaxis, starts, offsets, outlength)
+        if negaxis is None:
+            return projected._is_unique(negaxis, starts, offsets, outlength)
+
+        # Projection removes missing entries. Remap both kinds of boundaries
+        # into the projected coordinates before descending to the content.
+        nplike = self._index.nplike
+        prefix = nplike.empty(self._index.length + 1, dtype=np.int64)
+        prefix[0] = 0
+        nplike.cumsum(
+            nplike.astype(self._index.data >= 0, np.int64),
+            maybe_out=prefix[1:],
+        )
+        nextstarts = ak.index.Index64(prefix[starts.data], nplike=nplike)
+        nextoffsets = ak.index.Index64(prefix[offsets.data], nplike=nplike)
+        return projected._is_unique(negaxis, nextstarts, nextoffsets, outlength)
 
     def _unique(self, negaxis, starts, offsets, outlength):
         branch, depth = self.branch_depth
@@ -1780,6 +1799,9 @@ class IndexedOptionArray(IndexedOptionMeta[Content], Content):
         return out
 
     def _to_backend(self, backend: Backend) -> Self:
+        validate = getattr(self._index, "_validate_before_transfer", None)
+        if validate is not None:
+            validate(backend.nplike)
         content = self._content.to_backend(backend)
         index = self._index.to_nplike(backend.nplike)
         return IndexedOptionArray(index, content, parameters=self._parameters)

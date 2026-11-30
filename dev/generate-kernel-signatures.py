@@ -36,7 +36,6 @@ def write_if_changed(path):
 # dispatch through the canonical signature table to cuda.compute.
 cuda_kernels_impl = [
     "awkward_ListArray_validity",
-    "awkward_IndexedArray_simplify",
     "awkward_RegularArray_getitem_next_array_regularize",
     "awkward_RegularArray_reduce_local_nextparents_64",
     "awkward_RegularArray_combinations_64",
