@@ -29,6 +29,7 @@ class Trace:
         self.events = defaultdict(lambda: {"calls": 0, "host_ns": 0, "bytes": 0})
         self.pending_c = []
         self.restores = []
+        self.available_hooks = []
 
     def add(self, label, start, size=0):
         event = self.events[label]
@@ -73,6 +74,7 @@ class Trace:
                 continue
             original = inspect.getattr_static(owner, name)
             self.restores.append((owner, name, original))
+            self.available_hooks.append(label)
             if isinstance(original, classmethod):
                 replacement = classmethod(self.wrap(label, original.__func__))
             else:
@@ -113,11 +115,21 @@ def diagnose(sample, check, *, samples, directory, key, cupy, cleanup):
         (getattr(cuda, "CompletionRecord", None), "__init__", "completion.construct"),
         (cuda.Invocation, "__init__", "invocation.construct"),
         (guard, "guard_index", "guard.construct"),
+        (
+            getattr(guard, "_GuardedIndexMixin", None),
+            "_validate_before_transfer",
+            "guard.validate_before_transfer",
+        ),
+        (cuda, "_copy_error", "exception.copy_outcome"),
         (getattr(guard, "_GuardedIndexMixin", None), "raw", "guard.raw"),
         (guard, "simplify_index", "guard.simplify_index"),
         (VirtualNDArray, "materialize", "virtual.materialize"),
         (ak._errors.ErrorContext, "cuda_primary", "context.capture"),
         (ak._errors.ErrorContext, "decorate_exception", "exception.decorate"),
+        (ak._errors.ErrorContext, "__exit__", "context.exit"),
+        (ak.contents.IndexedArray, "_to_backend", "transfer.indexed_attempt"),
+        (ak.contents.IndexedOptionArray, "_to_backend", "transfer.option_attempt"),
+        (ak.contents.NumpyArray, "_to_backend", "transfer.numpy_content"),
         (ak._errors, "_cuda_argument", "context.argument"),
         (ak._backends.backend.Backend, "format_kernel_error", "exception.format"),
         (cupy, "empty", "allocation.cupy_empty"),
@@ -140,6 +152,7 @@ def diagnose(sample, check, *, samples, directory, key, cupy, cleanup):
     path = directory / (key.replace(":", "-") + ".pstats")
     profile.dump_stats(path)
     functions = {}
+    callers = {}
     for (filename, _line, name), (
         _primitive,
         calls,
@@ -154,6 +167,20 @@ def diagnose(sample, check, *, samples, directory, key, cupy, cleanup):
         values["calls_per_op"] += calls / samples
         values["self_us_per_op"] += self_time * 1e6 / samples
         values["cumulative_us_per_op"] += total * 1e6 / samples
+        if error_component(label):
+            entries = callers.setdefault(label, [])
+            for (caller_file, caller_line, caller_name), stats in _callers.items():
+                # cProfile supplies primitive/total calls, self and cumulative time.
+                _primitive_calls, count, own, cumulative = stats
+                entries.append(
+                    {
+                        "caller": profile_key(caller_file, caller_name),
+                        "line": caller_line,
+                        "calls_per_op": count / samples,
+                        "self_us_per_op": own * 1e6 / samples,
+                        "cumulative_us_per_op": cumulative * 1e6 / samples,
+                    }
+                )
     events = {
         name: {
             "calls_per_op": values["calls"] / samples,
@@ -162,7 +189,30 @@ def diagnose(sample, check, *, samples, directory, key, cupy, cleanup):
         }
         for name, values in trace.events.items()
     }
-    return {"trace": events, "profile": functions, "pstats": str(path), "parity": True}
+    return {
+        "trace": events,
+        "available_hooks": trace.available_hooks,
+        "profile": functions,
+        "callers": callers,
+        "pstats": str(path),
+        "parity": True,
+    }
+
+
+def error_component(label):
+    return any(
+        marker in label
+        for marker in (
+            "/_index_guard.py:",
+            "/cuda/__init__.py:check",
+            "/cuda/__init__.py:_copy_error",
+            "/cuda/__init__.py:_synchronize_cuda",
+            "/_errors.py:",
+            "/_backends/backend.py:format_kernel_error",
+            "copy.py:copy",
+            ":_to_backend",
+        )
+    )
 
 
 def write_comparison(runs, output):
@@ -184,16 +234,47 @@ def write_comparison(runs, output):
             "| Trace boundary | Calls/op baseline → candidate | Inclusive host us/op baseline → candidate | Observed get bytes/op baseline → candidate |",
             "| --- | ---: | ---: | ---: |",
         ]
-        for name in sorted(set(left["trace"]) | set(right["trace"])):
+        for name in sorted(
+            set(left["trace"])
+            | set(right["trace"])
+            | set(left.get("available_hooks", []))
+            | set(right.get("available_hooks", []))
+        ):
 
             def value(side, field, name=name):
                 item = side["trace"].get(name)
-                return "—" if item is None else f"{item[field]:.3f}"
+                if item is None:
+                    return "0.000" if name in side.get("available_hooks", []) else "—"
+                return f"{item[field]:.3f}"
 
             lines.append(
                 f"| {name} | {value(left, 'calls_per_op')} → {value(right, 'calls_per_op')} | {value(left, 'inclusive_host_us_per_op')} → {value(right, 'inclusive_host_us_per_op')} | {value(left, 'bytes_per_op')} → {value(right, 'bytes_per_op')} |"
             )
+        if ":bounds:to_cpu" in key:
+            # This Python method hook is mandatory for known-data content transfer.
+            # Unlike optional CuPy C hooks, an observed zero is meaningful here.
+            label = "transfer.numpy_content"
+            if label in right.get("available_hooks", []):
+                count = right["trace"].get(label, {}).get("calls_per_op", 0)
+                lines += [
+                    "",
+                    f"Candidate NumpyArray content-transfer attempts before rejection: {count:.3f}/op.",
+                ]
+                if count:
+                    lines.append("INVESTIGATE: invalid input reached content transfer.")
         names = set(left["profile"]) | set(right["profile"])
+        components = sorted(name for name in names if error_component(name))
+        lines += [
+            "",
+            "| Error/transfer component (exclusive) | Calls/op baseline → candidate | Self us/op baseline → candidate |",
+            "| --- | ---: | ---: |",
+        ]
+        for name in components:
+            old = left["profile"].get(name, {})
+            new = right["profile"].get(name, {})
+            lines.append(
+                f"| {name} | {old.get('calls_per_op', 0):.3f} → {new.get('calls_per_op', 0):.3f} | {old.get('self_us_per_op', 0):.3f} → {new.get('self_us_per_op', 0):.3f} |"
+            )
 
         def self_time(side, name):
             return side["profile"].get(name, {}).get("self_us_per_op", 0)
