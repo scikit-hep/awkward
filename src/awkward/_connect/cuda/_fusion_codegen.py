@@ -44,6 +44,7 @@ import functools
 import numpy as np
 
 import awkward as ak
+from awkward._connect.lazy._fusion import py_scalar_literal
 from awkward._connect.lazy._layout import is_fusible_numeric_list
 
 
@@ -132,16 +133,18 @@ def _classify_leaf(value):
     if isinstance(value, ak.Array):
         return "column", value
     # numpy / cupy 0-d or python scalar
-    if isinstance(value, (int, float)):
+    if isinstance(value, (int, float, complex, np.generic)):
         return "scalar", value
     if hasattr(value, "ndim") and getattr(value, "ndim", None) == 0:
-        return "scalar", value.item()
+        if hasattr(value, "dtype") and hasattr(value, "item"):
+            return "scalar", np.dtype(value.dtype).type(value.item())
+        return "scalar", value[()]
     raise FusionUnsupported(f"unsupported fused leaf of type {type(value).__name__}")
 
 
 # ``inf``/``nan`` back the repr of non-finite folded constants; numba treats
 # op globals as frozen constants, so the generated source stays cache-stable.
-_EXEC_GLOBALS = {"inf": float("inf"), "nan": float("nan")}
+_EXEC_GLOBALS = {"np": np, "inf": float("inf"), "nan": float("nan")}
 
 
 @functools.lru_cache(maxsize=128)
@@ -193,7 +196,7 @@ def _build_op(node, values):
             col_slot[leaf_id] = len(columns)
             columns.append(payload)
         else:  # scalar constant, folded in
-            scalar_expr[leaf_id] = repr(payload)
+            scalar_expr[leaf_id] = py_scalar_literal(payload)
     if not columns:
         raise FusionUnsupported("fused region has no array leaves")
 

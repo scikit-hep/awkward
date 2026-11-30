@@ -381,11 +381,24 @@ def py_scalar_literal(value) -> str:
 
     Returns a string of Python source that evaluates to ``value``.
     """
+    if isinstance(value, np.generic):
+        if isinstance(value, np.floating):
+            if math.isinf(value):
+                return (
+                    f"np.{type(value).__name__}('inf')"
+                    if value > 0
+                    else f"np.{type(value).__name__}('-inf')"
+                )
+            if math.isnan(value):
+                return f"np.{type(value).__name__}('nan')"
+        return f"np.{type(value).__name__}({value.item()!r})"
+
     if isinstance(value, float):
         if math.isinf(value):
             return "float('inf')" if value > 0 else "float('-inf')"
         if math.isnan(value):
             return "float('nan')"
+
     return repr(value)
 
 
