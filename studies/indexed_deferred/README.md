@@ -315,3 +315,52 @@ PY="$CONDA_PREFIX/bin/python"
 Repeat `--error-diagnostics --pairs 1` separately if the remaining regression
 needs further attribution. This patch does not change kernel algorithms, direct
 kernel error semantics, scratch ownership or native package versions.
+
+## Retained candidate and final full-suite gate
+
+The error-path candidate `4c35f934c` is retained. The user-supplied three-pair
+unprofiled comparison passed all 48 public cases. Valid field calls are
+11.8–15.6% faster, valid CPU transfers 5.1–7.4% faster and bounds field calls
+8.4–12.2% faster than #4484. Bounds CPU transfer is still 4.3–6.9% slower,
+adding 10.118–13.666 microseconds. See
+[recorded results and limitations](results/della-error-optimized-summary.md).
+No new algorithm optimization is included in this validation update.
+
+Full GPU-suite validation is still open; public parity is not full-suite evidence.
+The developer's Della SSH authentication failed. The checked-in batch runner
+mirrors the GPU CI suite split and writes per-stage logs/JUnit, package versions,
+GPU/toolchain information, tested SHA and an overall exit status. It stops on the
+first failed stage and writes `summary.md` only after all stages pass. Skipped
+cases remain visible for review. It uses the existing awkward-cpp 59 binary.
+
+On the login node, update this clean checkout. Prepare the GPU test dependencies
+there, not on the compute node; `requirements-test-gpu.txt` lists the pip test
+dependencies, while CuPy/CCCL/CUDA and cuDF come from the conda GPU environment
+(as in CI). The batch preflight rejects missing mandatory packages, an incorrect
+Python/native package, a missing GPU, or loading Awkward from a different checkout.
+Do not replace the working CUDA 12.9 toolchain to run this validation.
+
+Submit from the candidate checkout:
+
+```bash
+sbatch --export=NONE studies/indexed_deferred/run-full-gpu.sbatch
+```
+
+The default interpreter is
+`/home/iosborne/.conda/envs/awkward-cuda-bench/bin/python`; an alternative can be
+passed as the script's first argument. The runner explicitly sets the Conda and
+CUDA roots even with `--export=NONE`. It requests four CPU cores, one GPU, 64 GiB
+host memory and four hours. Adjust Slurm resource directives to site policy if
+needed; use the produced logs rather than treating a queue disappearance as success.
+
+For the returned job ID:
+
+```bash
+sacct -j JOBID --format=JobID,State,ExitCode,Elapsed
+cat results/JOBID/indexed-full-gpu/exit-code.txt
+cat results/JOBID/indexed-full-gpu/summary.md
+```
+
+If a stage fails, inspect `indexed-guard-full-gpu-JOBID.log` and that stage's log;
+do not mark the gate complete. CUDA 12.9 Della results and CUDA 13 CI coverage
+must be reported separately.
