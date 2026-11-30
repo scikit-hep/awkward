@@ -41,9 +41,14 @@ Coverage limitations remain explicit:
 - The summary reports 216 skipped stage executions. The preceding job's logs
   identified 205 ungenerated kernel cases and nine Python skips (five cuDF
   module skips and four unsupported RegularArray combination cases). This job's
-  counts agree, but its detailed skip lines were not supplied. The two virtual
-  skips still need classification from cuda-virtual.log. Do not count skipped
-  cases as exercised coverage.
+  counts agree, but its detailed kernel/Python skip lines were not supplied.
+  The user subsequently supplied both virtual-array skip reasons, verified
+  against the checked-in decorators:
+  - test_recordarray_argmin_x_field: ignore virtual arrays with cccl argmin for the moment.
+  - test_recordarray_argmax_x_field: ignore virtual arrays with cccl argmax for the moment.
+  These are existing unconditional exclusions, not skips added for this integration.
+  Virtual skip classification is complete. Do not count skipped cases as
+  exercised coverage.
 - The unprofiled public benchmark at runtime SHA 4c35f934c retained parity across
   all 48 cases; bounds-error CPU transfer still costs an extra 10–14 microseconds
   (4.3–6.9%) compared with #4484. That performance limitation is not removed by
