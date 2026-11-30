@@ -88,6 +88,12 @@ stage guard-host \
     tests/test_4484_indexedarray_simplify_compute.py \
     tests/test_4573_cuda_index_guard.py \
     tests/test_4573_indexed_deferred_diagnostics.py
+# Catch focused integration regressions before the longer generated suites.
+stage guard-cuda \
+    tests-cuda/test_4484_cuda_error_context.py \
+    tests-cuda/test_4484_cuda_deferred_status.py \
+    tests-cuda/test_4573_cuda_index_guard.py \
+    tests-cuda/test_4573_indexed_simplify_deferred.py
 stage cuda-kernels -n 4 tests-cuda-kernels tests-cuda-kernels-explicit
 stage cuda-properties -n 4 tests/properties -m cuda
 stage cuda-python -n 4 tests-cuda --ignore=tests-cuda/test_3459_virtualarray_with_cuda.py
@@ -103,7 +109,7 @@ from pathlib import Path
 
 root = Path(sys.argv[1])
 stages = {}
-for name in ("guard-host", "cuda-kernels", "cuda-properties", "cuda-python", "cuda-virtual"):
+for name in ("guard-host", "guard-cuda", "cuda-kernels", "cuda-properties", "cuda-python", "cuda-virtual"):
     assert (root / f"{name}.passed").is_file(), name
     tree = ET.parse(root / f"{name}.xml")
     cases = list(tree.iter("testcase"))
