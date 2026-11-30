@@ -61,7 +61,10 @@ def worker(args):
             for inner_option in (False, True):
                 for invalid in (False, True):
                     if args.diagnostics and (
-                        rows != 4096 or width != 8 or outer_option or inner_option
+                        (rows != 4096 and not args.error_diagnostics)
+                        or width != 8
+                        or outer_option
+                        or inner_option
                     ):
                         continue
                     index = np.arange(rows, dtype=np.int64) % width
@@ -92,7 +95,11 @@ def worker(args):
                         gpu = ak.to_backend(cpu, "cuda")
                         finish()
                     for consume in (False, True):
-                        if args.diagnostics and invalid and not consume:
+                        if (
+                            args.diagnostics
+                            and not consume
+                            and (invalid or args.error_diagnostics)
+                        ):
                             continue
                         key = f"{'option' if outer_option else 'indexed'}_{'option' if inner_option else 'indexed'}:{rows}:{width}:{'bounds' if invalid else 'valid'}:{'to_cpu' if consume else 'field'}"
                         expected = None
@@ -202,8 +209,15 @@ def main():
     parser.add_argument("--warmup", type=int, default=3)
     parser.add_argument("--worker", action="store_true")
     parser.add_argument("--diagnostics", action="store_true")
+    parser.add_argument(
+        "--error-diagnostics",
+        action="store_true",
+        help="profile warmed valid/bounds CPU transfer at 32 and 4096 rows",
+    )
     parser.add_argument("--source", type=Path)
     args = parser.parse_args()
+    if args.error_diagnostics:
+        args.diagnostics = True
     if args.samples < 1 or args.pairs < 1 or args.warmup < 1:
         parser.error("samples, pairs and warmup must be positive")
     if args.diagnostics and args.pairs != 1:
@@ -244,6 +258,7 @@ def main():
                     "--pairs",
                     "1",
                     *(["--diagnostics"] if args.diagnostics else []),
+                    *(["--error-diagnostics"] if args.error_diagnostics else []),
                     "--source",
                     str(source),
                     "--samples",
