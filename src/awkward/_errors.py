@@ -43,8 +43,12 @@ class ErrorContext:
         return context
 
     @classmethod
-    def cuda_primary(cls):
-        """Capture bounded, host-only diagnostic metadata without retaining buffers."""
+    def cuda_primary(cls, *, concise=False):
+        """Capture host-only metadata; concise consumers avoid array type traversal.
+
+        The first snapshot in a context is reused, including while unwinding.
+        No snapshot retains the originating arrays or their device buffers.
+        """
         context = cls.primary()
         if context is None:
             return None
@@ -52,16 +56,19 @@ class ErrorContext:
         if snapshot is None:
             if isinstance(context, OperationErrorContext):
                 snapshot = OperationErrorContext(context.name, (), {})
-                snapshot.args = [_cuda_argument(value) for value in context._raw_args]
+                snapshot.args = [
+                    _cuda_argument(value, concise=concise)
+                    for value in context._raw_args
+                ]
                 snapshot.kwargs = {
-                    key: _cuda_argument(value)
+                    key: _cuda_argument(value, concise=concise)
                     for key, value in context._raw_kwargs.items()
                     if isinstance(key, str)
                 }
             elif isinstance(context, SlicingErrorContext):
                 snapshot = SlicingErrorContext(None, None)
-                snapshot.array = _cuda_argument(context._raw_array)
-                snapshot.where = _cuda_argument(context._raw_where)
+                snapshot.array = _cuda_argument(context._raw_array, concise=concise)
+                snapshot.where = _cuda_argument(context._raw_where, concise=concise)
             else:
                 # Unknown context subclasses may retain arbitrary arguments.
                 # Preserve the context name without calling custom formatters.
@@ -446,11 +453,20 @@ def with_operation_context(func: Callable[P, T]) -> Callable[P, T]:
     return wrapper
 
 
-def _cuda_argument(value, *, depth=0):
+def _cuda_argument(value, *, depth=0, concise=False):
     """Never inspect array values: formatting a CUDA array can synchronize."""
     from awkward import contents, highlevel, index, record
 
     if isinstance(value, (highlevel.Array, highlevel.Record)):
+        if concise:
+            # A failed guard must not traverse a possibly large Form/type tree
+            # merely to describe the consumer. Node kind and length are local
+            # metadata; producer diagnostics retain their existing type summary.
+            layout = value.layout
+            length = (
+                f" length={layout.length}" if isinstance(value, highlevel.Array) else ""
+            )
+            return f"<{type(value).__name__}{length} layout={type(layout).__name__}>"
         return f"<{type(value).__name__} type='{value.type}'>"
     if isinstance(value, contents.Content):
         return f"<{type(value).__name__} length={len(value)}>"
@@ -465,7 +481,7 @@ def _cuda_argument(value, *, depth=0):
             value = value[:72]
         return repr(value)
     if type(value) in (tuple, list) and depth < 3:
-        parts = [_cuda_argument(x, depth=depth + 1) for x in value[:8]]
+        parts = [_cuda_argument(x, depth=depth + 1, concise=concise) for x in value[:8]]
         if len(value) > 8:
             parts.append("...")
         if isinstance(value, tuple):

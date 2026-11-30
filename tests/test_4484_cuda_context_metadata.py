@@ -29,3 +29,16 @@ def test_unknown_cuda_context_uses_name_without_custom_formatting():
         snapshot = ErrorContext.cuda_primary()
         assert "Custom(" in snapshot.note
         assert ErrorContext.cuda_primary() is snapshot
+
+
+def test_concise_cuda_summary_preserves_nested_selectors_and_record_metadata():
+    from awkward._errors import OperationErrorContext
+
+    array = ak.Array([{"x": 1}])
+    record = array[0]
+    with OperationErrorContext("consumer", ([array, record],), {"axis": 1}):
+        snapshot = ErrorContext.cuda_primary(concise=True)
+    assert "Array length=1 layout=RecordArray" in snapshot.note
+    assert "Record layout=Record" in snapshot.note
+    assert "axis = 1" in snapshot.note
+    assert "type=" not in snapshot.note

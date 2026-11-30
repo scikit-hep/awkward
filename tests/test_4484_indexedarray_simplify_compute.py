@@ -638,7 +638,9 @@ def test_null_count_reduction_uses_current_stream_and_output_width(values):
     assert output.tolist() == [sum(x < 0 for x in values), 0x1234567800000000]
 
 
-@pytest.mark.parametrize("length,error_row", [(32, None), (32, 1), (129, None), (129, 100)])
+@pytest.mark.parametrize(
+    "length,error_row", [(32, None), (32, 1), (129, None), (129, 100)]
+)
 def test_deferred_prepared_registration_has_no_host_read(
     length, error_row, prepared_implementation, implementation, monkeypatch
 ):
@@ -676,6 +678,9 @@ def test_deferred_prepared_registration_has_no_host_read(
     actual = decode(status.tolist())
     assert (actual is not None) == bool(error.str)
     if actual is not None:
-        assert (actual.id, actual.attempt) == (error.id, error.attempt)
+        assert isinstance(actual, cuda._OwnedError)
+        assert type(actual.error) is ValueError
+        assert actual.error.__traceback__ is None
+        assert (actual.error.id, actual.error.attempt) == (error.id, error.attempt)
     assert len(keepalive) == (4 if length > 64 else 3)
     np.testing.assert_array_equal(device[0], expected[0])
