@@ -22,6 +22,7 @@ export PATH="$CONDA_PREFIX/bin:$PATH"
 export CUDA_PATH="$CONDA_PREFIX/targets/x86_64-linux"
 export CUDA_HOME="$CUDA_PATH"
 export PYTHONPATH="$PWD/src"
+export HYPOTHESIS_PROFILE=cuda-validation
 OUT="$PWD/results/${SLURM_JOB_ID:-manual}/indexed-full-gpu"
 mkdir -p "$OUT"
 trap 'rc=$?; printf "%s\n" "$rc" > "$OUT/exit-code.txt"' EXIT
@@ -55,6 +56,7 @@ assert importlib.metadata.version("awkward-cpp") == "59"
 assert cp.cuda.runtime.getDeviceCount() > 0
 print(sys.executable, sys.version)
 print("Awkward source:", ak.__file__)
+print("Hypothesis profile:", os.environ["HYPOTHESIS_PROFILE"])
 print("Missing optional cuDF coverage:", missing_cudf)
 Path(sys.argv[1], "optional-coverage.json").write_text(json.dumps({"missing_cudf": missing_cudf}) + "\n")
 cp.show_config()
@@ -94,6 +96,7 @@ stage cuda-virtual -n 4 tests-cuda/test_3459_virtualarray_with_cuda.py
 
 "$PY" - "$OUT" <<'PY'
 import json
+import os
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -115,7 +118,7 @@ for name in ("guard-host", "cuda-kernels", "cuda-properties", "cuda-python", "cu
     assert counts["cases"] > counts["skipped"], f"{name}: every case skipped"
     stages[name] = counts
 coverage = json.loads((root / "optional-coverage.json").read_text())
-report = {"sha": (root / "candidate-sha.txt").read_text().strip(), "stages": stages, **coverage}
+report = {"sha": (root / "candidate-sha.txt").read_text().strip(), "stages": stages, "hypothesis_profile": os.environ["HYPOTHESIS_PROFILE"], **coverage}
 (root / "summary.json").write_text(json.dumps(report, indent=2) + "\n")
 lines = ["# Full GPU suite validation", "", f"Candidate: `{report['sha']}`.", "",
          "All stages exited successfully. Review skipped-test reasons in each log; this validates only the recorded Della environment, not the CUDA 13 CI matrix.", "",

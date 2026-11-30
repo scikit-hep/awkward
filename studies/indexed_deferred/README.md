@@ -396,3 +396,23 @@ sbatch --export=NONE studies/indexed_deferred/run-full-gpu.sbatch \
 A successful run establishes core GPU-suite validation in the recorded CUDA 12.9
 environment. cuDF interoperability and CUDA 13 remain separate open checks.
 Preflight failures are echoed into the Slurm log and retained in environment.txt.
+
+
+### First-use JIT and Hypothesis deadlines
+
+Job `18662777` passed 1,349 host tests, then its GPU property stage reported
+Hypothesis DeadlineExceeded/FlakyFailure: the supplied example took about 1.1
+seconds during first-use compilation and 0.16 milliseconds on replay. The
+200-millisecond local default is not a CUDA correctness requirement.
+
+The batch runner now selects `HYPOTHESIS_PROFILE=cuda-validation`. This opt-in
+profile inherits the default 200-example budget and disables only the per-example
+deadline, with deterministic CI-style examples and reproduction blobs. Correctness
+assertions, shrinking, health checks, test selection and the Slurm wall-time
+limit remain active. Ordinary local/default test settings are unchanged. The
+selected profile is recorded in environment.txt and summary.json. The generated
+kernel stage and all other stages are still rerun; previous passes are not reused.
+
+Update the checkout and submit the same batch command with the validation
+interpreter and `--allow-missing-cudf`. This addresses the shown timing failures;
+actual value/error mismatches must still fail validation.
