@@ -38,8 +38,11 @@ scratch lifetime and rejection before content transfer. GPU tests cover real
 nonblocking streams, signed/unsigned offset types, zero-size/irregular/descending
 rows, ordinary/tiled drop paths, external drains and repeated consumption.
 
-GPU execution and timings remain pending. No GPU speedup is claimed. Host
-substitutes do not validate GPU compilation or scheduling.
+Della focused execution passed **583 tests**. The unprofiled boundary comparison
+improves valid to_regular calls by 15.3–20.5% and irregular calls by
+12.2–14.8%; drop_none remains approximately unchanged. See
+[the recorded results](results/della-boundary-summary.md) for all cases and
+limitations. Broader GPU suites remain pending.
 
 ## Della setup
 
@@ -97,3 +100,22 @@ calls include stream completion/error draining. Raw per-process samples and
 medians are retained. The driver checks the loaded source and tested SHA; parity
 failure aborts the report. Isolated direct-kernel latency is not improved merely
 by keeping its public caller behind a guard.
+
+## Broader GPU validation
+
+From the clean updated checkout on Della:
+
+```bash
+sbatch --export=NONE studies/listoffset_boundary/run-full-gpu.sbatch \
+  /home/iosborne/.conda/envs/awkward-cuda-validation/bin/python \
+  --allow-missing-cudf
+```
+
+This runs focused ListOffsetArray host/CUDA checks, shared guard checks, all
+generated CUDA kernel tests, CUDA property tests, the Python CUDA suite and
+virtual-array tests. It uses the deadline-free CUDA Hypothesis profile for JIT
+startup, records each stage's JUnit/logs and produces a summary only after all
+stages pass. Output is `results/JOBID/listoffset-full-gpu`; the batch log is
+`listoffset-boundary-full-gpu-JOBID.log`. There is no explicit partition request.
+The flag permits the known missing cuDF dependencies and reports coverage OPEN;
+omit it in a dependency-complete environment. Skips must still be inspected.

@@ -23,7 +23,9 @@ export CUDA_PATH="$CONDA_PREFIX/targets/x86_64-linux"
 export CUDA_HOME="$CUDA_PATH"
 export PYTHONPATH="$PWD/src"
 export HYPOTHESIS_PROFILE=cuda-validation
-OUT="$PWD/results/${SLURM_JOB_ID:-manual}/indexed-full-gpu"
+VALIDATION_SUITE="${AWKWARD_GPU_VALIDATION_SUITE:-indexed}"
+case "$VALIDATION_SUITE" in indexed|listoffset) ;; *) echo "Unknown suite: $VALIDATION_SUITE" >&2; exit 2 ;; esac
+OUT="$PWD/results/${SLURM_JOB_ID:-manual}/${VALIDATION_SUITE}-full-gpu"
 mkdir -p "$OUT"
 trap 'rc=$?; printf "%s\n" "$rc" > "$OUT/exit-code.txt"' EXIT
 
@@ -79,6 +81,11 @@ stage() {
     touch "$OUT/$name.passed"
 }
 
+if [[ "$VALIDATION_SUITE" == listoffset ]]; then
+    stage listoffset-host tests/test_4483_listoffsetarray_compute.py tests/test_4483_listoffset_boundary.py
+    stage listoffset-cuda tests-cuda/test_4483_listoffsetarray_compute.py tests-cuda/test_4483_listoffset_boundary.py
+fi
+export AWKWARD_GPU_VALIDATION_SUITE="$VALIDATION_SUITE"
 stage guard-host \
     tests/test_4484_cuda_deferred_status.py \
     tests/test_4484_cuda_context_metadata.py \
@@ -109,7 +116,10 @@ from pathlib import Path
 
 root = Path(sys.argv[1])
 stages = {}
-for name in ("guard-host", "guard-cuda", "cuda-kernels", "cuda-properties", "cuda-python", "cuda-virtual"):
+names = ["guard-host", "guard-cuda", "cuda-kernels", "cuda-properties", "cuda-python", "cuda-virtual"]
+if os.environ["AWKWARD_GPU_VALIDATION_SUITE"] == "listoffset":
+    names[:0] = ["listoffset-host", "listoffset-cuda"]
+for name in names:
     assert (root / f"{name}.passed").is_file(), name
     tree = ET.parse(root / f"{name}.xml")
     cases = list(tree.iter("testcase"))
