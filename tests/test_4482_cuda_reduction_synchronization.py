@@ -1,53 +1,158 @@
 # BSD 3-Clause License; see https://github.com/scikit-hep/awkward/blob/main/LICENSE
 
-import ast
-from pathlib import Path
+from contextlib import nullcontext
+from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
-import awkward as ak
+from awkward._connect.cuda._segment_hint import (
+    known_segment_size,
+    regular_segment_size,
+    segmented_reduce,
+)
 
 
 class DeviceOffsets:
+    def __init__(self, values):
+        self.values = np.asarray(values, dtype=np.int64)
+        self.dtype = self.values.dtype
+        self.itemsize = self.values.itemsize
+        self.strides = self.values.strides
+        self.data = SimpleNamespace(ptr=self.values.ctypes.data)
+        self.reads = 0
+
     def __getitem__(self, index):
-        raise AssertionError("offsets must reach CCCL without host inspection")
+        self.reads += 1
+        return DeviceOffsets(self.values[index])
+
+    def __sub__(self, other):
+        return self.values - other.values
 
 
-@pytest.mark.parametrize("segments", [0, 1, 100])
-@pytest.mark.parametrize("hint", ["omitted", None, 0, 32, 1024])
-def test_reductions_do_not_inspect_device_offsets(segments, hint):
-    source = Path(ak.__file__).parent / "_connect/cuda/_compute.py"
-    tree = ast.parse(source.read_text())
-    function = next(
-        node
-        for node in tree.body
-        if isinstance(node, ast.FunctionDef) and node.name == "segmented_reduce"
-    )
+@pytest.mark.parametrize("hint", [None, 0, 32, 1024])
+@pytest.mark.parametrize("known", [False, True])
+def test_regular_metadata_or_device_fallback(hint, known):
+    offsets = DeviceOffsets([0, 4, 8, 12])
+    start, stop = offsets[:-1], offsets[1:]
     calls = []
-    result = object()
+    context = regular_segment_size(offsets, 3, 4) if known else nullcontext()
+    with context:
+        for _ in range(5):
+            assert (
+                segmented_reduce(
+                    lambda **kw: calls.append(kw) or "result",
+                    start_offsets_in=start,
+                    end_offsets_in=stop,
+                    num_segments=3,
+                    max_segment_size=hint,
+                )
+                == "result"
+            )
+    assert [call["max_segment_size"] for call in calls] == [
+        4 if hint is None else hint
+    ] * 5
+    assert start.reads == stop.reads == (5 if hint is None and not known else 0)
+    assert known_segment_size(start, stop, 3) is None
 
-    def reduce(**kwargs):
-        calls.append(kwargs)
-        return result
 
-    namespace = {"_segmented_reduce_raw": reduce}
-    exec(
-        compile(ast.Module(body=[function], type_ignores=[]), str(source), "exec"),
-        namespace,
-    )
-    start, stop = DeviceOffsets(), DeviceOffsets()
-    options = {
-        "num_segments": segments,
-        "start_offsets_in": start,
-        "end_offsets_in": stop,
-    }
-    if hint != "omitted":
-        options["max_segment_size"] = hint
-    for _ in range(5):
-        assert namespace["segmented_reduce"](**options) is result
-    assert len(calls) == 5
-    for call in calls:
-        assert call["start_offsets_in"] is start
-        assert call["end_offsets_in"] is stop
-        assert call["num_segments"] == segments
-        assert call["max_segment_size"] == (None if hint == "omitted" else hint)
+def test_fallback_uses_only_declared_bins_and_observes_mutation():
+    offsets = DeviceOffsets([0, 1, 3, 100])
+    start, stop = offsets[:-1], offsets[1:]
+    for expected in [2, 3]:
+        assert (
+            segmented_reduce(
+                lambda **kw: kw["max_segment_size"],
+                start_offsets_in=start,
+                end_offsets_in=stop,
+                num_segments=2,
+            )
+            == expected
+        )
+        offsets.values[2] = 4
+
+
+def test_hint_does_not_escape_nested_scope_or_failed_invocation():
+    offsets = DeviceOffsets([0, 2, 4])
+    other = DeviceOffsets([0, 7, 14])
+    start, stop = offsets[:-1], offsets[1:]
+    with pytest.raises(RuntimeError, match="launch failed"):
+        with regular_segment_size(offsets, 2, 2):
+            assert known_segment_size(start, stop, 2) == 2
+            assert known_segment_size(start, stop, 1) is None
+            assert known_segment_size(None, stop, 2) is None
+            assert known_segment_size(start, None, 2) is None
+            assert known_segment_size(object(), object(), 2) is None
+            assert known_segment_size(other[:-1], other[1:], 2) is None
+            assert known_segment_size(stop, start, 2) is None
+            with regular_segment_size(other, 2, 7):
+                assert known_segment_size(start, stop, 2) is None
+                assert known_segment_size(other[:-1], other[1:], 2) == 7
+            assert known_segment_size(start, stop, 2) == 2
+            raise RuntimeError("launch failed")
+    assert known_segment_size(start, stop, 2) is None
+
+
+@pytest.mark.parametrize("count", [0, 1])
+def test_missing_or_iterator_offsets_keep_optional_hint(count):
+    for start, stop in [(None, None), (object(), object())]:
+        assert (
+            segmented_reduce(
+                lambda **kw: kw["max_segment_size"],
+                start_offsets_in=start,
+                end_offsets_in=stop,
+                num_segments=count,
+            )
+            is None
+        )
+
+
+def test_zero_width_regular_segments():
+    offsets = DeviceOffsets([0, 0, 0])
+    start, stop = offsets[:-1], offsets[1:]
+    with regular_segment_size(offsets, 2, 0):
+        assert known_segment_size(start, stop, 2) == 0
+        assert (
+            segmented_reduce(
+                lambda **kw: kw["max_segment_size"],
+                start_offsets_in=start,
+                end_offsets_in=stop,
+                num_segments=2,
+            )
+            == 0
+        )
+        assert start.reads == stop.reads == 0
+
+
+@pytest.mark.thread_unsafe
+def test_regular_numeric_caller_supplies_exact_size(monkeypatch):
+    import awkward as ak
+    import awkward._connect.cuda._segment_hint as hints
+    from awkward._backends.numpy import NumpyBackend
+
+    calls = []
+
+    def capture(offsets, count, size):
+        calls.append((offsets.copy(), count, size))
+        return nullcontext()
+
+    # Exercise the caller with real layout traversal and CPU kernels. Only
+    # select its CUDA hint branch; no GPU execution is claimed by this test.
+    monkeypatch.setattr(NumpyBackend, "name", "cuda")
+    monkeypatch.setattr(hints, "regular_segment_size", capture)
+    array = ak.Array(ak.contents.RegularArray(ak.contents.NumpyArray(np.arange(6)), 2))
+    assert ak.sum(array, axis=-1).to_list() == [1, 5, 9]
+    assert len(calls) == 1
+    np.testing.assert_array_equal(calls[0][0], [0, 2, 4, 6])
+    assert calls[0][1:] == (3, 2)
+
+
+@pytest.mark.thread_unsafe
+def test_default_dispatch_binds_current_compute_implementation(monkeypatch):
+    import sys
+
+    compute = SimpleNamespace(_segmented_reduce_raw=lambda **kwargs: "first")
+    monkeypatch.setitem(sys.modules, "awkward._connect.cuda._compute", compute)
+    assert segmented_reduce(num_segments=0) == "first"
+    compute._segmented_reduce_raw = lambda **kwargs: "second"
+    assert segmented_reduce(num_segments=0) == "second"
