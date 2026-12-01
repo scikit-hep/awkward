@@ -121,7 +121,7 @@ def worker(args):
             for (file, line, name), values in pstats.Stats(str(path)).stats.items():
                 if (
                     name in ("_negative_any", "_bounds_any", "validate_carry")
-                    or "_regular_carry_validation.py" in file
+                    or Path(file).name == "_regular_carry_validation.py"
                     or "method 'item'" in name
                     or "method 'get'" in name
                 ):
