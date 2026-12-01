@@ -35,7 +35,10 @@ lists, optional tiled paths, declared-length/spare-input metadata, forbidden
 parameter uploads and arbitrary reduction-tree associativity.
 Ruff and whitespace checks pass. GPU regressions additionally forbid warmed
 factory reconstruction and parameter uploads while varying pointers and shapes
-on a nonblocking stream. GPU execution is pending; no speedup is claimed.
+on a nonblocking stream. Della focused execution subsequently passed 114 tests. Run 18748826 measures
+18.2–26.6% lower completed latency against the exact parent. The upload is gone,
+but actual launch counts remain unchanged and 4096-row workspace grows. See
+[the result record](results/della-18748826.md) for timings, tradeoffs and limits.
 
 The broader local contract file crashed inside the installed native CPU kernel
 library before completing. It is not reported as passing; focused spread checks
