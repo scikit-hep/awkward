@@ -1972,26 +1972,9 @@ def awkward_RegularArray_getitem_next_range_spreadadvanced(
 def awkward_RegularArray_getitem_next_range(
     tocarry, regular_start, step, length, size, nextsize
 ):
-    if length == 0 or nextsize == 0:
-        return
+    from awkward._connect.cuda._regular_prepared import next_range
 
-    # Vectorised CuPy (minimal allocation): a fresh `fill` closure each call
-    # leaked `tocarry` via unary_transform's op-identity-keyed cache. Computes the
-    # carry in place; the common nextsize==1 case needs a single buffer.
-    dtype = tocarry.dtype.type
-    n = length * nextsize
-    out = cp.arange(n, dtype=dtype)
-    if nextsize == 1:
-        out *= dtype(size)
-        out += dtype(regular_start)
-    else:
-        j = out % nextsize
-        out //= nextsize
-        out *= dtype(size)
-        out += dtype(regular_start)
-        j *= dtype(step)
-        out += j
-    tocarry[:n] = out
+    return next_range(tocarry, regular_start, step, length, size, nextsize)
 
 
 # Used when a RegularArray is indexed by two simultaneous advanced indices.
@@ -2037,21 +2020,9 @@ def awkward_RegularArray_getitem_next_array_advanced(
 def awkward_RegularArray_getitem_next_array(
     tocarry, toadvanced, fromarray, length, lenarray, size
 ):
-    if length == 0 or lenarray == 0:
-        return
+    from awkward._connect.cuda._regular_prepared import next_array
 
-    # Vectorised CuPy (minimal allocation): the per-call `fill_both` closure
-    # leaked via unary_transform's op-identity-keyed cache. Reuses one arange
-    # buffer in place (i = k // lenarray) to stay within the per-call budget.
-    dtype = tocarry.dtype.type
-    n = length * lenarray
-    k = cp.arange(n, dtype=dtype)
-    j = k % lenarray
-    toadvanced[:n] = j
-    k //= lenarray
-    k *= dtype(size)
-    k += fromarray[j].astype(dtype, copy=False)
-    tocarry[:n] = k
+    return next_array(tocarry, toadvanced, fromarray, length, lenarray, size)
 
 
 # Expands a carry index over a RegularArray of fixed-size sublists.
@@ -2059,18 +2030,9 @@ def awkward_RegularArray_getitem_next_array(
 # tocarry[i*size + j] = fromcarry[i]*size + j
 # Example: fromcarry=[2, 0], size=3 → tocarry=[6, 7, 8, 0, 1, 2]
 def awkward_RegularArray_getitem_carry(tocarry, fromcarry, lencarry, size):
-    if lencarry == 0 or size == 0:
-        return
+    from awkward._connect.cuda._regular_prepared import carry
 
-    # Vectorised CuPy: the `fill` closure captured the device array `fromcarry`,
-    # defeating cuda.compute's cache and leaking `tocarry` per call.
-    dtype = tocarry.dtype.type
-    k = cp.arange(lencarry * size, dtype=dtype)
-    i = k // size
-    j = k % size
-    tocarry[: lencarry * size] = (
-        fromcarry[i].astype(dtype, copy=False) * dtype(size) + j
-    )
+    return carry(tocarry, fromcarry, lencarry, size)
 
 
 # Checks whether any two subranges of tmpptr (defined by fromstarts/fromstops) are equal.
