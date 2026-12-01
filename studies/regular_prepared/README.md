@@ -45,7 +45,7 @@ parameters, forbid warm construction/allocation/upload, check buffer lifetimes
 and public slicing/error parity. The existing missing-value memory regression is included in the
 Della job because buffer retention motivated the old CuPy implementation.
 
-Local validation: **521 tests passed**, two skipped (no CuPy/GPU and no Numba).
+Local validation: **524 tests passed**, two skipped (no CuPy/GPU and no Numba).
 Ruff and shell syntax checks passed. GPU compilation/execution and performance are pending. This branch is not
 performance-ready until the comparison below passes, particularly for changing
 metadata and memory lifetime. The existing RegularArray._carry any()/item()
@@ -94,3 +94,15 @@ evidence. Missing nsys leaves an explicit OPEN record. Scalar-fill update costs
 must appear in changing-metadata traces and timings. Raw results live at
 results/JOBID/regular-prepared. Require public completed-call improvements,
 changing-value reuse, stable memory and zero parity regressions before promotion.
+
+## Della run 18754709
+
+All 898 focused host/GPU tests passed in 99.66 s. The first eager benchmark
+worker then failed before timing because raw calls to _compute had not registered
+an Awkward stream invocation, while the older #4485 synchronize_cuda assumes one
+exists. The harness now fences raw streams directly until a queue exists, then
+uses normal Awkward error draining when invocation records are pending. Empty
+queues also use the raw fence, avoiding unnecessary error-word copies in later
+isolated cases. Both variants use this same completion rule.
+No runtime kernels changed in this correction; no timings are claimed from the
+interrupted run. Regression tests cover both registered and unregistered streams.

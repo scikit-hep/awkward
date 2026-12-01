@@ -38,6 +38,15 @@ def restore(module, source):
     )
 
 
+def finish_stream(cuda, stream):
+    """Fence raw CUDA work even before the first Awkward invocation exists."""
+    batch = cuda.cuda_streamptr_to_contexts.get(stream.ptr)
+    if batch is not None and batch[1]:
+        cuda.synchronize_cuda(stream)
+    else:
+        stream.synchronize()
+
+
 def worker(args):
     import awkward as ak
     import awkward._connect.cuda as cuda
@@ -73,7 +82,7 @@ def worker(args):
             self.bytes += kwargs["size"]
 
     def finish():
-        cuda.synchronize_cuda(stream)
+        finish_stream(cuda, stream)
 
     def measure(key, operation, check, reset=lambda: None, invalid=False):
         if args.trace_case and key != args.trace_case:
