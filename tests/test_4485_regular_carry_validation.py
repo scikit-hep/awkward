@@ -293,3 +293,46 @@ def test_strided_snapshot_preserves_identity_and_mutation(
     np.testing.assert_array_equal(base, expected_base)
     assert invalid == bad
     assert (result is source) == (copied or not np.any(np.array(values) < 0))
+
+
+def test_diagnostic_worker_reads_real_pstats_path(tmp_path, monkeypatch):
+    import cProfile
+    import json
+    from types import SimpleNamespace
+
+    root = Path(__file__).resolve().parents[1]
+    spec = importlib.util.spec_from_file_location(
+        "carry_diagnostic_reader", root / "studies/regular_carry_validation/compare.py"
+    )
+    driver = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(driver)
+    output = tmp_path / "0-eager.json"
+    key = "public:probe"
+
+    def _negative_any(thunk):
+        return bool(thunk())
+
+    def fake_worker(args, configure):
+        profile = cProfile.Profile()
+        profile.enable()
+        for _ in range(args.samples):
+            _negative_any(lambda: False)
+        profile.disable()
+        profile.dump_stats(str(tmp_path / "0-eager-public-probe.pstats"))
+        args.output.write_text(json.dumps({"cases": {key: {}}}))
+
+    monkeypatch.setattr(
+        driver, "load_worker", lambda: SimpleNamespace(worker=fake_worker)
+    )
+    driver.worker(
+        SimpleNamespace(
+            variant="eager", diagnostics=True, source=root, output=output, samples=2
+        )
+    )
+    data = json.loads(output.read_text())
+    assert data["validation_variant"] == "eager"
+    rows = data["cases"][key]["validation_phases"]
+    assert len(rows) == 1
+    assert rows[0]["function"].endswith(":_negative_any")
+    assert rows[0]["calls_per_op"] == 1
+    assert rows[0]["callers"]

@@ -55,9 +55,10 @@ benchmark AST instrumentation. GPU tests include caller lifetime, nonblocking
 streams, reuse across lengths, zero-stride input, narrow dtypes and an observer
 that rejects any content-gather call after failed validation.
 
-Local validation: **589 passed, two skipped** (CuPy/GPU and Numba unavailable).
-Ruff, formatting, whitespace and batch-shell syntax checks passed. GPU execution
-and performance remain pending.
+Local validation: **590 passed, two skipped** (CuPy/GPU and Numba unavailable).
+Ruff, formatting, whitespace and batch-shell syntax checks passed. Della run 18758790 passed 1,017 focused tests and completed all 36 unprofiled
+comparisons before a diagnostic-reader failure. See [the record](results/della-18758790.md).
+The reader now accepts the Path via str(); diagnostics and full CI remain open.
 
 ## Della setup
 
@@ -115,3 +116,17 @@ the adapter's layout requirement; host/GPU regressions cover stepped/reversed
 views on both small/reduction paths, borrowed versus owned mutation, no-negative
 identity preservation and bounds failures. No dependency update is needed.
 GPU rerun and benchmark timings are pending; the interrupted run produced none.
+
+## Resume only the separate diagnostics
+
+Run 18758790's tests/timings need not be repeated for this reader-only fix.
+After updating the checkout, submit a diagnostics-only job from it:
+
+```bash
+sbatch --export=NONE studies/regular_carry_validation/run-della.sbatch \
+  /home/iosborne/.conda/envs/awkward-cuda-validation/bin/python \
+  --diagnostics-only
+```
+
+This writes a new SHA/environment record and diagnostic outputs under the new
+job ID. It explicitly skips tests/timing rather than claiming another full run.

@@ -118,7 +118,7 @@ def worker(args):
                 / f"{args.output.stem}-{key.replace(':', '-')}.pstats"
             )
             rows = []
-            for (file, line, name), values in pstats.Stats(path).stats.items():
+            for (file, line, name), values in pstats.Stats(str(path)).stats.items():
                 if (
                     name in ("_negative_any", "_bounds_any", "validate_carry")
                     or "_regular_carry_validation.py" in file
