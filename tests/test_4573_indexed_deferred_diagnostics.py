@@ -5,6 +5,12 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
+
+# These diagnostics patch process-global classes and use profiling tool 2.
+# CI runs them normally before its separate --parallel-threads stress pass.
+pytestmark = pytest.mark.thread_unsafe
+
 
 spec = importlib.util.spec_from_file_location(
     "indexed_deferred_profiles",
@@ -47,7 +53,7 @@ def test_separate_diagnostic_passes_exclude_parity(tmp_path):
         for name in ("baseline", "candidate")
     }
     profiles.write_comparison(runs, tmp_path)
-    report = (tmp_path / "diagnostics.md").read_text()
+    report = (tmp_path / "diagnostics.md").read_text(encoding="utf-8")
     assert "not benchmark latencies" in report
     assert "valid:field" in report
 
@@ -132,6 +138,38 @@ def test_invalid_transfer_profiles_persistent_error_without_copying_content(tmp_
         for name in ("baseline", "candidate")
     }
     profiles.write_comparison(runs, tmp_path)
-    report = (tmp_path / "diagnostics.md").read_text()
+    report = (tmp_path / "diagnostics.md").read_text(encoding="utf-8")
     assert "content-transfer attempts before rejection: 0.000/op" in report
     assert "Error/transfer component (exclusive)" in report
+
+
+@pytest.mark.parametrize(
+    "filename",
+    [
+        "/env/site-packages/awkward/_connect/cuda/__init__.py",
+        r"C:\env\site-packages\awkward\_connect\cuda\__init__.py",
+    ],
+)
+def test_profile_paths_are_normalized_before_error_classification(filename):
+    label = profiles.profile_key(filename, "_copy_error")
+    assert label == "site-packages/awkward/_connect/cuda/__init__.py:_copy_error"
+    assert profiles.error_component(label)
+
+
+def test_reports_choose_utf8_with_non_utf8_platform_default(tmp_path, monkeypatch):
+    original = Path.write_text
+    encodings = []
+
+    def platform_default(self, data, encoding=None, **kwargs):
+        encodings.append(encoding)
+        return original(self, data, encoding=encoding or "cp1252", **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", platform_default)
+    result = {"trace": {}, "profile": {}, "callers": {}, "available_hooks": []}
+    runs = {
+        name: [{"sha": name, "cases": {"test": {"diagnostics": result}}}]
+        for name in ("baseline", "candidate")
+    }
+    profiles.write_comparison(runs, tmp_path)
+    assert encodings == ["utf-8", "utf-8"]
+    assert "→" in (tmp_path / "diagnostics.md").read_text(encoding="utf-8")

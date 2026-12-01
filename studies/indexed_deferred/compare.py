@@ -189,7 +189,8 @@ def worker(args):
             },
             indent=2,
         )
-        + "\n"
+        + "\n",
+        encoding="utf-8",
     )
 
 
@@ -271,7 +272,7 @@ def main():
                 env=env,
                 check=True,
             )
-            run = json.loads(output.read_text())
+            run = json.loads(output.read_text(encoding="utf-8"))
             assert run["sha"] == expected_shas[name], (
                 "checkout changed during comparison"
             )
@@ -303,8 +304,12 @@ def main():
             "ratio": b / a,
         }
         lines.append(f"| {key} | {a:.3f} | {b:.3f} | {b / a:.3f} |")
-    (args.output / "comparison.json").write_text(json.dumps(summary, indent=2) + "\n")
-    (args.output / "comparison.md").write_text("\n".join(lines) + "\n")
+    (args.output / "comparison.json").write_text(
+        json.dumps(summary, indent=2) + "\n", encoding="utf-8"
+    )
+    (args.output / "comparison.md").write_text(
+        "\n".join(lines) + "\n", encoding="utf-8"
+    )
     sys.stdout.write("\n".join(lines) + "\n")
 
 
