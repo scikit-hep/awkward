@@ -438,30 +438,40 @@ class _Jagged(_Prepared):
 
 class _Spread(_Prepared):
     def __init__(self, dtypes, length, chunk_size=64, lanes=0, capacity=0):
-        super().__init__(length, OpKind.MAXIMUM, 0, chunk_size)
+        super().__init__(length, OpKind.MINIMUM, -1, chunk_size)
         self.states = tuple(_ArrayState(dtype) for dtype in (*dtypes, np.int64))
         output, advanced, offsets, unordered = self.states
 
-        runtime = self.runtime
-        self.runtime_values = (
-            length,
-            capacity,
-        )
+        # Logical row count is runtime array metadata, not an uploaded scalar.
+        # __call__ truncates advanced to the declared length, even when the
+        # physical input has spare capacity. CCCL rebinds captured array shapes.
+        def ordered(left, right):
+            # Normalize row indices into disjoint negative accumulator states.
+            # Mapping is idempotent, so min(map(a), map(b)) is associative across
+            # arbitrary reduction trees and never reinterprets a flag as a row.
+            a, b = np.int64(left), np.int64(right)
+            if a >= 0:
+                a = np.int64(-2) if offsets[a + 1] < offsets[a] else np.int64(-1)
+            if b >= 0:
+                b = np.int64(-2) if offsets[b + 1] < offsets[b] else np.int64(-1)
+            return min(a, b)
+
+        self.reduce_operation = make_op_adapter(ordered)
 
         def check(chunk):
             for row in range(
-                chunk * chunk_size, min((chunk + 1) * chunk_size, runtime[0])
+                chunk * chunk_size, min((chunk + 1) * chunk_size, advanced.size)
             ):
                 if offsets[row + 1] < offsets[row]:
-                    return np.int64(1)
-            return np.int64(0)
+                    return np.int64(-2)
+            return np.int64(-1)
 
         def write(j):
-            if unordered[0] == 0:
+            if unordered[0] != -2:
                 # Upper bound selects the last repeated offset. Write only
                 # inside the declared range, preserving origin and spare tail.
-                if j >= offsets[0] and j < offsets[runtime[0]]:
-                    left, right = 0, runtime[0] + 1
+                if j >= offsets[0] and j < offsets[advanced.size]:
+                    left, right = 0, advanced.size + 1
                     while left < right:
                         middle = (left + right) // 2
                         if offsets[middle] <= j:
@@ -472,7 +482,7 @@ class _Spread(_Prepared):
             else:
                 # Preserve the sequential CPU's last writer for overlapping
                 # intervals, including intervals following decreasing offsets.
-                row = runtime[0] - 1
+                row = advanced.size - 1
                 while row >= 0:
                     if offsets[row] <= j and j < offsets[row + 1]:
                         output[j] = advanced[row]
@@ -483,7 +493,7 @@ class _Spread(_Prepared):
         def small(j):
             # Bounded reverse lookup fuses ownership resolution with writing.
             # It is deterministic for overlapping intervals as well as repeats.
-            row = runtime[0] - 1
+            row = advanced.size - 1
             while row >= 0:
                 if offsets[row] <= j and j < offsets[row + 1]:
                     output[j] = advanced[row]
@@ -492,9 +502,9 @@ class _Spread(_Prepared):
             return np.int8(0)
 
         def tiled(k):
-            if unordered[0] == 0:
+            if unordered[0] != -2:
                 row, lane = k // lanes, k % lanes
-                if row < runtime[0]:
+                if row < advanced.size:
                     start = np.int64(offsets[row])
                     stop = np.int64(offsets[row + 1])
                     if stop > start and lane < stop - start:
@@ -504,8 +514,8 @@ class _Spread(_Prepared):
                             if stop - j <= lanes:
                                 break
                             j += lanes
-            elif k < runtime[1]:
-                row = runtime[0] - 1
+            elif k < output.size:
+                row = advanced.size - 1
                 while row >= 0:
                     if offsets[row] <= k and k < offsets[row + 1]:
                         output[k] = advanced[row]
@@ -518,7 +528,14 @@ class _Spread(_Prepared):
         self.small = small
         self.check, self.write = check, write
 
+    def bind(self, arrays):
+        for state, array in zip(self.states, arrays, strict=True):
+            state.bind(array)
+
     def __call__(self, arrays, stream):
+        # Retain the logical view locally until all submissions have completed.
+        # Only metadata changes; no allocation/upload or scalar specialization.
+        arrays = (arrays[0], arrays[1][: self.length], arrays[2])
         # Keep the measured parallel binary-search path for large outputs.
         small = self.lanes == 0 and self.length <= 64 and arrays[0].size <= 1024
         unordered = arrays[0] if small else cp.empty(1, dtype=cp.int64)
@@ -529,7 +546,12 @@ class _Spread(_Prepared):
                     "small", self.small, self.discard, arrays[0].size, stream
                 )
             else:
-                self.find(unordered, stream)
+                if self.chunks == 1:
+                    self.transform("check", self.check, unordered, 1, stream)
+                else:
+                    # Map descending intervals and reduce flags in one prepared
+                    # operation: no materialized chunk flags/check transform.
+                    self.reduce(self.iterator, unordered, self.length, stream)
                 if self.lanes:
                     self.transform(
                         "tiled",
