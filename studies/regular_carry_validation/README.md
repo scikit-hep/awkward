@@ -58,7 +58,9 @@ that rejects any content-gather call after failed validation.
 Local validation: **590 passed, two skipped** (CuPy/GPU and Numba unavailable).
 Ruff, formatting, whitespace and batch-shell syntax checks passed. Della run 18758790 passed 1,017 focused tests and completed all 36 unprofiled
 comparisons before a diagnostic-reader failure. See [the record](results/della-18758790.md).
-The reader now accepts the Path via str(); diagnostics and full CI remain open.
+The reader now accepts the Path via str(); diagnostics subsequently completed
+successfully in job 18760129. See [the diagnostic record](results/della-18760129.md)
+for phase timings and caveats. Full CI and other device/runtime coverage remain open.
 
 ## Della setup
 
