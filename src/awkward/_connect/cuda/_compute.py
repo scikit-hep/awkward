@@ -14,11 +14,9 @@ from cuda.compute import (
     select,
     unary_transform,
 )
-from cuda.compute import (
-    segmented_reduce as _segmented_reduce_raw,
-)
 from numba_cuda_mlir import cuda as numba_cuda
 
+from awkward._connect.cuda._segment_hint import segmented_reduce
 from awkward._nplikes.cupy import Cupy
 from awkward._nplikes.numpy import Numpy
 
@@ -129,17 +127,6 @@ def awkward_ListOffsetArray_reduce_nonlocal_preparenext_64(
     nonzero_bins = cp.nonzero(bincounts > 0)[0]
     if nonzero_bins.shape[0] > 0:
         maxnextparents[0] = nonzero_bins[-1]
-
-
-def segmented_reduce(*, max_segment_size=None, **kwargs):
-    """Forward an optional host-known segment-size hint without reading offsets.
-
-    ``max_segment_size`` selects a CCCL dispatch strategy; it is not required
-    for correctness. Computing it from device offsets would add a reduction
-    and synchronize every call to obtain a Python integer. Leave it ``None``
-    unless the caller already has the largest segment size on the host.
-    """
-    return _segmented_reduce_raw(**kwargs, max_segment_size=max_segment_size)
 
 
 def normalize_index_dtype(dtype):
