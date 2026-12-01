@@ -17,11 +17,15 @@ export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 OUT="$PWD/results/${SLURM_JOB_ID:-manual}/regular-carry-validation"
 mkdir -p "$OUT"
 trap 'rc=$?; echo "$rc" > "$OUT/exit-code.txt"' EXIT
+MODE="${2:-full}"
+case "$MODE" in full|--diagnostics-only) ;; *) echo "Unknown mode: $MODE" >&2; exit 2 ;; esac
+printf '%s\n' "$MODE" > "$OUT/mode.txt"
 git diff --quiet HEAD
 git rev-parse HEAD > "$OUT/candidate-sha.txt"
 "$PY" -m pip freeze > "$OUT/pip-freeze.txt"
 nvidia-smi > "$OUT/nvidia-smi.txt"
 "$PY" -c 'import sys; import cupy; import awkward; print(sys.executable, awkward.__file__); cupy.show_config()' > "$OUT/environment.txt"
+if [[ "$MODE" == full ]]; then
 "$PY" -m pytest -x -q -rs --tb=short \
   tests/test_4485_regular_carry_validation.py \
   tests/test_4485_regular_prepared.py tests/test_4485_regulararray_compute.py \
@@ -31,6 +35,9 @@ nvidia-smi > "$OUT/nvidia-smi.txt"
   --junitxml="$OUT/focused.xml" 2>&1 | tee "$OUT/focused.log"
 "$PY" studies/regular_carry_validation/compare.py --source "$PWD" \
   --pairs 3 --samples 100 --warmup 5 --output "$OUT/timing"
+fi
 "$PY" studies/regular_carry_validation/compare.py --source "$PWD" \
   --diagnostics --pairs 1 --samples 100 --warmup 5 --output "$OUT/diagnostics"
-cat "$OUT/timing/comparison.md"
+if [[ "$MODE" == full ]]; then
+  cat "$OUT/timing/comparison.md"
+fi
