@@ -56,3 +56,41 @@ short-segment performance. Run this same benchmark in a separate v2-capable
 environment, confirm `using_v2: true` in the trial JSON, and compare both small
 and large short-list cases before proposing a backend-specific default.
 No dependency upgrade is part of this PR.
+
+## Focused diagnostics after run 18790012
+
+The repeated float64 skewed-sum and long-max regressions need separate
+instrumentation. Keep the baseline checkout at the SHA used in that run.
+From the updated candidate checkout:
+
+```bash
+PY=/home/iosborne/.conda/envs/awkward-cuda-validation/bin/python
+sbatch --export=ALL,PY="$PY",BASELINE="$PWD/../segment-hints-main" studies/cuda_segment_hints/profile-della.sbatch
+```
+
+This runs four separate fresh-process passes for each variant and target:
+
+- cProfile of warmed completed public calls, with all function records and a
+  `.pstats` artifact; exclusive and inclusive times are labelled separately.
+- Dispatch hints, factory calls, native build/stateful-compile hooks where
+  supported, and workspace queries/bytes. These CCCL-private probes are
+  version-specific; unsupported probes are `null`, not zero.
+- CuPy allocation requests and pool deltas. This is not a complete accounting
+  of native CCCL allocations.
+- Nsight capture of one warmed completed call, exported to SQLite. Reports
+  retain kernel names/durations, launch counts, CUDA API calls, memory copies,
+  and GPU clock/temperature/power snapshots outside capture.
+
+Earlier cases and operations from the timing harness are replayed first,
+including 3 warmups and 20 checked samples for each preceding operation, so
+cache/pool history is not discarded. This does not reproduce unrelated jobs'
+GPU load or guarantee identical hardware state. `--skip-history` is available
+for a subsequent isolation experiment, not enabled by the batch runner.
+
+Input generation, warmup, history replay and result transport/comparison are
+outside captures. Every diagnostic target checks CPU parity. Profiling,
+allocation hooks, counters and Nsight perturb execution: do not use these
+values as replacement benchmark medians or add nested profile times.
+
+Read `results/JOBID/segment-hints-diagnostics/comparison.md`. The full JSON,
+`.pstats`, `.nsys-rep` and `.sqlite` files are retained alongside it.
