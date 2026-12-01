@@ -40,5 +40,25 @@ is established. The necessary host size read is combined, not removed.
 
 Raw samples/environment artifacts remain on Della under
 `results/listoffset-boundary`; they were not supplied with this summary.
-Broader GPU validation is pending. This record does not establish cuDF coverage
-or CUDA 13/Grace validation.
+## Broader Della GPU validation
+
+User-reported completed run, recorded 2026-12-01. Candidate:
+`e573ab9a7f76090c84d96ced26397c8aa0c91a1d`.
+
+| Stage | Cases | Skipped | Failures | Errors |
+| --- | ---: | ---: | ---: | ---: |
+| listoffset-host | 273 | 0 | 0 | 0 |
+| listoffset-cuda | 310 | 0 | 0 | 0 |
+| guard-host | 1349 | 0 | 0 | 0 |
+| guard-cuda | 49 | 0 | 0 | 0 |
+| cuda-kernels | 13235 | 205 | 0 | 0 |
+| cuda-properties | 5 | 0 | 0 | 0 |
+| cuda-python | 2525 | 9 | 0 | 0 |
+| cuda-virtual | 240 | 2 | 0 | 0 |
+
+All stages exited successfully. Counts include repeated execution across stages,
+not unique tests. The supplied summary contains 216 skipped stage cases; their
+individual reasons remain in Della logs and were not supplied with this record.
+cuDF/pylibcudf interoperability remains OPEN. This validates only the recorded
+Della environment, not a dependency-equivalent CUDA 13 CI matrix or Grace.
+No job identifier was supplied with this summary.

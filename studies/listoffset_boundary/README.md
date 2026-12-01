@@ -42,7 +42,8 @@ Della focused execution passed **583 tests**. The unprofiled boundary comparison
 improves valid to_regular calls by 15.3–20.5% and irregular calls by
 12.2–14.8%; drop_none remains approximately unchanged. See
 [the recorded results](results/della-boundary-summary.md) for all cases and
-limitations. Broader GPU suites remain pending.
+limitations. Broader Della GPU suites also completed with zero failures/errors; cuDF and
+CUDA 13 coverage remain open. The results record includes stage counts and skips.
 
 ## Della setup
 
