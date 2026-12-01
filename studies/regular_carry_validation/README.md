@@ -23,7 +23,10 @@ The original code adds length ONCE to negative values and checks only the
 result's UPPER bound. This refactor does not add a new lower-bound rejection.
 Borrowed indices remain unmodified; `allow_lazy="copied"` may mutate them, even
 on an error. Narrow dtypes are converted by the existing caller before checking.
-Zero-stride aliases use a temporary before writeback to avoid repeated additions.
+Strided inputs use a contiguous snapshot because CCCL 1.3 requires contiguous
+captured state. Normalized snapshots are returned for borrowed negative inputs
+or written back when mutation is permitted; otherwise the original view is
+returned unchanged. This also prevents repeated additions for zero-stride aliases.
 Upper-bound failure is raised by the same index_error call, using normalized
 indices, before construction of the next carry or content gathering.
 
@@ -52,7 +55,7 @@ benchmark AST instrumentation. GPU tests include caller lifetime, nonblocking
 streams, reuse across lengths, zero-stride input, narrow dtypes and an observer
 that rejects any content-gather call after failed validation.
 
-Local validation: **573 passed, two skipped** (CuPy/GPU and Numba unavailable).
+Local validation: **589 passed, two skipped** (CuPy/GPU and Numba unavailable).
 Ruff, formatting, whitespace and batch-shell syntax checks passed. GPU execution
 and performance remain pending.
 
@@ -100,3 +103,15 @@ and exclusive host rows are also retained.
 Output: results/JOBID/regular-carry-validation/{timing,diagnostics}. Require
 completed public parity and improvements before promoting the change. The public
 workloads do not cover every private _carry input or establish full-analysis gains.
+
+## Della run 18758092: strided captured state
+
+The run passed 608 tests, then the zero-stride regression exposed CCCL 1.3's
+requirement that captured arrays be C-contiguous. The old special-case writeback
+was too late: even the validation adapter rejected the strided source. The
+wrapper now creates a real contiguous snapshot BEFORE binding any captured
+state. The contiguous fast path remains unchanged. Host emulation now enforces
+the adapter's layout requirement; host/GPU regressions cover stepped/reversed
+views on both small/reduction paths, borrowed versus owned mutation, no-negative
+identity preservation and bounds failures. No dependency update is needed.
+GPU rerun and benchmark timings are pending; the interrupted run produced none.
