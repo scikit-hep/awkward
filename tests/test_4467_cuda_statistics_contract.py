@@ -112,7 +112,10 @@ def test_centered_bins_ignore_unused_content(callbacks, dtype):
     callbacks[name](np.empty(0), values.view(real_dtype), offsets[:1], 0, np.empty(0))
 
 
-@pytest.mark.parametrize("format,primitive", [("g", "float128"), ("Zg", "complex256")])
+@pytest.mark.parametrize(
+    "format,primitive",
+    [("d", "float64"), ("Zd", "complex128"), ("g", "float128"), ("Zg", "complex256")],
+)
 def test_legacy_extended_form_pickle(format, primitive):
     if primitive not in ak.types.numpytype._primitive_to_dtype_dict:
         pytest.skip("extended primitive unavailable on this platform")
@@ -121,7 +124,8 @@ def test_legacy_extended_form_pickle(format, primitive):
     form.__setstate__((False, {"unit": "test"}, "buffer", (), dtype.itemsize, format))
     assert form.primitive == primitive
     assert form.parameters == {"unit": "test"}
-    assert form.form_key == "buffer"
+    # Legacy forms restore the first partition's buffer key.
+    assert form.form_key == "part0-buffer"
 
 
 def test_numba_regular_inner_dtype():
