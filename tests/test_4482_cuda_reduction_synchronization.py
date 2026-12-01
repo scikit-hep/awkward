@@ -156,3 +156,53 @@ def test_default_dispatch_binds_current_compute_implementation(monkeypatch):
     assert segmented_reduce(num_segments=0) == "first"
     compute._segmented_reduce_raw = lambda **kwargs: "second"
     assert segmented_reduce(num_segments=0) == "second"
+
+
+@pytest.mark.thread_unsafe
+def test_compute_module_exports_raw_reduction(monkeypatch):
+    import importlib.util
+    import sys
+    from pathlib import Path
+    from types import ModuleType
+
+    import awkward as ak
+    from awkward._nplikes.cupy import Cupy
+
+    calls = []
+
+    def raw_reduce(**kwargs):
+        calls.append(kwargs)
+        return "launched"
+
+    compute = ModuleType("cuda.compute")
+    for name in (
+        "CountingIterator",
+        "DiscardIterator",
+        "OpKind",
+        "TransformIterator",
+        "ZipIterator",
+        "inclusive_scan",
+        "reduce_into",
+        "select",
+        "unary_transform",
+    ):
+        setattr(compute, name, object())
+    compute.segmented_reduce = raw_reduce
+    cuda = ModuleType("cuda")
+    cuda.__path__ = []
+    mlir = ModuleType("numba_cuda_mlir")
+    mlir.cuda = SimpleNamespace(jit=lambda **kwargs: lambda function: function)
+    monkeypatch.setitem(sys.modules, "cuda", cuda)
+    monkeypatch.setitem(sys.modules, "cuda.compute", compute)
+    monkeypatch.setitem(sys.modules, "numba_cuda_mlir", mlir)
+    monkeypatch.setattr(Cupy, "instance", lambda: SimpleNamespace(_module=np))
+    source = Path(ak.__file__).parent / "_connect/cuda/_compute.py"
+    spec = importlib.util.spec_from_file_location(
+        "awkward._connect.cuda._compute", source
+    )
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, module)
+    spec.loader.exec_module(module)
+    assert module._segmented_reduce_raw is raw_reduce
+    assert module.segmented_reduce(num_segments=0) == "launched"
+    assert calls == [{"num_segments": 0, "max_segment_size": None}]

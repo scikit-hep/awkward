@@ -14,6 +14,9 @@ from cuda.compute import (
     select,
     unary_transform,
 )
+
+# Exported for the dispatch helper's late lookup and launch instrumentation.
+from cuda.compute import segmented_reduce as _segmented_reduce_raw  # noqa: F401
 from numba_cuda_mlir import cuda as numba_cuda
 
 from awkward._connect.cuda._segment_hint import segmented_reduce
