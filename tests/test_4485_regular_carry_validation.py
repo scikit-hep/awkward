@@ -313,11 +313,12 @@ def test_diagnostic_worker_reads_real_pstats_path(tmp_path, monkeypatch):
         return bool(thunk())
 
     def fake_worker(args, configure):
+        def invoke():
+            for _ in range(args.samples):
+                _negative_any(lambda: False)
+
         profile = cProfile.Profile()
-        profile.enable()
-        for _ in range(args.samples):
-            _negative_any(lambda: False)
-        profile.disable()
+        profile.runcall(invoke)
         profile.dump_stats(str(tmp_path / "0-eager-public-probe.pstats"))
         args.output.write_text(json.dumps({"cases": {key: {}}}))
 
