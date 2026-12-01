@@ -45,6 +45,28 @@ def implementation(prepared_implementation, monkeypatch):
         raising=False,
     )
 
+    monkeypatch.setattr(
+        namespace["cp"],
+        "ascontiguousarray",
+        lambda source: np.ascontiguousarray(source).view(buffer),
+        raising=False,
+    )
+    original_adapter = namespace["make_op_adapter"]
+
+    def contiguous_adapter(operation):
+        # Model CCCL's captured-state restriction, absent from the older host
+        # emulation. This must reject a zero/negative/stepped-stride proxy.
+        for cell in getattr(operation, "__closure__", ()):
+            value = cell.cell_contents
+            if isinstance(value, namespace["_State"]) and value.size > 1:
+                interface = value.__cuda_array_interface__
+                assert interface["strides"] in (None, (8,)), (
+                    "non-contiguous captured state"
+                )
+        return original_adapter(operation)
+
+    namespace["make_op_adapter"] = contiguous_adapter
+
     def make_reduce(**kwargs):
         events.append(("prepare_reduce",))
 
@@ -251,3 +273,23 @@ def test_failed_status_read_clears_bindings_and_reinitializes_length(
     assert not bad
     np.testing.assert_array_equal(result, [0, 3])
     assert sum(event[0] == "fill" for event in events) == 2
+
+
+@pytest.mark.parametrize("copied", [False, True])
+@pytest.mark.parametrize("step", [2, -1])
+@pytest.mark.parametrize("repeats", [2, 40])
+@pytest.mark.parametrize("values", [[0, 1, 2, 3], [-1, 0, -4, 4]])
+def test_strided_snapshot_preserves_identity_and_mutation(
+    implementation, copied, step, repeats, values
+):
+    namespace, buffer, _, _ = implementation
+    base = np.array(values * repeats, dtype=np.int64).view(buffer)
+    expected_base = np.array(values * repeats, dtype=np.int64)
+    source = base[::step]
+    expected_source = expected_base[::step]
+    expected, bad = eager(expected_source, 4, copied)
+    result, invalid = namespace["validate_carry"](source, 4, copied)
+    np.testing.assert_array_equal(result, expected)
+    np.testing.assert_array_equal(base, expected_base)
+    assert invalid == bad
+    assert (result is source) == (copied or not np.any(np.array(values) < 0))

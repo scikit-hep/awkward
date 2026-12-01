@@ -123,3 +123,27 @@ def test_zero_stride_alias_preserves_single_addition():
         assert result is source
         np.testing.assert_array_equal(source.get(), [-5] * 8)
         np.testing.assert_array_equal(base.get(), [-5])
+
+
+@pytest.mark.parametrize("copied", [False, True])
+@pytest.mark.parametrize("step", [2, -1])
+@pytest.mark.parametrize("repeats", [2, 40])
+@pytest.mark.parametrize("values", [[0, 1, 2, 3], [-1, 0, -4, 4]])
+def test_strided_capture_uses_snapshot_and_preserves_writeback(
+    copied, step, repeats, values
+):
+    from awkward._connect.cuda._regular_carry_validation import validate_carry
+
+    expected_base = np.array(values * repeats, dtype=np.int64)
+    expected_source = expected_base[::step]
+    expected = expected_source if copied else expected_source.copy()
+    expected[expected < 0] += 4
+    expected_bad = bool(np.any(expected >= 4))
+    with cp.cuda.Stream(non_blocking=True):
+        base = cp.asarray(values * repeats, dtype=cp.int64)
+        source = base[::step]
+        result, invalid = validate_carry(source, 4, copied)
+        assert invalid == expected_bad
+        assert (result is source) == (copied or all(x >= 0 for x in values))
+        np.testing.assert_array_equal(result.get(), expected)
+        np.testing.assert_array_equal(base.get(), expected_base)

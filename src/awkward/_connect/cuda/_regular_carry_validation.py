@@ -157,11 +157,10 @@ class _Validation:
                 del workspace
                 result = source
                 if flags & 1:
-                    # Preserve borrowed/copy permission and input mutation even
-                    # on the error path. Zero-stride aliases need a temporary
-                    # before writing back, avoiding repeated normalization.
-                    alias = copied and source.size > 1 and source.strides[0] == 0
-                    result = source if copied and not alias else cp.empty_like(source)
+                    # The wrapper supplies contiguous buffers. Preserve copy
+                    # permission even on the error path; strided views are
+                    # normalized in an owned snapshot before any writeback.
+                    result = source if copied else cp.empty_like(source)
                     with _native_lock:
                         self.source.bind(source)
                         self.output.bind(result)
@@ -170,10 +169,7 @@ class _Validation:
                         finally:
                             self.source.clear()
                             self.output.clear()
-                    if alias:
-                        source[...] = result
-                        result = source
-                return result, bool(flags & 2)
+                return result, bool(flags & 2), bool(flags & 1)
             except Exception:
                 self.last_length = None
                 self.source.clear()
@@ -193,10 +189,23 @@ def validate_carry(source, length, copied):
     (source,) = maybe_materialize(source)
     if source.size == 0:
         return source, False
+    # CCCL 1.3 requires C-contiguous captured state. Do not disguise strided
+    # arrays as contiguous: validate/normalize a real snapshot and preserve the
+    # original caller's identity and mutation permissions during writeback.
+    contiguous = source.flags.c_contiguous
+    work = source if contiguous else cp.ascontiguousarray(source)
     with _cache_lock, _native_lock:
         setup = _setup(
             cp.cuda.runtime.getDevice(),
             cp.cuda.driver.ctxGetCurrent(),
             cp.cuda.get_current_stream().ptr,
         )
-    return setup(source, length, copied)
+    result, invalid, negative = setup(work, length, copied if contiguous else True)
+    if contiguous:
+        return result, invalid
+    if not negative:
+        return source, invalid
+    if copied:
+        source[...] = result
+        return source, invalid
+    return result, invalid
