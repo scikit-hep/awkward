@@ -297,3 +297,26 @@ def test_concurrent_streams_serialize_shared_native_descriptor(
     with ThreadPoolExecutor(max_workers=2) as pool:
         list(pool.map(run, (11, 22)))
     assert namespace["_setup"].cache_info().currsize == 2
+
+
+@pytest.mark.parametrize("queue", [None, [], [object()]])
+def test_benchmark_completion_with_and_without_invocation_queue(queue):
+    spec = importlib.util.spec_from_file_location(
+        "regular_completion", ROOT / "studies/regular_prepared/compare.py"
+    )
+    driver = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(driver)
+    events = []
+    stream = SimpleNamespace(ptr=123, synchronize=lambda: events.append("fence"))
+
+    def drain(actual):
+        assert actual is stream
+        actual.synchronize()
+        events.append("drain")
+
+    cuda = SimpleNamespace(
+        cuda_streamptr_to_contexts={123: (object(), queue)} if queue is not None else {},
+        synchronize_cuda=drain,
+    )
+    driver.finish_stream(cuda, stream)
+    assert events == (["fence", "drain"] if queue else ["fence"])
