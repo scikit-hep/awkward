@@ -46,9 +46,10 @@ and public slicing/error parity. The existing missing-value memory regression is
 Della job because buffer retention motivated the old CuPy implementation.
 
 Local validation: **524 tests passed**, two skipped (no CuPy/GPU and no Numba).
-Ruff and shell syntax checks passed. GPU compilation/execution and performance are pending. This branch is not
-performance-ready until the comparison below passes, particularly for changing
-metadata and memory lifetime. The existing RegularArray._carry any()/item()
+Ruff and shell syntax checks passed. Della run 18754709 passed 898 focused host/GPU tests. Run 18755036
+subsequently measured improvements across all 54 isolated/public cases, including
+changing metadata. See [the result record](results/della-18755036.md) for the
+timing table, allocation/launch evidence and remaining validation limits. The existing RegularArray._carry any()/item()
 host checks and next_array_advanced remain unchanged.
 
 ## Della setup
