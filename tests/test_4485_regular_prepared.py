@@ -315,7 +315,9 @@ def test_benchmark_completion_with_and_without_invocation_queue(queue):
         events.append("drain")
 
     cuda = SimpleNamespace(
-        cuda_streamptr_to_contexts={123: (object(), queue)} if queue is not None else {},
+        cuda_streamptr_to_contexts={123: (object(), queue)}
+        if queue is not None
+        else {},
         synchronize_cuda=drain,
     )
     driver.finish_stream(cuda, stream)
