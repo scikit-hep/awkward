@@ -47,7 +47,7 @@ def finish_stream(cuda, stream):
         stream.synchronize()
 
 
-def worker(args):
+def worker(args, configure=None):
     import awkward as ak
     import awkward._connect.cuda as cuda
     from awkward._connect.cuda import _compute
@@ -68,6 +68,8 @@ def worker(args):
             text=True,
         )
         restore(_compute, original)
+    if configure is not None:
+        configure(ak)
     stream = cp.cuda.Stream(non_blocking=True)
     cases = {}
 
@@ -85,6 +87,8 @@ def worker(args):
         finish_stream(cuda, stream)
 
     def measure(key, operation, check, reset=lambda: None, invalid=False):
+        if getattr(args, "case_prefix", None) and not key.startswith(args.case_prefix):
+            return
         if args.trace_case and key != args.trace_case:
             return
         sequence = [i % 3 for i in range(args.samples)]
