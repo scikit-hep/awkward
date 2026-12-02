@@ -1,0 +1,172 @@
+# BSD 3-Clause License; see https://github.com/scikit-hep/awkward/blob/main/LICENSE
+
+import subprocess
+import sys
+from contextlib import contextmanager
+
+import numpy as np
+import pytest
+
+import awkward as ak
+
+pytestmark = pytest.mark.thread_unsafe
+
+
+@pytest.fixture
+def jax():
+    return pytest.importorskip("jax")
+
+
+@contextmanager
+def jax_x64(jax, enabled):
+    previous = jax.config.jax_enable_x64
+    jax.config.update("jax_enable_x64", enabled)
+    try:
+        yield
+    finally:
+        jax.config.update("jax_enable_x64", previous)
+
+
+@pytest.mark.parametrize("regulararray", [False, True])
+@pytest.mark.parametrize("shape", [(6,), (2, 3), (2, 0), (0, 3), (2, 0, 3)])
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        np.bool_,
+        np.int8,
+        np.uint8,
+        np.int16,
+        np.uint16,
+        np.int32,
+        np.uint32,
+        np.float16,
+        np.float32,
+        np.complex64,
+    ],
+)
+def test_dense_roundtrip_without_registration(jax, dtype, shape, regulararray):
+    data = np.arange(np.prod(shape), dtype=np.int32).reshape(shape).astype(dtype)
+    source = jax.numpy.asarray(data)
+    result = ak.from_jax(source, regulararray=regulararray)
+    assert ak.backend(result) == "cpu"
+    restored = ak.to_jax(result)
+    assert isinstance(restored, jax.Array)
+    assert restored.shape == shape
+    assert restored.dtype == source.dtype
+    np.testing.assert_array_equal(np.asarray(restored), data)
+    assert not hasattr(ak, "jax")
+
+
+def test_64_bit_roundtrip_when_enabled(jax):
+    with jax_x64(jax, True):
+        for dtype in (np.int64, np.uint64, np.float64, np.complex128):
+            data = np.array([1, 2, 3], dtype=dtype)
+            result = ak.to_jax(ak.from_jax(jax.numpy.asarray(data)))
+            assert result.dtype == data.dtype
+            np.testing.assert_array_equal(np.asarray(result), data)
+
+
+def test_configuration_is_not_changed(jax):
+    with jax_x64(jax, False):
+        before = dict(jax.config.values)
+        result = ak.to_jax(ak.Array(np.array([1, 2], dtype=np.int64)))
+        assert result.dtype == np.dtype(np.int32)
+        assert ak.backend(ak.from_jax(result)) == "cpu"
+        assert jax.config.values == before
+
+
+def test_from_jax_options(jax):
+    source = jax.numpy.arange(6).reshape(2, 3)
+    result = ak.from_jax(
+        source, regulararray=True, behavior={"custom": "value"}, attrs={"source": "jax"}
+    )
+    assert result.behavior == {"custom": "value"}
+    assert result.attrs == {"source": "jax"}
+    assert result.layout.is_regular
+    layout = ak.from_jax(source, highlevel=False)
+    assert layout.is_numpy and layout.shape == (2, 3)
+    assert layout.backend.name == "cpu"
+
+
+def test_scalars_and_invalid_input(jax):
+    assert np.asarray(ak.to_jax(3)).shape == ()
+    scalar = jax.numpy.asarray(3)
+    with pytest.raises(TypeError, match="scalar"):
+        ak.from_jax(scalar)
+    assert ak.from_jax(scalar, primitive_policy="promote").to_list() == [3]
+    with pytest.raises(TypeError, match="requires a JAX array"):
+        ak.from_jax(np.arange(3))
+
+
+def test_jax_input_is_converted_to_cpu(jax):
+    data = jax.numpy.arange(6).reshape(2, 3)
+    assert ak.backend(data) is None
+    assert ak.Array(data).to_list() == [[0, 1, 2], [3, 4, 5]]
+    assert ak.backend(ak.Array(data)) == "cpu"
+    assert ak.contents.NumpyArray(data).backend.name == "cpu"
+
+
+@pytest.mark.parametrize("data", [[[1], [2, 3]], [1, None], [{"x": 1}]])
+def test_non_dense_values_still_rejected(jax, data):
+    with pytest.raises((TypeError, ValueError)):
+        ak.to_jax(ak.Array(data))
+
+
+def test_from_jax_rejects_tracers(jax):
+    with pytest.raises(TypeError, match="concrete JAX array"):
+        jax.jit(ak.from_jax)(jax.numpy.arange(3))
+    with pytest.raises(TypeError, match="concrete JAX array"):
+        jax.grad(lambda value: ak.sum(ak.from_jax(value)))(jax.numpy.ones(3))
+
+
+def test_layouts_are_not_jax_pytrees(jax):
+    array = ak.Array([1, 2, 3])
+    leaves = jax.tree_util.tree_leaves(array)
+    assert len(leaves) == 1 and leaves[0] is array
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [lambda: ak.to_backend([1, 2], "jax"), lambda: ak.Array([1, 2], backend="jax")],
+)
+def test_jax_backend_removed(operation):
+    with pytest.raises(ValueError, match="No such backend 'jax'"):
+        operation()
+
+
+def test_import_and_cpu_use_without_jax():
+    code = """
+import sys
+from importlib.abc import MetaPathFinder
+class NoJax(MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == "jax" or fullname.startswith("jax."):
+            raise ModuleNotFoundError("JAX unavailable", name=fullname)
+sys.meta_path.insert(0, NoJax())
+import awkward as ak
+assert "jax" not in sys.modules
+assert not hasattr(ak, "jax")
+assert (ak.Array([1, 2]) + 1).to_list() == [2, 3]
+for operation in (lambda: ak.to_jax([1, 2]), lambda: ak.from_jax(None)):
+    try:
+        operation()
+    except ModuleNotFoundError as error:
+        assert "install the 'jax' package" in str(error)
+    else:
+        raise AssertionError("optional dependency was not requested")
+"""
+    subprocess.run([sys.executable, "-c", code], check=True)
+
+
+def test_jax_only_dtype_is_not_retained_as_backend_data(jax):
+    source = jax.numpy.ones(3, dtype=jax.numpy.bfloat16)
+    with pytest.raises(TypeError, match="dtype"):
+        ak.from_jax(source)
+
+
+def test_converted_arrays_use_ordinary_cpu_operations(jax):
+    result = ak.from_jax(jax.numpy.array([[3, 1, 2], [6, 4, 5]]))
+    assert ak.sort(result).to_list() == [[1, 2, 3], [4, 5, 6]]
+    assert ak.sum(result, axis=-1).to_list() == [6, 15]
+    assert (result + 1).to_list() == [[4, 2, 3], [7, 5, 6]]
+    assert result[:, 1:].to_list() == [[1, 2], [4, 5]]
