@@ -35,6 +35,11 @@ def compute(monkeypatch):
         def stack(self, values):
             return np.stack(values).view(Summary)
 
+        def repeat(self, values, repeats):
+            # NumPy requires native-width repeat counts on 32-bit platforms;
+            # CuPy accepts the int64 segment sizes used by this implementation.
+            return np.repeat(values, np.asarray(repeats, dtype=np.intp))
+
     cuda = ModuleType("cuda")
     cuda.__path__ = []
     cc = ModuleType("cuda.compute")
