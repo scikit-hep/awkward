@@ -396,7 +396,9 @@ def _validated_sort_offsets(offsets, offsetslength, length, kernel_name):
     # Replace the existing covered-length device read with one packed read.
     # Invalid uint64 offsets are masked before narrowing to int64.
     covered = cp.where(first == offsetslength, offsets[-1], 0).astype(cp.int64)
-    origin = cp.where(first == offsetslength, offsets[0], 0).astype(cp.int64, copy=False)
+    origin = cp.where(first == offsetslength, offsets[0], 0).astype(
+        cp.int64, copy=False
+    )
     summary = cp.stack((covered, first, codes[safe_first], origin)).get()
     if summary[1] != offsetslength:
         fail(
