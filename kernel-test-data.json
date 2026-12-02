@@ -27028,6 +27028,54 @@
       "status": true,
       "tests": [
         {
+          "error": false,
+          "message": "",
+          "inputs": {
+            "toptr": [-1,-1,-1,-1,-1,-1,-1],
+            "fromptr": [0,0,1,0,1,0,0],
+            "offsets": [2,4,4,6],
+            "offsetslength": 4,
+            "length": 7,
+            "ascending": true,
+            "stable": true
+          },
+          "outputs": {
+            "toptr": [0,1,1,0,1,0,6]
+          }
+        },
+        {
+          "error": false,
+          "message": "",
+          "inputs": {
+            "toptr": [-1,-1,-1,-1,-1,-1,-1],
+            "fromptr": [0,0,1,0,1,0,0],
+            "offsets": [2,4,4,6],
+            "offsetslength": 4,
+            "length": 7,
+            "ascending": false,
+            "stable": true
+          },
+          "outputs": {
+            "toptr": [0,1,0,1,0,1,6]
+          }
+        },
+        {
+          "error": true,
+          "message": "offsets must be nondecreasing",
+          "inputs": {
+            "toptr": [-1,-1,-1,-1,-1,-1,-1],
+            "fromptr": [0,0,1,0,1,0,0],
+            "offsets": [2,1],
+            "offsetslength": 2,
+            "length": 7,
+            "ascending": true,
+            "stable": true
+          },
+          "outputs": {
+            "toptr": [-1,-1,-1,-1,-1,-1,-1]
+          }
+        },
+        {
           "error": true,
           "message": "length must be non-negative",
           "inputs": {
@@ -27161,6 +27209,54 @@
       "name": "awkward_sort",
       "status": true,
       "tests": [
+        {
+          "error": false,
+          "message": "",
+          "inputs": {
+            "toptr": [1,1,1,1,1,1,1],
+            "fromptr": [0,0,1,0,1,0,0],
+            "offsets": [2,4,4,6],
+            "offsetslength": 4,
+            "length": 7,
+            "ascending": true,
+            "stable": true
+          },
+          "outputs": {
+            "toptr": [0,0,0,1,0,1,1]
+          }
+        },
+        {
+          "error": false,
+          "message": "",
+          "inputs": {
+            "toptr": [1,1,1,1,1,1,1],
+            "fromptr": [0,0,1,0,1,0,0],
+            "offsets": [2,4,4,6],
+            "offsetslength": 4,
+            "length": 7,
+            "ascending": false,
+            "stable": true
+          },
+          "outputs": {
+            "toptr": [0,0,1,0,1,0,1]
+          }
+        },
+        {
+          "error": true,
+          "message": "offsets must be nondecreasing",
+          "inputs": {
+            "toptr": [1,1,1,1,1,1,1],
+            "fromptr": [0,0,1,0,1,0,0],
+            "offsets": [2,1],
+            "offsetslength": 2,
+            "length": 7,
+            "ascending": true,
+            "stable": true
+          },
+          "outputs": {
+            "toptr": [1,1,1,1,1,1,1]
+          }
+        },
         {
           "error": true,
           "message": "length must be non-negative",
