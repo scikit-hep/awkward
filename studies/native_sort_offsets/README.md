@@ -1,0 +1,84 @@
+# Native segmented-sort offset compatibility
+
+Prospective follow-up to #4597. This branch adds a compatibility probe only;
+Awkward's production conversion and #4597 remain unchanged. Its base is
+`fe6a32093d8bfcf3679481dc8421bec573b0688a`.
+
+## Source inspection
+
+NVIDIA CCCL inspected at `7b45822b0916dea34450844d0deaf42eb89042e1`:
+
+- [Python segmented-sort wrapper](https://github.com/NVIDIA/cccl/blob/7b45822b0916dea34450844d0deaf42eb89042e1/python/cuda_cccl/cuda/compute/algorithms/_sort/_segmented_sort.py):
+  beginning/end offsets are converted to typed input iterators, without an
+  explicit int64-only check or offset-array cast. The int32 restriction on
+  `num_segments` is a different constraint from the iterator element dtype.
+- [C binding](https://github.com/NVIDIA/cccl/blob/7b45822b0916dea34450844d0deaf42eb89042e1/c/parallel/src/segmented_sort.cu):
+  start/end iterators are specialized from their type metadata. The generated
+  selector reads each pointer using its iterator element type. Its signed
+  64-bit internal `OffsetT` does not mean the supplied array must be int64.
+- [Upstream Python tests](https://github.com/NVIDIA/cccl/blob/7b45822b0916dea34450844d0deaf42eb89042e1/python/cuda_cccl/tests/compute/test_segmented_sort.py):
+  the uniform-segment helper constructs int64 offsets. This alone does not
+  verify other input offset dtypes.
+
+Source inspection supports trying int32, uint32, int64 and uint64 iterators.
+It is not execution evidence for the installed Della release (previously
+cccl-python 1.3.0), or a guarantee across CCCL versions. GPU confirmation is
+pending. The probe records installed distribution versions and exits nonzero
+if any tested dtype fails. A failed build must be investigated rather than
+silently classified as an unsupported dtype.
+
+## Della
+
+On the login node, with the existing CUDA validation environment activated:
+
+```bash
+cd /home/iosborne/Projects/CUDA_BENCH
+git clone --single-branch --branch ianna/cuda-sort-native-offsets \
+  https://github.com/ianna/awkward.git sort-native-offsets
+
+cat > run-native-offsets.sh <<'SH'
+#!/bin/bash
+set -euo pipefail
+cd /home/iosborne/Projects/CUDA_BENCH
+export CUDA_PATH="$CONDA_PREFIX/targets/x86_64-linux"
+export CUDA_HOME="$CUDA_PATH"
+OUT="$PWD/results/$SLURM_JOB_ID/native-offsets"
+mkdir -p "$OUT"
+nvidia-smi > "$OUT/nvidia-smi.txt"
+"$CONDA_PREFIX/bin/python" -m pip freeze > "$OUT/pip-freeze.txt"
+git -C sort-native-offsets rev-parse HEAD > "$OUT/candidate-sha.txt"
+"$CONDA_PREFIX/bin/python" sort-native-offsets/studies/native_sort_offsets/probe.py \
+  --output "$OUT"
+SH
+
+sbatch --export=ALL --gres=gpu:1 --cpus-per-task=4 --mem=16G \
+  --time=00:20:00 --output=native-offsets-%j.log run-native-offsets.sh
+```
+
+No Awkward installation or C++ build is needed for this direct CCCL probe.
+Read `results/JOBID/native-offsets/comparison.md`; failures include a traceback
+in the per-dtype JSON. Each dtype runs in a fresh process. Cases cover keys-only
+and key/value sorting, both directions, duplicate keys, empty segments,
+nonzero origins, long rows and a nondefault stream. Each native case and its
+explicit int64 control are compared with CPU stable ordering inside segments;
+CCCL output outside the declared segments is not assumed defined.
+
+All offsets in this probe are valid and small. It does not establish support
+for offsets beyond INT64_MAX, huge segment counts or invalid inputs. Awkward's
+validation-before-output-write checks must remain in a future optimization.
+
+## Before a performance PR
+
+1. Obtain passing results for supported deployment versions (CUDA 12/13 as
+   applicable), and retain environment metadata.
+2. Preserve original integer offsets through CCCL on supported signatures.
+   Keep output indices and segment-local arithmetic int64. In particular,
+   subtracting uint64 offsets directly can promote NumPy arithmetic to float64;
+   explicitly convert the arithmetic operand after validation if necessary.
+3. Confirm bounds and monotonicity before any narrowing or output writes,
+   including uint64 values above INT64_MAX. Preserve prefix/tail behavior.
+4. Measure conversion allocations and completed-call latency separately for
+   each dtype against #4597. Do not infer a speedup from compatibility alone.
+
+No kernel signatures, C++ versions, dependency requirements or production
+semantics are changed by this branch.
