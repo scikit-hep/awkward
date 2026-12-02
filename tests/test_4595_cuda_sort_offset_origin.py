@@ -1,0 +1,124 @@
+# BSD 3-Clause License; see https://github.com/scikit-hep/awkward/blob/main/LICENSE
+
+"""Host execution of actual CUDA orchestration, not a GPU compilation test."""
+
+import importlib.util
+import itertools
+import sys
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+
+import numpy as np
+import pytest
+
+import awkward as ak
+from awkward._nplikes.cupy import Cupy
+from tests.test_4595_nonzero_listoffset_sorting import CASES
+
+pytestmark = pytest.mark.thread_unsafe
+
+
+@pytest.fixture
+def compute(monkeypatch):
+    reads = []
+    launches = []
+
+    class Summary(np.ndarray):
+        def get(self):
+            reads.append(self.copy())
+            return np.asarray(self)
+
+    class HostCupy:
+        def __getattr__(self, name):
+            return getattr(np, name)
+
+        def stack(self, values):
+            return np.stack(values).view(Summary)
+
+    cuda = ModuleType("cuda")
+    cuda.__path__ = []
+    cc = ModuleType("cuda.compute")
+    for name in (
+        "CountingIterator",
+        "DiscardIterator",
+        "OpKind",
+        "TransformIterator",
+        "ZipIterator",
+        "inclusive_scan",
+        "reduce_into",
+        "select",
+        "unary_transform",
+        "segmented_reduce",
+    ):
+        setattr(cc, name, object())
+    cc.SortOrder = SimpleNamespace(ASCENDING=True, DESCENDING=False)
+
+    def sort(**kwargs):
+        launches.append(kwargs)
+        keys = kwargs["d_in_keys"]
+        values = kwargs["d_in_values"]
+        # Model CCCL output only being defined inside the declared segments.
+        kwargs["d_out_keys"][:] = -777
+        if values is not None:
+            kwargs["d_out_values"][:] = -777
+        for start, stop in zip(
+            kwargs["start_offsets_in"], kwargs["end_offsets_in"], strict=True
+        ):
+            order = sorted(
+                range(start, stop), key=lambda i: keys[i], reverse=not kwargs["order"]
+            )
+            kwargs["d_out_keys"][start:stop] = keys[order]
+            if values is not None:
+                kwargs["d_out_values"][start:stop] = values[order]
+
+    cc.segmented_sort = sort
+    mlir = ModuleType("numba_cuda_mlir")
+    mlir.cuda = SimpleNamespace(jit=lambda **kwargs: lambda function: function)
+    monkeypatch.setitem(sys.modules, "cuda", cuda)
+    monkeypatch.setitem(sys.modules, "cuda.compute", cc)
+    monkeypatch.setitem(sys.modules, "numba_cuda_mlir", mlir)
+    monkeypatch.setattr(Cupy, "instance", lambda: SimpleNamespace(_module=HostCupy()))
+    source = Path(ak.__file__).parent / "_connect/cuda/_compute.py"
+    spec = importlib.util.spec_from_file_location("offset_origin_compute", source)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module, reads, launches
+
+
+@pytest.mark.parametrize("op", ["sort", "argsort"])
+@pytest.mark.parametrize("ascending", [False, True])
+@pytest.mark.parametrize("offsets,count", [*CASES, ([], 0), ([0, 2, 2, 5], 4)])
+def test_device_orchestration_preserves_uncovered_regions(
+    compute, op, ascending, offsets, count
+):
+    module, reads, launches = compute
+    data = np.array([99, 88, 3, 1, 4, 2, 777], dtype=np.int64)
+    output = np.full(9, -999, dtype=np.int64)
+    expected = output.copy()
+    if op == "argsort":
+        expected[:6] = np.arange(6)
+    else:
+        covered = offsets[count - 1] if count else 0
+        expected[:covered] = data[:covered]
+    for start, stop in itertools.pairwise(offsets[:count]):
+        order = sorted(range(start, stop), key=lambda i: data[i], reverse=not ascending)
+        expected[start:stop] = [data[i] if op == "sort" else i - start for i in order]
+    function = module.segmented_sort if op == "sort" else module.segmented_argsort
+    function(output, data, 6, np.array(offsets, dtype=np.int64), count, ascending, True)
+    np.testing.assert_array_equal(output, expected)
+    assert len(reads) == int(count > 0)
+    assert len(launches) == int(count > 1 and offsets[count - 1] > offsets[0])
+
+
+@pytest.mark.parametrize("op", ["sort", "argsort"])
+@pytest.mark.parametrize("offsets", [[2, 1], [2, 7], [2, -1], [2, 2**64 - 1]])
+def test_invalid_nonzero_origin_rejects_before_writes(compute, op, offsets):
+    module, reads, launches = compute
+    output = np.full(9, -999, dtype=np.int64)
+    dtype = np.int64 if offsets[1] < 0 else np.uint64
+    function = module.segmented_sort if op == "sort" else module.segmented_argsort
+    with pytest.raises(ValueError, match="offsets"):
+        function(output, np.arange(6), 6, np.array(offsets, dtype=dtype), 2, True, True)
+    np.testing.assert_array_equal(output, np.full(9, -999))
+    assert len(reads) == 1
+    assert not launches
