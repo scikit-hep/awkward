@@ -7,6 +7,7 @@ import pytest
 import awkward as ak
 
 GRAMMAR = Path(ak.types.__file__).parent / "_awkward_datashape_grammar.g"
+assert GRAMMAR.is_file()
 
 
 def test_returns_the_grammar_file():
