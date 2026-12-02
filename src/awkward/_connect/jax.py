@@ -2,6 +2,8 @@
 
 """Optional dense-array conversions; no JAX backend or pytree registration."""
 
+import sys
+
 
 def import_jax():
     try:
@@ -17,5 +19,14 @@ def import_jax():
 
 
 def is_jax_array(array):
-    # Keep ordinary Awkward imports independent of the optional JAX package.
-    return type(array).__module__.partition(".")[0] in ("jax", "jaxlib")
+    # Real JAX arrays require JAX to be loaded already. Do not import the
+    # optional dependency while inspecting unrelated CPU objects.
+    jax = sys.modules.get("jax")
+    if jax is None:
+        return False
+    # JAX may still be initializing when Awkward inspects an error argument.
+    array_type = getattr(jax, "Array", None)
+    if array_type is not None and isinstance(array, array_type):
+        return True
+    tracer_type = getattr(getattr(jax, "core", None), "Tracer", None)
+    return tracer_type is not None and isinstance(array, tracer_type)
