@@ -27060,8 +27060,8 @@
           }
         },
         {
-          "error": true,
-          "message": "offsets[0] must be zero",
+          "error": false,
+          "message": "",
           "inputs": {
             "toptr": [1,1,1,1,1],
             "fromptr": [1,0,0,1,1],
@@ -27072,7 +27072,7 @@
             "stable": true
           },
           "outputs": {
-            "toptr": [1,1,1,1,1]
+            "toptr": [0,0,2,3,4]
           }
         },
         {
@@ -27194,8 +27194,8 @@
           }
         },
         {
-          "error": true,
-          "message": "offsets[0] must be zero",
+          "error": false,
+          "message": "",
           "inputs": {
             "toptr": [1,1,1,1,1],
             "fromptr": [1,0,0,1,1],
@@ -27206,7 +27206,7 @@
             "stable": true
           },
           "outputs": {
-            "toptr": [1,1,1,1,1]
+            "toptr": [1,0,1,1,1]
           }
         },
         {
