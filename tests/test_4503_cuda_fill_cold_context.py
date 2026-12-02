@@ -2,11 +2,17 @@
 
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
-from tests.test_4503_indexedarray_fill_runtime_base import implementation  # noqa: F401
+from tests import test_4503_indexedarray_fill_runtime_base as runtime_base
 
 pytestmark = pytest.mark.thread_unsafe
+
+
+@pytest.fixture
+def implementation(monkeypatch):
+    return runtime_base.implementation.__wrapped__(monkeypatch)
 
 
 def test_cold_thread_initializes_context_before_cache_lookup(
