@@ -74,14 +74,6 @@ def fill(toindex, offset, fromindex, length, base):
         return
     device = cp.cuda.runtime.getDevice()
     context = cp.cuda.driver.ctxGetCurrent()
-    if not context:
-        # A newly entered host thread may have no current context yet. Since
-        # CUDA 12, setDevice attaches/initializes the primary context. Resolve
-        # it before lookup: allocating the parameter would otherwise change
-        # the key from null to the real context after the first cold miss.
-        # Leave existing (including user-created) contexts untouched.
-        cp.cuda.runtime.setDevice(device)
-        context = cp.cuda.driver.ctxGetCurrent()
     with _setup_lock:
         prepared = _setup(device, context, fromindex.dtype.str, toindex.dtype.str)
     prepared(fromindex[:length], toindex[offset : offset + length], base)
