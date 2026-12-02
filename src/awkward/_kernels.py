@@ -280,6 +280,12 @@ class CudaComputeKernel(BaseKernel):
         )
         try:
             return self._impl(*args)
+        except BaseException:
+            # Submission can fail after registering an uninitialized status or
+            # enqueueing work. Keep the slot and buffers until stream completion
+            # without decoding that status or shifting legacy invocation IDs.
+            invocation.aborted = True
+            raise
         finally:
             ak_cuda._active_invocation.reset(token)
 
