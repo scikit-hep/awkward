@@ -170,3 +170,54 @@ def test_converted_arrays_use_ordinary_cpu_operations(jax):
     assert ak.sum(result, axis=-1).to_list() == [6, 15]
     assert (result + 1).to_list() == [[4, 2, 3], [7, 5, 6]]
     assert result[:, 1:].to_list() == [[1, 2], [4, 5]]
+
+
+@pytest.mark.parametrize("module", ["jax", "jax.custom", "jaxlib", "jaxlib.custom"])
+def test_module_name_does_not_identify_jax_array(jax, module):
+    from awkward._connect.jax import is_jax_array
+
+    impostor = type("NotAJaxArray", (), {"__module__": module})()
+    assert not is_jax_array(impostor)
+
+
+def test_real_jax_arrays_and_tracers_are_recognized(jax):
+    from awkward._connect.jax import is_jax_array
+
+    array = jax.numpy.arange(3, dtype=jax.numpy.float32)
+    assert is_jax_array(array)
+    assert not is_jax_array(np.arange(3))
+    assert not is_jax_array([1, 2, 3])
+
+    def traced(value):
+        assert isinstance(value, jax.core.Tracer)
+        assert is_jax_array(value)
+        return value * 2
+
+    np.testing.assert_array_equal(np.asarray(jax.jit(traced)(array)), [0, 2, 4])
+    np.testing.assert_array_equal(
+        np.asarray(jax.grad(lambda value: jax.numpy.sum(traced(value)))(array)),
+        [2, 2, 2],
+    )
+
+
+def test_detection_without_loaded_jax_does_not_import(monkeypatch):
+    from awkward._connect.jax import is_jax_array
+
+    monkeypatch.delitem(sys.modules, "jax", raising=False)
+    impostor = type("NotAJaxArray", (), {"__module__": "jaxlib.custom"})()
+    assert not is_jax_array(impostor)
+    assert not is_jax_array(np.arange(3))
+    assert "jax" not in sys.modules
+
+
+def test_detection_during_partial_jax_import(monkeypatch):
+    from types import ModuleType
+
+    from awkward._connect.jax import is_jax_array
+
+    module = ModuleType("jax")
+    monkeypatch.setitem(sys.modules, "jax", module)
+    assert not is_jax_array(object())
+    module.Array = type("Array", (), {})
+    assert is_jax_array(module.Array())
+    assert not is_jax_array(object())
