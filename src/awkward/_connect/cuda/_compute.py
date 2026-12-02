@@ -396,7 +396,7 @@ def _validated_sort_offsets(offsets, offsetslength, length, kernel_name):
     # Replace the existing covered-length device read with one packed read.
     # Invalid uint64 offsets are masked before narrowing to int64.
     covered = cp.where(first == offsetslength, offsets[-1], 0).astype(cp.int64)
-    origin = cp.where(first == offsetslength, offsets[0], 0).astype(cp.int64)
+    origin = cp.where(first == offsetslength, offsets[0], 0).astype(cp.int64, copy=False)
     summary = cp.stack((covered, first, codes[safe_first], origin)).get()
     if summary[1] != offsetslength:
         fail(
@@ -563,7 +563,9 @@ def segmented_argsort(
     seg_start_per_position = cp.repeat(start_o, seg_sizes)
     if origin:
         toptr[:origin] = values_in[:origin]
-    toptr[origin:] -= seg_start_per_position
+        toptr[origin:] -= seg_start_per_position
+    else:
+        toptr -= seg_start_per_position
 
 
 def awkward_reduce_argmax(
