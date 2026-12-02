@@ -369,6 +369,47 @@ def _float_order_keys(cp, values, ascending):
     return _float_order_key_kernel(cp, width)(u, nan_sentinel)
 
 
+def _validated_sort_offsets(offsets, offsetslength, length, kernel_name):
+    def fail(message):
+        raise ValueError(f"{message} in compiled CUDA code ({kernel_name})")
+
+    if length < 0:
+        fail("length must be non-negative")
+    if offsetslength < 0:
+        fail("offsetslength must be non-negative")
+    offsets = offsets[:offsetslength]
+    if offsetslength == 0:
+        return offsets, 0
+    positions = cp.arange(offsetslength, dtype=cp.int64)
+    negative = offsets < 0
+    oversized = offsets > length
+    nonzero_first = (positions == 0) & (offsets != 0)
+    decreasing = cp.concatenate(
+        (cp.zeros(1, dtype=cp.bool_), offsets[1:] < offsets[:-1])
+    )
+    codes = cp.where(
+        negative,
+        1,
+        cp.where(oversized, 2, cp.where(nonzero_first, 3, cp.where(decreasing, 4, 0))),
+    )
+    first = cp.min(cp.where(codes != 0, positions, offsetslength))
+    safe_first = cp.minimum(first, offsetslength - 1)
+    # Replace the existing covered-length device read with one packed read.
+    # Invalid uint64 offsets are masked before narrowing to int64.
+    covered = cp.where(first == offsetslength, offsets[-1], 0).astype(cp.int64)
+    summary = cp.stack((covered, first, codes[safe_first])).get()
+    if summary[1] != offsetslength:
+        fail(
+            (
+                "offsets must be non-negative",
+                "offsets exceed length",
+                "offsets[0] must be zero",
+                "offsets must be nondecreasing",
+            )[int(summary[2]) - 1]
+        )
+    return offsets.astype(cp.int64, copy=False), int(summary[0])
+
+
 def segmented_sort(
     toptr,
     fromptr,
@@ -383,13 +424,17 @@ def segmented_sort(
     cupy_nplike = Cupy.instance()
     cp = cupy_nplike._module
 
-    # Ensure offsets are int64 as expected by segmented_sort
-    if offsets.dtype != cp.int64:
-        offsets = offsets.astype(cp.int64, copy=False)
-
+    offsets, num_items = _validated_sort_offsets(
+        offsets, offsetslength, length, "awkward_sort"
+    )
     num_segments = offsetslength - 1
-    num_items = int(offsets[-1]) if len(offsets) > 0 else 0
 
+    if num_items == 0:
+        return
+
+    # Match CPU prefix-only writes; the destination suffix must stay untouched.
+    fromptr = fromptr[:num_items]
+    toptr = toptr[:num_items]
     start_o, end_o = make_segment_views(offsets)
 
     order = SortOrder.ASCENDING if ascending else SortOrder.DESCENDING
@@ -398,7 +443,7 @@ def segmented_sort(
     # (correct NaN placement, -0.0 == +0.0) while carrying the *original* values,
     # so the output keeps real NaNs but positions everything as the CPU does.
     # Non-float dtypes sort natively (CCCL handles signed integers correctly).
-    if num_items > 0 and fromptr.dtype.kind == "f":
+    if fromptr.dtype.kind == "f":
         keys = _float_order_keys(cp, fromptr, ascending)
         keys_out = cp.empty_like(keys)
         segmented_sort(
@@ -463,14 +508,18 @@ def segmented_argsort(
     cupy_nplike = Cupy.instance()
     cp = cupy_nplike._module
 
-    # Ensure offsets are int64 as expected by segmented_sort
-    if offsets.dtype != cp.int64:
-        offsets = offsets.astype(cp.int64, copy=False)
-
+    offsets, num_items = _validated_sort_offsets(
+        offsets, offsetslength, length, "awkward_argsort"
+    )
+    # CPU argsort initializes every carry entry, even with no covered items.
+    values_in = cp.arange(length, dtype=cp.int64)
+    toptr[:length] = values_in
     num_segments = offsetslength - 1
-    num_items = int(offsets[-1]) if len(offsets) > 0 else 0
     if num_items == 0:
         return
+    fromptr = fromptr[:num_items]
+    toptr = toptr[:num_items]
+    values_in = values_in[:num_items]
 
     start_o, end_o = make_segment_views(offsets)
     order = SortOrder.ASCENDING if ascending else SortOrder.DESCENDING
@@ -486,9 +535,6 @@ def segmented_argsort(
         keys_in = keys_in.view(cp.int64)
     elif keys_in.dtype.kind == "f":
         keys_in = _float_order_keys(cp, keys_in, ascending)
-
-    # Values = global indices; after the sort these are the argsort carry.
-    values_in = cp.arange(num_items, dtype=cp.int64)
 
     # segmented_sort also emits sorted keys, which we discard; the API still
     # requires an output buffer, so hand it scratch.
@@ -3471,21 +3517,9 @@ def awkward_RegularArray_reduce_nonlocal_preparenext_64(
 # Example: fromindex=[1,-1,3], toindexoffset=2, base=10
 #   toindex[2:5] = [11, -1, 13]
 def awkward_IndexedArray_fill(toindex, toindexoffset, fromindex, length, base):
-    if length == 0:
-        return
+    from awkward._connect.cuda._indexed_fill import fill
 
-    out_dtype = toindex.dtype.type
-
-    def fill(i):
-        x = fromindex[i]
-        return out_dtype(-1) if x < 0 else out_dtype(x + base)
-
-    unary_transform(
-        d_in=CountingIterator(out_dtype(0)),
-        d_out=toindex[toindexoffset : toindexoffset + length],
-        op=fill,
-        num_items=length,
-    )
+    fill(toindex, toindexoffset, fromindex, length, base)
 
 
 def awkward_ListArray_getitem_jagged_carrylen(
