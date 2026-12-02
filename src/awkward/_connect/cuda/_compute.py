@@ -561,7 +561,9 @@ def segmented_argsort(
     )
 
     # Convert global indices to segment-local (CPU kernel does `j - start_off`).
-    seg_sizes = end_o - start_o
+    # CuPy repeat requires signed repeat counts. Bounds/monotonicity were
+    # checked before launch, so these differences fit in int64 even for uint64.
+    seg_sizes = cp.subtract(end_o, start_o, dtype=cp.int64)
     seg_start_per_position = cp.repeat(start_o, seg_sizes)
     if origin:
         toptr[:origin] = values_in[:origin]

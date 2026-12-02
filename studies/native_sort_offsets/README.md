@@ -85,7 +85,9 @@ validation-before-output-write checks must remain in a future optimization.
 
 `_validated_sort_offsets` still completes validation before any output writes,
 then returns the original bounded offset view. CCCL receives native dtype
-views. Argsort calls `subtract(..., out=..., dtype=int64)` to keep index
+views. Segment lengths are computed by an int64 subtraction, because CuPy
+repeat rejects uint64 repeat counts (Della run 18830158). This uses the existing
+segment-length result buffer, not a converted full-offset array. Argsort calls `subtract(..., out=..., dtype=int64)` to keep index
 arithmetic signed int64 even with uint64 offsets, without a converted full
 offset or repeated-start buffer. Existing int64 output indices are unchanged.
 

@@ -35,12 +35,15 @@ def compute(monkeypatch):
         def stack(self, values):
             return np.stack(values).view(Summary)
 
-        def subtract(self, left, right, *, out, dtype):
+        def subtract(self, left, right, *, out=None, dtype):
             assert dtype == np.int64
-            assert left.dtype == out.dtype == np.int64
+            if out is not None:
+                assert left.dtype == out.dtype == np.int64
             return np.subtract(left, right, out=out, dtype=dtype)
 
         def repeat(self, values, repeats):
+            # Unlike NumPy's explicit cast below, CuPy refuses uint64 counts.
+            assert repeats.dtype == np.int64
             # NumPy requires native-width repeat counts on 32-bit platforms;
             # CuPy accepts the int64 segment sizes used by this implementation.
             return np.repeat(values, np.asarray(repeats, dtype=np.intp))
