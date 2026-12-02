@@ -1,7 +1,7 @@
 # Native segmented-sort offset compatibility
 
-Prospective follow-up to #4597. This branch adds a compatibility probe only;
-Awkward's production conversion and #4597 remain unchanged. Its base is
+Prospective follow-up to #4597. This branch retains the compatibility probe and now removes the full-offset
+conversion in the prospective optimization. #4597 itself is unchanged. Its base is
 `fe6a32093d8bfcf3679481dc8421bec573b0688a`.
 
 ## Source inspection
@@ -22,8 +22,9 @@ NVIDIA CCCL inspected at `7b45822b0916dea34450844d0deaf42eb89042e1`:
 
 Source inspection supports trying int32, uint32, int64 and uint64 iterators.
 It is not execution evidence for the installed Della release (previously
-cccl-python 1.3.0), or a guarantee across CCCL versions. GPU confirmation is
-pending. The probe records installed distribution versions and exits nonzero
+cccl-python 1.3.0), or a guarantee across CCCL versions. Della run 18829749 passed all four offset dtypes with cuda-cccl 1.3.0,
+CuPy 14.2.0, cuda-bindings 12.9.9 and numba-cuda-mlir 0.5.4. This is
+compatibility evidence, not a performance measurement. The probe records installed distribution versions and exits nonzero
 if any tested dtype fails. A failed build must be investigated rather than
 silently classified as an unsupported dtype.
 
@@ -79,6 +80,48 @@ validation-before-output-write checks must remain in a future optimization.
    including uint64 values above INT64_MAX. Preserve prefix/tail behavior.
 4. Measure conversion allocations and completed-call latency separately for
    each dtype against #4597. Do not infer a speedup from compatibility alone.
+
+## Native-offset implementation and benchmark
+
+`_validated_sort_offsets` still completes validation before any output writes,
+then returns the original bounded offset view. CCCL receives native dtype
+views. Argsort calls `subtract(..., out=..., dtype=int64)` to keep index
+arithmetic signed int64 even with uint64 offsets, without a converted full
+offset or repeated-start buffer. Existing int64 output indices are unchanged.
+
+Host regression tests assert that CCCL receives views sharing the original
+offset buffer and that subtraction explicitly selects int64. GPU tests cover
+all canonical argsort offset types and reject decreasing, negative, oversized
+and uint64-overflow values before writes. Sort's canonical offset signature
+remains int64.
+
+To compare against the retained #4597 candidate on Della, update this checkout
+on the login node, prepare generated signatures and version metadata, then
+submit from CUDA_BENCH:
+
+```bash
+cd /home/iosborne/Projects/CUDA_BENCH
+git -C sort-native-offsets pull --ff-only
+# Keep the retained baseline checkout sort4597-pr at fe6a32093.
+PY="$CONDA_PREFIX/bin/python"
+"$PY" sort-native-offsets/dev/generate-kernel-signatures.py
+"$PY" -m pip install --no-deps --no-build-isolation -e sort-native-offsets
+sbatch --export=ALL sort-native-offsets/studies/native_sort_offsets/run-della.sbatch \
+  "$PWD/sort4597-pr"
+```
+
+The runner checks the baseline SHA, runs focused tests first, and writes each
+dtype's `comparison.md`, raw samples, exact checkout SHAs and separate warmed
+`.pstats` under `results/JOBID/native-offsets-comparison/`. Three alternating
+fresh-process pairs exclude JIT warmup, input preparation and CPU comparisons;
+completed-call timing includes result construction and stream/error draining.
+Direct argsort covers all four dtypes. Public layout argsort covers int32,
+uint32 and int64, since ListOffsetArray has no uint64 index class. Public
+callers may normalize offsets, so public timings must be assessed separately
+from direct-kernel results. Instrumented profiles are separate from timing.
+
+GPU performance results for this optimization remain pending. Do not report
+a gain from the earlier direct CCCL compatibility run.
 
 No kernel signatures, C++ versions, dependency requirements or production
 semantics are changed by this branch.
