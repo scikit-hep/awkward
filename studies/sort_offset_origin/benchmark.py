@@ -1,5 +1,5 @@
 # BSD 3-Clause License; see https://github.com/scikit-hep/awkward/blob/main/LICENSE
-"""Compare CUDA sort offset handling in alternating fresh processes."""
+"""Compare native CUDA argsort offsets against the #4597 conversion path."""
 
 import argparse
 import cProfile
@@ -29,26 +29,34 @@ def worker(args):
 
     rows = {}
     rng = np.random.default_rng(4595)
+    offset_dtype = np.dtype(args.offset_dtype)
     for nrows, width in ((32, 8), (4096, 8), (32, 4096)):
         for origin in (0, 2):
             host = rng.integers(0, 100000, nrows * width + origin + 2, dtype=np.int64)
             data = cp.asarray(host)
-            offsets = cp.arange(nrows + 1, dtype=cp.int64) * width + origin
-            layout = ak.contents.ListOffsetArray(
-                ak.index.Index64(offsets), ak.contents.NumpyArray(data)
+            offsets = cp.arange(nrows + 1, dtype=offset_dtype) * width + origin
+            assert offsets.dtype == offset_dtype
+            layout = (
+                ak.contents.ListOffsetArray(
+                    ak.index.Index(offsets), ak.contents.NumpyArray(data)
+                )
+                if offset_dtype != np.dtype(np.uint64)
+                else None
             )
             reference = host[origin : origin + nrows * width].reshape(nrows, width)
-            for op in ("sort", "argsort"):
+            for op in ("argsort",):
                 expected = (
                     np.sort(reference, axis=1)
                     if op == "sort"
                     else np.argsort(reference, axis=1, kind="stable")
                 )
                 for boundary in ("kernel", "public"):
+                    if boundary == "public" and layout is None:
+                        continue  # ListOffsetArray has no uint64 index class.
                     output = cp.full(data.size + 2, -999, dtype=cp.int64)
                     if boundary == "kernel":
                         kernel = CupyBackend.instance()[
-                            (f"awkward_{op}", np.int64, np.int64, np.int64)
+                            (f"awkward_{op}", np.int64, np.int64, offset_dtype.type)
                         ]
 
                         def call(
@@ -86,21 +94,10 @@ def worker(args):
                                 ak.to_numpy(ak.to_backend(result, "cpu")), expected
                             )
 
-                    name = f"{boundary}:{op}:{nrows}:{width}:origin{origin}"
+                    name = f"{boundary}:{op}:{nrows}:{width}:origin{origin}:{args.offset_dtype}"
                     finish()
-                    try:
-                        result = call()
-                        finish()
-                    except ValueError as error:
-                        # Main rejects direct kernels with valid nonzero origins.
-                        if (
-                            boundary != "kernel"
-                            or not origin
-                            or "offsets[0] must be zero" not in str(error)
-                        ):
-                            raise
-                        rows[name] = {"error": str(error)}
-                        continue
+                    result = call()
+                    finish()
                     check(result)
                     for _ in range(args.warmup):
                         call()
@@ -146,12 +143,20 @@ def main():
     parser.add_argument("--warmup", type=int, default=5)
     parser.add_argument("--worker", action="store_true")
     parser.add_argument("--profile", action="store_true")
+    parser.add_argument(
+        "--offset-dtype",
+        choices=("int32", "uint32", "int64", "uint64"),
+        default="int64",
+    )
     args = parser.parse_args()
     if args.worker:
         worker(args)
         return
     args.output.mkdir(parents=True, exist_ok=True)
-    variants = {"main": args.baseline.resolve(), "pr": args.candidate.resolve()}
+    variants = {
+        "baseline": args.baseline.resolve(),
+        "candidate": args.candidate.resolve(),
+    }
     metadata = {
         name: subprocess.check_output(
             ["git", "-C", str(path), "rev-parse", "HEAD"], text=True
@@ -160,13 +165,17 @@ def main():
     }
     (args.output / "shas.json").write_text(json.dumps(metadata, indent=2))
     for pair in range(args.pairs):
-        for name in ("main", "pr") if pair % 2 == 0 else ("pr", "main"):
+        for name in (
+            ("baseline", "candidate") if pair % 2 == 0 else ("candidate", "baseline")
+        ):
             env = dict(os.environ, PYTHONPATH=str(variants[name] / "src"))
             subprocess.run(
                 [
                     sys.executable,
                     str(Path(__file__).resolve()),
                     "--worker",
+                    "--offset-dtype",
+                    args.offset_dtype,
                     "--samples",
                     str(args.samples),
                     "--warmup",
@@ -185,24 +194,21 @@ def main():
         for name in variants
     }
     lines = [
-        "# CUDA sort offset origin versus main",
+        "# CUDA native argsort offsets versus #4597",
         "",
         f"SHAs: `{metadata}`",
         "",
-        "Unprofiled completed-call microseconds; alternating fresh processes. Inputs, JIT warmup and CPU output checks outside timing. Completion/error draining inside timing. Direct kernels are not public-operation timings. Main rejection of valid nonzero origins is a correctness difference, not a speedup.",
+        "Unprofiled completed-call microseconds; alternating fresh processes. Inputs, JIT warmup and CPU output checks outside timing. Completion/error draining inside timing. Direct kernels are not public-operation timings. The baseline should be #4597 at fe6a32093; public layout APIs support int32, uint32 and int64, while uint64 is tested only through its canonical direct argsort signature.",
         "",
-        "| Case | Main us | PR us | PR/main |",
+        "| Case | #4597 us | Native us | Native/#4597 |",
         "| --- | ---: | ---: | ---: |",
     ]
-    for case in data["main"][0]:
-        if any("error" in row[case] for rows in data.values() for row in rows):
-            lines.append(f"| {case} | rejected on main | passed | — |")
-        else:
-            a, b = [
-                statistics.median(row[case]["median_us"] for row in data[name])
-                for name in variants
-            ]
-            lines.append(f"| {case} | {a:.3f} | {b:.3f} | {b / a:.3f} |")
+    for case in data["baseline"][0]:
+        a, b = [
+            statistics.median(row[case]["median_us"] for row in data[name])
+            for name in variants
+        ]
+        lines.append(f"| {case} | {a:.3f} | {b:.3f} | {b / a:.3f} |")
     (args.output / "comparison.md").write_text("\n".join(lines) + "\n")
     # Separate instrumented passes; never included in comparison.md timings.
     for name, path in variants.items():
@@ -211,6 +217,8 @@ def main():
                 sys.executable,
                 str(Path(__file__).resolve()),
                 "--worker",
+                "--offset-dtype",
+                args.offset_dtype,
                 "--profile",
                 "--samples",
                 str(args.samples),

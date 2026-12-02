@@ -396,7 +396,9 @@ def _validated_sort_offsets(offsets, offsetslength, length, kernel_name):
     # Replace the existing covered-length device read with one packed read.
     # Invalid uint64 offsets are masked before narrowing to int64.
     covered = cp.where(first == offsetslength, offsets[-1], 0).astype(cp.int64)
-    origin = cp.where(first == offsetslength, offsets[0], 0).astype(cp.int64, copy=False)
+    origin = cp.where(first == offsetslength, offsets[0], 0).astype(
+        cp.int64, copy=False
+    )
     summary = cp.stack((covered, first, codes[safe_first], origin)).get()
     if summary[1] != offsetslength:
         fail(
@@ -406,7 +408,7 @@ def _validated_sort_offsets(offsets, offsetslength, length, kernel_name):
                 "offsets must be nondecreasing",
             )[int(summary[2]) - 1]
         )
-    return offsets.astype(cp.int64, copy=False), int(summary[0]), int(summary[3])
+    return offsets, int(summary[0]), int(summary[3])
 
 
 def segmented_sort(
@@ -563,9 +565,11 @@ def segmented_argsort(
     seg_start_per_position = cp.repeat(start_o, seg_sizes)
     if origin:
         toptr[:origin] = values_in[:origin]
-        toptr[origin:] -= seg_start_per_position
-    else:
-        toptr -= seg_start_per_position
+        toptr = toptr[origin:]
+    # Validation bounded every offset by the signed int64 length. Select the
+    # int64 arithmetic loop explicitly: int64/uint64 promotion must not use
+    # float64, and no converted offset buffer is needed for this subtraction.
+    cp.subtract(toptr, seg_start_per_position, out=toptr, dtype=cp.int64)
 
 
 def awkward_reduce_argmax(
