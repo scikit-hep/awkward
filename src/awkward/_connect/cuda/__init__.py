@@ -119,6 +119,8 @@ def defer_status(status, decode, *, stream, keepalive=()):
     read occurs here. The producer must enqueue on ``stream`` and guard unsafe
     downstream reads/writes on device; registration alone does not do that.
     Scratch must be private to the invocation and remain unmodified until drain.
+    If the implementation raises, retained buffers survive until stream
+    completion, but their potentially uninitialized statuses are not decoded.
     """
     active = _active_invocation.get()
     if active is None:
@@ -132,6 +134,7 @@ def defer_status(status, decode, *, stream, keepalive=()):
 class Invocation:
     def __init__(self, name, error_context):
         self.deferred_statuses = []
+        self.aborted = False
         self._name = name
         self._error_context = error_context
 
@@ -217,10 +220,11 @@ def synchronize_cuda(stream=None):
     )
     for index, invocation in enumerate(contexts):
         error = None
-        for status, decode, _keepalive in invocation.deferred_statuses:
-            error = decode(status.get(stream=stream).tolist())
-            if error is not None:
-                break
+        if not invocation.aborted:
+            for status, decode, _keepalive in invocation.deferred_statuses:
+                error = decode(status.get(stream=stream).tolist())
+                if error is not None:
+                    break
         if error is None and index == legacy_index:
             code = int(invocation_index) & ((1 << ERROR_BITS) - 1)
             error = ValueError(

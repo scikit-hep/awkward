@@ -6,6 +6,8 @@ import pytest
 
 import awkward._connect.cuda as cuda
 
+pytestmark = pytest.mark.thread_unsafe
+
 
 class Status:
     def __init__(self, value):
@@ -129,7 +131,7 @@ def test_dispatch_scope_restored(state, monkeypatch, raises):
     assert cuda._active_invocation.get() is None
     assert status.reads == 0
     cuda.synchronize_cuda(state)
-    assert status.reads == 1
+    assert status.reads == (0 if raises else 1)
 
 
 def test_stream_isolation_and_scratch_lifetime(state):
@@ -154,3 +156,115 @@ def test_stream_isolation_and_scratch_lifetime(state):
     assert len(cuda.cuda_streamptr_to_contexts[other.ptr][1]) == 1
     with pytest.raises(ValueError, match="at 4: 10"):
         cuda.synchronize_cuda(other)
+
+
+@pytest.mark.parametrize("error_type", [RuntimeError, KeyboardInterrupt])
+def test_failed_dispatch_retains_scratch_until_fence(state, monkeypatch, error_type):
+    import weakref
+
+    from awkward._kernels import BaseKernel, CudaComputeKernel
+
+    class Scratch:
+        pass
+
+    monkeypatch.setattr(
+        cuda.cupy.cuda, "Device", lambda: SimpleNamespace(id=0), raising=False
+    )
+    status = Status([])  # Not initialized: decoding this would itself raise.
+    references = []
+    decoded = []
+    original = error_type("submission failed")
+
+    def decoder(value):
+        decoded.append(value)
+        raise AssertionError("aborted status must not be decoded")
+
+    def impl():
+        scratch = Scratch()
+        references.append(weakref.ref(scratch))
+        cuda.defer_status(status, decoder, stream=state, keepalive=(scratch,))
+        raise original
+
+    kernel = object.__new__(CudaComputeKernel)
+    BaseKernel.__init__(kernel, impl, ("test",))
+    try:
+        kernel()
+    except error_type as caught:
+        assert caught is original
+    else:
+        pytest.fail("submission exception was swallowed")
+    # The exception traceback also retains the implementation's local scratch;
+    # remove that owner so this tests the deferred keepalive independently.
+    original.__traceback__ = None
+    assert cuda._active_invocation.get() is None
+    assert len(cuda.cuda_streamptr_to_contexts[state.ptr][1]) == 1
+    assert cuda.cuda_streamptr_to_contexts[state.ptr][1][0].aborted
+    assert references[0]() is not None
+    fenced = []
+
+    def fence():
+        assert references[0]() is not None
+        fenced.append(True)
+
+    monkeypatch.setattr(state, "synchronize", fence)
+    cuda.synchronize_cuda(state)
+    assert fenced == [True]
+    assert references[0]() is None
+    assert status.reads == 0
+    assert not decoded
+    assert cuda.cuda_streamptr_to_contexts[state.ptr][1] == []
+
+
+@pytest.mark.parametrize("legacy_index", [0, 1, 2])
+def test_aborted_slot_does_not_shift_legacy_error(state, monkeypatch, legacy_index):
+    aborted, status = enqueue(state, [])
+    aborted.aborted = True
+    legacy = cuda.Invocation("legacy", None)
+    monkeypatch.setitem(cuda.kernel_errors, "legacy", ["legacy error"])
+    contexts = [aborted] if legacy_index != 0 else []
+    if legacy_index == 2:
+        contexts.append(cuda.Invocation("successful", None))
+    contexts.append(legacy)
+    if legacy_index == 0:
+        contexts.append(aborted)
+    word = legacy_index << cuda.ERROR_BITS
+    cuda.cuda_streamptr_to_contexts[state.ptr] = (Status(word), contexts)
+    with pytest.raises(ValueError, match="legacy error"):
+        cuda.synchronize_cuda(state)
+    assert status.reads == 0
+    assert cuda.cuda_streamptr_to_contexts[state.ptr][1] == []
+
+
+def test_earlier_deferred_error_survives_aborted_dispatch(state):
+    earlier, earlier_status = enqueue(state, [2, 17])
+    aborted, aborted_status = enqueue(state, [])
+    aborted.aborted = True
+    cuda.cuda_streamptr_to_contexts[state.ptr] = (
+        Status(cuda.NO_ERROR),
+        [earlier, aborted],
+    )
+    with pytest.raises(ValueError, match="at 2: 17"):
+        cuda.synchronize_cuda(state)
+    assert earlier_status.reads == 1
+    assert aborted_status.reads == 0
+    assert cuda.cuda_streamptr_to_contexts[state.ptr][1] == []
+
+
+def test_failed_fence_retains_aborted_invocation(state, monkeypatch):
+    invocation, status = enqueue(state, [])
+    invocation.aborted = True
+    contexts = [invocation]
+    cuda.cuda_streamptr_to_contexts[state.ptr] = (Status(cuda.NO_ERROR), contexts)
+
+    def fail():
+        raise RuntimeError("stream failed")
+
+    monkeypatch.setattr(state, "synchronize", fail)
+    with pytest.raises(RuntimeError, match="stream failed"):
+        cuda.synchronize_cuda(state)
+    assert cuda.cuda_streamptr_to_contexts[state.ptr][1] is contexts
+    assert status.reads == 0
+    monkeypatch.setattr(state, "synchronize", lambda: None)
+    cuda.synchronize_cuda(state)
+    assert status.reads == 0
+    assert cuda.cuda_streamptr_to_contexts[state.ptr][1] == []
