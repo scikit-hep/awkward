@@ -14,7 +14,6 @@ sphinx-markdown-builder==0.6.11
 PyYAML
 black
 pycparser
-lark-parser
 nbconvert
 ipyleaflet
 
