@@ -104,6 +104,7 @@ def kernels():
     state = namespace["_ArrayState"]
     state.bind = lambda self, array: setattr(self, "array", array)
     state.clear = lambda self: setattr(self, "array", None)
+    state.__len__ = lambda self: len(self.array)
     state.__getitem__ = lambda self, index: self.array[index]
     state.__setitem__ = lambda self, index, value: self.array.__setitem__(index, value)
     return SimpleNamespace(**namespace), pointers
@@ -281,12 +282,11 @@ def test_prepared_nested_rebinding_workspace_and_no_upload(length, overlap):
     setup = module._nested_setup(
         0,
         1,
+        123,
         tags.dtype.str,
         index.dtype.str,
         scratch.dtype.str,
         counts.dtype.str,
-        3,
-        length,
     )
     assert all(state.array is None for state in setup.states)
     for actual, expected in retained:
@@ -323,3 +323,83 @@ def test_actual_union_proxy_metadata_lifecycle():
     assert len(state) == 3 and state.data_ptr() == 4096
     state.clear()
     assert len(state) == 0 and state.data_ptr() == 0
+
+
+def test_nested_reuses_callbacks_across_lengths_and_tags():
+    module, _ = kernels()
+    callbacks = set()
+    for length in (3, 64, 65, 100, 101, 3, 65):
+        for tag in (1, 4, 1):
+            # Spare input capacity must not become the logical row count.
+            starts = np.arange(length + 2, dtype=np.int64) * 2
+            counts = np.full(length + 2, 2, dtype=np.int64)
+            tags = np.full(2 * length + 3, 99, dtype=np.int8)
+            index = np.full_like(tags, 99, dtype=np.int64)
+            module.nestedfill_tags_index(tags, index, starts, tag, counts, length)
+            np.testing.assert_array_equal(tags[: 2 * length], tag)
+            np.testing.assert_array_equal(index[: 2 * length], np.arange(2 * length))
+            np.testing.assert_array_equal(tags[2 * length :], 99)
+            np.testing.assert_array_equal(
+                starts[length:], np.arange(length, length + 2) * 2
+            )
+            setup = module._nested_setup(
+                0,
+                1,
+                123,
+                tags.dtype.str,
+                index.dtype.str,
+                starts.dtype.str,
+                counts.dtype.str,
+            )
+            callbacks.add(
+                tuple(
+                    map(
+                        id,
+                        (setup.prepare_small, setup.prepare, setup.check, setup.fill),
+                    )
+                )
+            )
+    assert len(callbacks) == 1
+    assert module._nested_setup.cache_info().misses == 1
+    assert len(setup.transforms) == 4
+    # Every large size queries workspace once, never once per tag or repeat.
+    assert module.queries == ["scan", "scan", "reduce"] * 3
+
+
+def test_nested_workspace_cache_is_bounded():
+    module, _ = kernels()
+    for length in range(65, 101):
+        starts = np.arange(length, dtype=np.int64)
+        counts = np.ones(length, dtype=np.int64)
+        tags = np.empty(length, dtype=np.int8)
+        index = np.empty(length, dtype=np.int64)
+        module.nestedfill_tags_index(tags, index, starts, 2, counts, length)
+    setup = module._nested_setup(
+        0, 1, 123, tags.dtype.str, index.dtype.str, starts.dtype.str, counts.dtype.str
+    )
+    assert all(len(sizes) == 32 for _, sizes in setup.algorithms.values())
+    assert module._nested_setup.cache_info().misses == 1
+
+
+def test_nested_failed_submission_invalidates_parameter(monkeypatch):
+    module, _ = kernels()
+    starts = np.array([0, 2], dtype=np.int64)
+    counts = np.array([2, 2], dtype=np.int64)
+    tags = np.empty(4, dtype=np.int8)
+    index = np.empty(4, dtype=np.int64)
+    module.nestedfill_tags_index(tags, index, starts.copy(), 1, counts, 2)
+    setup = module._nested_setup(
+        0, 1, 123, tags.dtype.str, index.dtype.str, starts.dtype.str, counts.dtype.str
+    )
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("launch failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(setup, "transform_small", fail)
+        with pytest.raises(RuntimeError, match="launch failed"):
+            module.nestedfill_tags_index(tags, index, starts.copy(), 2, counts, 2)
+    assert setup.last_tag is None
+    assert all(state.array is None for state in setup.states)
+    module.nestedfill_tags_index(tags, index, starts.copy(), 1, counts, 2)
+    np.testing.assert_array_equal(tags, 1)

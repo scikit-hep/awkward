@@ -13,7 +13,6 @@ from cuda.compute import (
     make_inclusive_scan,
     make_reduce_into,
     make_unary_transform,
-    unary_transform,
 )
 from cuda.compute.op import make_op_adapter
 from numba_cuda_mlir import cuda as numba_cuda
@@ -37,17 +36,6 @@ class _Stream:
 
     def __cuda_stream__(self):
         return (0, self.stream.ptr)
-
-
-def _transform(op, length, output=None):
-    if length:
-        unary_transform(
-            d_in=CountingIterator(np.int64(0)),
-            d_out=DiscardIterator() if output is None else output,
-            op=op,
-            num_items=length,
-            stream=_Stream(),
-        )
 
 
 class _ArrayState:
@@ -152,9 +140,15 @@ class _Flatten:
     def algorithm(self, name, factory, build, arguments):
         if name not in self.algorithms:
             prepared = factory(**build)
+            self.algorithms[name] = (prepared, {})
+        prepared, sizes = self.algorithms[name]
+        items = arguments["num_items"]
+        if items not in sizes:
             storage_bytes = prepared(temp_storage=None, **arguments)
-            self.algorithms[name] = (prepared, storage_bytes)
-        prepared, storage_bytes = self.algorithms[name]
+            if len(sizes) == 32:
+                sizes.pop(next(iter(sizes)))
+            sizes[items] = storage_bytes
+        storage_bytes = sizes[items]
         storage = cp.empty(storage_bytes, dtype=cp.uint8)
         prepared(temp_storage=storage, **arguments)
 
@@ -264,8 +258,10 @@ class _NestedFill:
     transform = _Flatten.transform
     algorithm = _Flatten.algorithm
 
-    def __init__(self, tag_dtype, index_dtype, starts_dtype, counts_dtype, tag, length):
-        self.length = length
+    def __init__(self, tag_dtype, index_dtype, starts_dtype, counts_dtype):
+        self.stream = cp.cuda.get_current_stream()
+        self.parameter = parameter = cp.empty(1, dtype=np.int64)
+        self.last_tag = None
         self.tags = tags = _ArrayState(tag_dtype)
         self.index = index = _ArrayState(index_dtype)
         self.scratch = scratch = _ArrayState(starts_dtype)
@@ -304,7 +300,7 @@ class _NestedFill:
             # Bounded row metadata work only; output writes remain parallel.
             # pylint: disable=unsupported-assignment-operation
             rank, maximum, overlaps = np.int64(0), np.int64(0), np.int64(0)
-            for row in range(length):
+            for row in range(len(scratch)):
                 start, count = scratch[row], counts[row]
                 stop = start + count
                 starts[row], stops[row] = start, stop
@@ -328,13 +324,13 @@ class _NestedFill:
             if serial[0] == 0:
                 rank = positions[row - 1] if row else np.int64(0)
                 for item in range(starts[row], stops[row]):
-                    tags[item], index[item] = tag, rank
+                    tags[item], index[item] = parameter[0], rank
                     rank += 1
             elif row == 0:
                 rank = np.int64(0)
-                for other in range(length):
+                for other in range(len(scratch)):
                     for item in range(starts[other], stops[other]):
-                        tags[item], index[item] = tag, rank
+                        tags[item], index[item] = parameter[0], rank
                         rank += 1
             scratch[row] = stops[row]
             return np.int8(0)
@@ -363,8 +359,8 @@ class _NestedFill:
             stream=stream,
         )
 
-    def run(self, tags, index, scratch, counts):
-        length = self.length
+    def run(self, tags, index, scratch, counts, tag, length):
+        self.length = length
         # One arena per invocation; no input copy or scalar upload is needed.
         arena = cp.empty(7 * length + 1, dtype=cp.int64)
         starts, stops, positive, present_stops, positions, maxima, overlap = (
@@ -374,8 +370,8 @@ class _NestedFill:
         arrays = (
             tags,
             index,
-            scratch,
-            counts,
+            scratch[:length],
+            counts[:length],
             starts,
             stops,
             positive,
@@ -388,6 +384,10 @@ class _NestedFill:
             state.bind(array)
         stream = _Stream()
         try:
+            # Updates and consumers share a stream; the caller holds the lock.
+            if self.last_tag != tag:
+                self.parameter.fill(np.int64(tag))
+                self.last_tag = tag
             if length <= 64:
                 self.transform_small(stream)
             else:
@@ -414,6 +414,9 @@ class _NestedFill:
                 arguments = {**build, "num_items": length, "stream": stream}
                 self.algorithm("overlap", make_reduce_into, build, arguments)
             self.transform("fill", self.fill, self.discard, stream)
+        except BaseException:
+            self.last_tag = None
+            raise
         finally:
             for state in self.states:
                 state.clear()
@@ -421,9 +424,9 @@ class _NestedFill:
 
 @lru_cache(maxsize=32)
 def _nested_setup(
-    device, context, tag_dtype, index_dtype, starts_dtype, counts_dtype, tag, length
+    device, context, stream, tag_dtype, index_dtype, starts_dtype, counts_dtype
 ):
-    return _NestedFill(tag_dtype, index_dtype, starts_dtype, counts_dtype, tag, length)
+    return _NestedFill(tag_dtype, index_dtype, starts_dtype, counts_dtype)
 
 
 _nested_lock = RLock()
@@ -436,11 +439,10 @@ def nestedfill_tags_index(totags, toindex, tmpstarts, tag, fromcounts, length):
         setup = _nested_setup(
             cp.cuda.runtime.getDevice(),
             cp.cuda.driver.ctxGetCurrent(),
+            cp.cuda.get_current_stream().ptr,
             totags.dtype.str,
             toindex.dtype.str,
             tmpstarts.dtype.str,
             fromcounts.dtype.str,
-            int(tag),
-            length,
         )
-        setup.run(totags, toindex, tmpstarts, fromcounts)
+        setup.run(totags, toindex, tmpstarts, fromcounts, int(tag), length)

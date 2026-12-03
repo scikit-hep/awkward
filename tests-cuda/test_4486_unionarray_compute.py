@@ -178,3 +178,41 @@ def test_prepared_nested_rebinding(length, overlap):
             retained.append((index, expected_index))
         for index, expected in retained:
             np.testing.assert_array_equal(index.get(), expected)
+
+
+def test_nested_factory_reuse_across_lengths_and_tags(monkeypatch):
+    from awkward._connect.cuda import _unionarray as module
+
+    module._nested_setup.cache_clear()
+    builds = []
+    for name in ("make_unary_transform", "make_inclusive_scan", "make_reduce_into"):
+        original = getattr(module, name)
+
+        def track(*args, _original=original, _name=name, **kwargs):
+            builds.append(_name)
+            return _original(*args, **kwargs)
+
+        monkeypatch.setattr(module, name, track)
+    with cp.cuda.Stream(non_blocking=True) as stream:
+        # Warm both bounded and parallel paths, then vary every scalar/shape.
+        for iteration, length in enumerate((3, 65, 4, 66, 100, 64, 101, 3)):
+            tag = iteration % 3
+            starts = cp.arange(length + 2, dtype=cp.int64) * 2
+            counts = cp.full(length + 2, 2, dtype=cp.int64)
+            tags = cp.full(2 * length + 3, 99, dtype=cp.int8)
+            index = cp.full(2 * length + 3, 99, dtype=cp.int64)
+            module.nestedfill_tags_index(tags, index, starts, tag, counts, length)
+            stream.synchronize()
+            np.testing.assert_array_equal(tags[: 2 * length].get(), tag)
+            np.testing.assert_array_equal(
+                index[: 2 * length].get(), np.arange(2 * length)
+            )
+            np.testing.assert_array_equal(tags[2 * length :].get(), 99)
+            np.testing.assert_array_equal(
+                starts[length:].get(), np.arange(length, length + 2) * 2
+            )
+            if iteration == 1:
+                warmed = list(builds)
+            elif iteration > 1:
+                assert builds == warmed
+    assert module._nested_setup.cache_info().misses == 1
