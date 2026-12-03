@@ -251,3 +251,92 @@ assert converted.to_list() == expected
 assert ak.Array(array).to_list() == expected
 """
     subprocess.run([sys.executable, "-c", code, str(payload)], check=True, timeout=60)
+
+
+@pytest.mark.parametrize("missing", ["jax", "jaxlib"])
+def test_optional_jax_import_errors_in_process(monkeypatch, missing):
+    import builtins
+
+    from awkward._connect.jax import import_jax
+
+    original = builtins.__import__
+    failure = ModuleNotFoundError("missing dependency", name=missing)
+
+    def importing(name, *args, **kwargs):
+        if name == "jax":
+            raise failure
+        return original(name, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(builtins, "__import__", importing)
+        with pytest.raises(ModuleNotFoundError) as caught:
+            import_jax()
+    if missing == "jax":
+        assert "install the 'jax' package" in str(caught.value)
+        assert caught.value.__cause__ is failure
+    else:
+        assert caught.value is failure
+
+
+def test_virtual_conversion_to_jax_materializes_once(jax):
+    from awkward._nplikes.numpy import Numpy
+    from awkward._nplikes.virtual import VirtualNDArray
+
+    calls = []
+
+    def generate():
+        calls.append(True)
+        return np.arange(3, dtype=np.int32)
+
+    virtual = VirtualNDArray(Numpy.instance(), (3,), np.dtype(np.int32), generate)
+    for _ in range(2):
+        result = virtual.__jax_array__()
+        assert isinstance(result, jax.Array)
+        np.testing.assert_array_equal(result, [0, 1, 2])
+    assert calls == [True]
+
+
+def test_virtual_backend_rejects_unsupported_nplike():
+    from awkward._backends.dispatch import backend_of_obj
+    from awkward._nplikes.numpy import Numpy
+    from awkward._nplikes.virtual import VirtualNDArray
+
+    virtual = VirtualNDArray(
+        Numpy.instance(), (0,), np.dtype(np.int64), lambda: np.empty(0, dtype=np.int64)
+    )
+    from types import SimpleNamespace
+
+    virtual._nplike = SimpleNamespace(supports_virtual_arrays=True)
+    with pytest.raises(TypeError, match="does not support virtual arrays"):
+        backend_of_obj(virtual)
+
+
+def test_jax_error_summary_is_bounded(jax):
+    from awkward._errors import ErrorContext
+
+    summary = ErrorContext().format_argument(16, jax.numpy.arange(3))
+    assert "..." in summary
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_boolean_slice_with_noncanonical_missing_index(nested):
+    option = ak.contents.IndexedOptionArray(
+        ak.index.Index64(np.array([0, -2, 1, 2], dtype=np.int64)),
+        ak.contents.NumpyArray(np.array([True, False, True])),
+    )
+    if nested:
+        mask = ak.Array(
+            ak.contents.ListOffsetArray(
+                ak.index.Index64(np.array([0, 4], dtype=np.int64)), option
+            )
+        )
+        array = ak.Array([[10, 20, 30, 40]])
+        expected = [[10, None, 40]]
+    else:
+        mask = ak.Array(option)
+        array = ak.Array([10, 20, 30, 40])
+        expected = [10, None, 40]
+    assert array[mask].to_list() == expected
+    assert mask.to_list() == (
+        [[True, None, False, True]] if nested else [True, None, False, True]
+    )
