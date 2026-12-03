@@ -743,6 +743,8 @@ def awkward_IndexedArray_unique_next_index_and_offsets_64(
         op=build,
         num_items=1,
     )
+
+
 def _validated_sort_offsets(offsets, offsetslength, length, kernel_name):
     def fail(message):
         raise ValueError(f"{message} in compiled CUDA code ({kernel_name})")
