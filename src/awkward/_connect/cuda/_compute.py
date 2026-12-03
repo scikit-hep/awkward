@@ -484,6 +484,8 @@ def awkward_NumpyArray_sort_asstrings_uint8(
         op=copy_string,
         num_items=length,
     )
+
+
 def _validated_sort_offsets(offsets, offsetslength, length, kernel_name):
     def fail(message):
         raise ValueError(f"{message} in compiled CUDA code ({kernel_name})")
