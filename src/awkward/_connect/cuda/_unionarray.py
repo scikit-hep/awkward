@@ -318,7 +318,9 @@ class _NestedFill:
             # Bounded row metadata work only; output writes remain parallel.
             # pylint: disable=unsupported-assignment-operation
             rank, maximum, overlaps = np.int64(0), np.int64(0), np.int64(0)
-            for row in range(len(scratch)):
+            # Index explicitly: scratch is a metadata proxy lowered to a device
+            # array, not a Python iterable supported by the CUDA compiler.
+            for row in range(len(scratch)):  # pylint: disable=consider-using-enumerate
                 start, count = scratch[row], counts[row]
                 stop = start + count
                 starts[row], stops[row] = start, stop
