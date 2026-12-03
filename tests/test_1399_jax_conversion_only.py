@@ -1,5 +1,6 @@
 # BSD 3-Clause License; see https://github.com/scikit-hep/awkward/blob/main/LICENSE
 
+import pickle
 import subprocess
 import sys
 from contextlib import contextmanager
@@ -221,3 +222,32 @@ def test_detection_during_partial_jax_import(monkeypatch):
     module.Array = type("Array", (), {})
     assert is_jax_array(module.Array())
     assert not is_jax_array(object())
+
+
+@pytest.mark.parametrize("protocol", [4, pickle.HIGHEST_PROTOCOL])
+def test_unpickle_jax_array_in_fresh_worker(jax, tmp_path, protocol):
+    payload = tmp_path / "jax-array.pkl"
+    with payload.open("wb") as stream:
+        pickle.dump(jax.numpy.arange(6).reshape(2, 3), stream, protocol=protocol)
+
+    code = """
+import pickle
+import sys
+
+import awkward as ak
+from awkward._connect.jax import is_jax_array
+
+# The worker has not imported JAX before receiving its serialized input.
+assert "jax" not in sys.modules
+with open(sys.argv[1], "rb") as stream:
+    array = pickle.load(stream)
+assert "jax" in sys.modules
+assert is_jax_array(array)
+
+expected = [[0, 1, 2], [3, 4, 5]]
+converted = ak.from_jax(array)
+assert ak.backend(converted) == "cpu"
+assert converted.to_list() == expected
+assert ak.Array(array).to_list() == expected
+"""
+    subprocess.run([sys.executable, "-c", code, str(payload)], check=True, timeout=60)
