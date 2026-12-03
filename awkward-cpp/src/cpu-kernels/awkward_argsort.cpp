@@ -27,7 +27,9 @@ ERROR awkward_argsort(
   }
   if (only_trivial) {
     const int64_t covered = offsetslength > 0 ? static_cast<int64_t>(offsets[offsetslength - 1]) : 0;
-    if (covered != 0) std::fill_n(toptr, covered, int64_t{0});
+    const int64_t origin = offsetslength > 0 ? static_cast<int64_t>(offsets[0]) : 0;
+    if (origin != 0) std::iota(toptr, toptr + origin, int64_t{0});
+    if (covered > origin) std::fill(toptr + origin, toptr + covered, int64_t{0});
     if (covered < length) std::iota(toptr + covered, toptr + length, covered);
     return success();
   }

@@ -66,7 +66,7 @@ ERROR awkward_sort(
   }
 
   // In the offsets representation, the number of elements to copy out is
-  // simply the end of the last bin (offsets[0] == 0 by contract).
+  // the final offset. Values before the first segment are copied unchanged.
   // The output suffix beyond that boundary is intentionally left untouched.
   for (int64_t i = 0; i < covered; i++) {
     toptr[i] = fromptr[index[i]];
