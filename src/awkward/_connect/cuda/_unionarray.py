@@ -122,39 +122,60 @@ class _Flatten:
         self.initial = np.asarray(0, dtype=np.int64)
 
     def transform(self, name, operation, output, stream):
+        # Prepared CCCL descriptors retain their last array argument. Bind only
+        # metadata proxies, never invocation-owned arrays, into those objects.
         if name not in self.transforms:
             adapter = make_op_adapter(operation)
-            self.transforms[name] = (
-                adapter,
-                make_unary_transform(d_in=self.iterator, d_out=output, op=adapter),
+            state = _ArrayState(output.dtype) if hasattr(output, "dtype") else None
+            self.transforms[name] = (adapter, None, state)
+        adapter, prepared, state = self.transforms[name]
+        if state is not None:
+            state.bind(output)
+        target = state if state is not None else output
+        try:
+            if prepared is None:
+                prepared = make_unary_transform(
+                    d_in=self.iterator, d_out=target, op=adapter
+                )
+                self.transforms[name] = (adapter, prepared, state)
+            prepared(
+                d_in=self.iterator,
+                d_out=target,
+                op=adapter,
+                num_items=self.length,
+                stream=stream,
             )
-        adapter, prepared = self.transforms[name]
-        prepared(
-            d_in=self.iterator,
-            d_out=output,
-            op=adapter,
-            num_items=self.length,
-            stream=stream,
-        )
+        finally:
+            if state is not None:
+                state.clear()
 
     def algorithm(self, name, factory, build, arguments):
         if name not in self.algorithms:
-            prepared = factory(**build)
-            self.algorithms[name] = (prepared, {})
-        prepared, sizes = self.algorithms[name]
-        items = arguments["num_items"]
-        if items not in sizes:
-            storage_bytes = prepared(temp_storage=None, **arguments)
-            if len(sizes) == 32:
-                sizes.pop(next(iter(sizes)))
-            sizes[items] = storage_bytes
-        storage_bytes = sizes[items]
-        storage = cp.empty(storage_bytes, dtype=cp.uint8)
-        prepared(temp_storage=storage, **arguments)
+            states = {key: _ArrayState(build[key].dtype) for key in ("d_in", "d_out")}
+            self.algorithms[name] = (None, {}, states)
+        prepared, sizes, states = self.algorithms[name]
+        for key, state in states.items():
+            state.bind(arguments[key])
+        build = {**build, **states}
+        arguments = {**arguments, **states}
+        try:
+            if prepared is None:
+                prepared = factory(**build)
+                self.algorithms[name] = (prepared, sizes, states)
+            items = arguments["num_items"]
+            if items not in sizes:
+                storage_bytes = prepared(temp_storage=None, **arguments)
+                if len(sizes) == 32:
+                    sizes.pop(next(iter(sizes)))
+                sizes[items] = storage_bytes
+            storage = cp.empty(sizes[items], dtype=cp.uint8)
+            prepared(temp_storage=storage, **arguments)
+        finally:
+            for state in states.values():
+                state.clear()
 
     def run(self, tags, index, pointers, outputs):
         sizes = cp.empty(self.length, dtype=cp.int64)
-        temporary = [sizes]
         bindings = [
             (self.tags, tags),
             (self.index, index),
@@ -164,8 +185,6 @@ class _Flatten:
         if self.combine:
             offsets = cp.empty(self.length, dtype=cp.int64)
             positions = cp.empty(self.length, dtype=cp.int64)
-            zero = cp.zeros(1, dtype=cp.int64)
-            temporary.extend((offsets, positions, zero))
             bindings.extend(
                 zip(
                     (
@@ -186,7 +205,6 @@ class _Flatten:
             self.transform("sizes", self.size, sizes, stream)
             if self.combine:
                 positive = cp.maximum(sizes, 0)
-                temporary.append(positive)
                 for name, source, target in (
                     ("offsets", sizes, offsets),
                     ("positions", positive, positions),
@@ -195,7 +213,7 @@ class _Flatten:
                         "d_in": source,
                         "d_out": target,
                         "op": OpKind.PLUS,
-                        "init_value": zero,
+                        "init_value": self.initial,
                     }
                     arguments = {**build, "num_items": self.length, "stream": stream}
                     self.algorithm(name, make_inclusive_scan, build, arguments)

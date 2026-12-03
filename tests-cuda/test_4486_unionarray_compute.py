@@ -216,3 +216,46 @@ def test_nested_factory_reuse_across_lengths_and_tags(monkeypatch):
             elif iteration > 1:
                 assert builds == warmed
     assert module._nested_setup.cache_info().misses == 1
+
+
+@pytest.mark.parametrize("kind", ["nested", "flatten", "combine"])
+def test_prepared_scratch_released_without_another_call(kind):
+    import gc
+
+    from awkward._connect.cuda import _unionarray as module
+
+    def invoke(length):
+        if kind == "nested":
+            starts = cp.arange(length, dtype=cp.int64) * 2
+            counts = cp.full(length, 2, dtype=cp.int64)
+            tags = cp.empty(2 * length, dtype=cp.int8)
+            index = cp.empty(2 * length, dtype=cp.int64)
+            module.nestedfill_tags_index(tags, index, starts, 2, counts, length)
+        else:
+            offsets = cp.arange(length + 1, dtype=cp.int64)
+            pointers = cp.asarray([offsets.data.ptr], dtype=cp.int64)
+            tags = cp.zeros(length, dtype=cp.int8)
+            index = cp.arange(length, dtype=cp.int64)
+            if kind == "flatten":
+                total = cp.empty(1, dtype=cp.int64)
+                module.flatten_length(total, tags, index, length, pointers)
+            else:
+                outtags = cp.empty(length, dtype=cp.int8)
+                outindex = cp.empty(length, dtype=cp.int64)
+                outoffsets = cp.empty(length + 1, dtype=cp.int64)
+                module.flatten_combine(
+                    outtags, outindex, outoffsets, tags, index, length, pointers
+                )
+            # Keep pointees alive until the queued pointer-table load completes.
+        cp.cuda.get_current_stream().synchronize()
+
+    with cp.cuda.Stream(non_blocking=True):
+        invoke(128)
+        gc.collect()
+        pool = cp.get_default_memory_pool()
+        before = pool.used_bytes()
+        invoke(131072)
+        gc.collect()
+        # Permit bounded allocator/scalar bookkeeping, never row-sized scratch.
+        # No cache clear or subsequent kernel call may release the buffers.
+        assert pool.used_bytes() <= before + 8192

@@ -46,9 +46,12 @@ def kernels():
         kw["d_out"][0] = values.sum() if kw["op"] == "sum" else values.max()
 
     queries = []
+    retained_builds = []
 
     def prepared(function):
         def factory(**build):
+            retained_builds.append(build)
+
             def call(*, temp_storage, **arguments):
                 if temp_storage is None:
                     queries.append(function.__name__)
@@ -90,6 +93,7 @@ def kernels():
         "make_inclusive_scan": prepared(scan),
         "make_reduce_into": prepared(reduce),
         "queries": queries,
+        "retained_builds": retained_builds,
         "np": np,
         "intrinsic": lambda f: f,
         "OpKind": SimpleNamespace(PLUS="sum", MAXIMUM="max"),
@@ -104,6 +108,7 @@ def kernels():
     state = namespace["_ArrayState"]
     state.bind = lambda self, array: setattr(self, "array", array)
     state.clear = lambda self: setattr(self, "array", None)
+    state.__getattr__ = lambda self, name: getattr(self.array, name)
     state.__len__ = lambda self: len(self.array)
     state.__getitem__ = lambda self, index: self.array[index]
     state.__setitem__ = lambda self, index, value: self.array.__setitem__(index, value)
@@ -377,7 +382,7 @@ def test_nested_workspace_cache_is_bounded():
     setup = module._nested_setup(
         0, 1, 123, tags.dtype.str, index.dtype.str, starts.dtype.str, counts.dtype.str
     )
-    assert all(len(sizes) == 32 for _, sizes in setup.algorithms.values())
+    assert all(len(sizes) == 32 for _, sizes, _ in setup.algorithms.values())
     assert module._nested_setup.cache_info().misses == 1
 
 
@@ -403,3 +408,57 @@ def test_nested_failed_submission_invalidates_parameter(monkeypatch):
     assert all(state.array is None for state in setup.states)
     module.nestedfill_tags_index(tags, index, starts.copy(), 1, counts, 2)
     np.testing.assert_array_equal(tags, 1)
+
+
+@pytest.mark.parametrize("kind", ["nested", "flatten", "combine"])
+def test_prepared_bindings_do_not_retain_scratch(kind):
+    import gc
+    import weakref
+
+    module, pointers = kernels()
+    allocations = []
+    empty = module.cp.empty
+
+    def track(*args, **kwargs):
+        array = empty(*args, **kwargs)
+        allocations.append(weakref.ref(array))
+        return array
+
+    module.cp.empty = track
+    if kind == "nested":
+        starts = np.arange(70, dtype=np.int64) * 2
+        counts = np.full(70, 2, dtype=np.int64)
+        module.nestedfill_tags_index(
+            np.empty(140, dtype=np.int8),
+            np.empty(140, dtype=np.int64),
+            starts,
+            2,
+            counts,
+            70,
+        )
+        # One bounded scalar parameter is deliberately retained per setup.
+        allowed = 1
+    else:
+        pointers[123] = np.array([0, 2, 3], dtype=np.int64)
+        tags = np.array([0, 0], dtype=np.int8)
+        index = np.array([0, 1], dtype=np.int64)
+        table = np.array([123], dtype=np.int64)
+        if kind == "flatten":
+            module.flatten_length(np.empty(1, dtype=np.int64), tags, index, 2, table)
+        else:
+            module.flatten_combine(
+                np.empty(3, dtype=np.int8),
+                np.empty(3, dtype=np.int64),
+                np.empty(3, dtype=np.int64),
+                tags,
+                index,
+                2,
+                table,
+            )
+        allowed = 0
+    gc.collect()
+    assert sum(ref() is not None for ref in allocations) == allowed
+    assert module.retained_builds
+    for build in module.retained_builds:
+        assert build["d_in"].array is None
+        assert build["d_out"].array is None
