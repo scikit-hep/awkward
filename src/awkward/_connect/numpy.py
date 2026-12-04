@@ -479,6 +479,11 @@ def array_ufunc(ufunc, method: str, inputs, kwargs: dict[str, Any]):
                 )
             )
 
+        # A later regular dimension may already be incompatible, before an
+        # outer singleton expansion allocates a quadratic carry. Custom behavior
+        # may intercept a deeper level, so leave that dispatch untouched.
+        if not behavior and not ak.behavior:
+            ak._broadcasting._validate_regular_shapes(inputs, ignore["options"])
         return None
 
     out = ak._broadcasting.broadcast_and_apply(
