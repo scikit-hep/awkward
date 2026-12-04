@@ -6,6 +6,7 @@ import json
 from collections.abc import Mapping
 
 import awkward as ak
+from awkward._behavior import find_array_typestr
 from awkward._nplikes.numpy_like import NumpyMetadata
 from awkward._typing import Any, JSONMapping, JSONSerializable, Self
 from awkward._util import STDOUT, UNSET, Sentinel
@@ -61,13 +62,13 @@ class Type:
         else:
             return ""
 
-    def _str_parameters(self) -> str | None:
+    def _str_parameters(self, exclude: tuple[str, ...] = ()) -> str | None:
         out: list[str] = []
         if self._parameters is not None:
             for k, v in self._parameters.items():
                 if v is None:
                     continue
-                if k in self._str_parameters_exclude:
+                if k in self._str_parameters_exclude or k in exclude:
                     continue
                 out.append(json.dumps(k) + ": " + json.dumps(v))
 
@@ -75,6 +76,19 @@ class Type:
             return None
         else:
             return "parameters={" + ", ".join(out) + "}"
+
+    def _str_keyword(self, keyword: str, behavior: Mapping | None) -> str:
+        """Add the parameters that a keyword such as `string` does not stand for.
+
+        A `__typestr__` from a behavior is used as it is.
+        """
+        if find_array_typestr(behavior, self._parameters) is not None:
+            return keyword
+
+        params = self._str_parameters(exclude=("__array__",))
+        if params is None:
+            return keyword
+        return f"[{keyword}, {params}]"
 
     def _repr_args(self) -> list[str]:
         out: list[str] = []

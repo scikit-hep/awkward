@@ -170,15 +170,15 @@ def has_empty_union_with_parameters(type_: ak.types.Type) -> bool:
 _STRING_ARRAYS = ("string", "bytestring", "char", "byte")
 
 
-def has_string_with_parameters(type_: ak.types.Type) -> bool:
-    """Return `True` if a string type has other parameters or contents.
+def has_string_with_other_contents(type_: ak.types.Type) -> bool:
+    """Return `True` if a string type has other contents than its keyword.
 
     `str` prints a type whose `__array__` parameter is `"string"`,
     `"bytestring"`, `"char"`, or `"byte"` as the keyword for it, such
-    as `string`, and drops its other parameters (#4566). For `string`
-    and `bytes`, it also drops the content. Reading the printed string
-    gives a type without them. Any type with these values counts,
-    unless it is the type that the keyword reads as.
+    as `string`, with only its parameters added. For `string` and
+    `bytes`, it drops the content. Reading the printed string gives a
+    type without it. Any type with these values counts, unless it is
+    the type that the keyword reads as, with any other parameters.
     """
     return any(
         node.parameter("__array__") in _STRING_ARRAYS and not _is_keyword_type(node)
@@ -186,21 +186,21 @@ def has_string_with_parameters(type_: ak.types.Type) -> bool:
     )
 
 
-def _is_keyword_type(node: ak.types.Type) -> bool:
-    """Return `True` if `node` is the type that a string keyword reads as."""
+def _is_keyword_type(node: ak.types.Type, *, is_content: bool = False) -> bool:
+    """Return `True` if `node` is the type that a string keyword reads as.
+
+    `node` can have other parameters, since `str` prints them. Its content cannot,
+    since `str` does not print the content.
+    """
     array = node.parameter("__array__")
+    if is_content and node.parameters != {"__array__": array}:
+        return False
     if array in ("char", "byte"):
-        return (
-            isinstance(node, ak.types.NumpyType)
-            and node.primitive == "uint8"
-            and node.parameters == {"__array__": array}
-        )
+        return isinstance(node, ak.types.NumpyType) and node.primitive == "uint8"
     if isinstance(node, (ak.types.ListType, ak.types.RegularType)):
         content = {"string": "char", "bytestring": "byte"}[array]
-        return (
-            node.parameters == {"__array__": array}
-            and _is_keyword_type(node.content)
-            and node.content.parameter("__array__") == content
+        return node.content.parameter("__array__") == content and _is_keyword_type(
+            node.content, is_content=True
         )
     return False
 
