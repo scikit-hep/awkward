@@ -28,6 +28,26 @@ def test_incompatible_regular_shapes_fail_before_expansion(monkeypatch, n, rever
             left * right
 
 
+@pytest.mark.parametrize("global_behavior", [False, True])
+def test_unrelated_behavior_does_not_disable_preflight(monkeypatch, global_behavior):
+    behavior = {"unrelated_3129": ak.Array}
+    left = ak.Array(
+        ak.from_numpy(np.ones((10, 3)), regulararray=True),
+        behavior=None if global_behavior else behavior,
+    )
+    right = np.ones(10)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("unrelated behavior must not disable preflight")
+
+    with monkeypatch.context() as patch:
+        if global_behavior:
+            patch.setitem(ak.behavior, "unrelated_3129", ak.Array)
+        patch.setattr(Numpy, "repeat", forbidden)
+        with pytest.raises(ValueError, match="cannot broadcast RegularArray"):
+            left * right
+
+
 @pytest.mark.parametrize("shape", [(3,), (7, 1), (1, 3)])
 def test_compatible_regular_shapes(shape):
     left = np.arange(21).reshape(7, 3)
