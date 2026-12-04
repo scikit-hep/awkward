@@ -155,6 +155,26 @@ def test_fragments():
     assert mark(tree, "a/b.html") == sidebar
 
 
+def test_mark_page_linked_twice():
+    # The list above both entries of the page is marked once
+    tree = (
+        '<ul><li class="toctree-l2"><a class="reference internal" href="a/b.html">'
+        "x</a></li>"
+        '<li class="toctree-l2"><a class="reference internal" '
+        'href="a/b.html#section">y</a></li></ul>'
+    )
+    sidebar = (
+        '<ul class="current"><li class="toctree-l2 current active">'
+        '<a aria-current="page" class="current reference internal" href="#">'
+        "x</a></li>"
+        '<li class="toctree-l2 current active">'
+        '<a aria-current="page" class="current reference internal" href="#section">'
+        "y</a></li></ul>"
+    )
+    assert mark(tree, "a/b.html") == sidebar
+    assert unmark(sidebar, "a/b.html") == tree
+
+
 def test_escaped_links():
     sidebar = '<ul><li><a href="x&amp;y.html">x</a></li></ul>'
     tree = unmark(sidebar, "a/b.html")
