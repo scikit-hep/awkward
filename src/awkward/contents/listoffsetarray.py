@@ -867,6 +867,33 @@ class ListOffsetArray(ListOffsetMeta[Content], Content):
                         True,
                     )
                 )
+                if shifts is not None:
+                    # Strings below an option type were compacted; map the
+                    # positions in the compacted lists back to the original
+                    # ones, as NumpyArray does.
+                    assert (
+                        shifts.nplike is self._backend.nplike
+                        and offsets.nplike is self._backend.nplike
+                        and starts.nplike is self._backend.nplike
+                    )
+                    self._backend.maybe_kernel_error(
+                        self._backend[
+                            "awkward_NumpyArray_rearrange_shifted",
+                            nextcarry.dtype.type,
+                            shifts.dtype.type,
+                            offsets.dtype.type,
+                            parents.dtype.type,
+                            starts.dtype.type,
+                        ](
+                            nextcarry.data,
+                            shifts.data,
+                            shifts.length,
+                            offsets.data,
+                            outlength,
+                            parents.data,
+                            starts.data,
+                        )
+                    )
                 return ak.contents.NumpyArray(
                     nextcarry.data, parameters=None, backend=self._backend
                 )
