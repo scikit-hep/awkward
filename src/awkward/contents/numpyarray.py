@@ -76,6 +76,10 @@ def _kernel_unsupported_cast(dtype):
     elif dtype.kind == "c":
         if dtype.itemsize > 16:  # complex256 / clongdouble
             return np.dtype(np.complex128)
+        if dtype.itemsize == 16 and dtype.type is not np.complex128:
+            # clongdouble where it is 16 bytes (Windows, macOS arm64): the same
+            # layout as complex128, but a distinct type without compiled kernels.
+            return np.dtype(np.complex128)
     return None
 
 
@@ -175,6 +179,11 @@ def _reduce_extended(reducer, array, offsets, starts, shifts, outlength):
             result = _numpy.full(outlength, identity, dtype=data.dtype)
             found = positions >= 0
             result[found] = data[positions[found]]
+            if reducer.initial is not None:
+                combine = _numpy.minimum if name == "min" else _numpy.maximum
+                result = combine(
+                    result, _numpy.asarray(reducer.initial, dtype=data.dtype)
+                )
             return NumpyArray(result, backend=backend)
 
         uniq, inverse = _numpy.unique(data, return_inverse=True)
