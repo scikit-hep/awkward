@@ -76,6 +76,10 @@ def _kernel_unsupported_cast(dtype):
     elif dtype.kind == "c":
         if dtype.itemsize > 16:  # complex256 / clongdouble
             return np.dtype(np.complex128)
+        if dtype.itemsize == 16 and dtype.type is not np.complex128:
+            # clongdouble where it is 16 bytes (Windows, macOS arm64): the same
+            # layout as complex128, but a distinct type without compiled kernels.
+            return np.dtype(np.complex128)
     return None
 
 
