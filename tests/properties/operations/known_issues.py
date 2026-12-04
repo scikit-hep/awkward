@@ -147,22 +147,6 @@ def has_issue_4228(a: ak.Array) -> bool:
     return False
 
 
-def has_issue_4229(a: ak.Array) -> bool:
-    """Return `True` if a regular list of size 0 is in the array.
-
-    `from_arrow` (and `from_feather`) loses the length of a size-0
-    fixed-size list: a `3 * 0 * float64` array reads back with length 0.
-    Reported: https://github.com/scikit-hep/awkward/issues/4229
-    """
-    stack = [a.layout]
-    while stack:
-        node = stack.pop()
-        if node.is_regular and node.size == 0:
-            return True
-        stack.extend(_children(node))
-    return False
-
-
 def has_issue_4241(a: ak.Array) -> bool:
     """Return `True` if a written float value reads back changed from JSON.
 
