@@ -861,9 +861,17 @@ class IndexedArray(IndexedMeta[Content], Content):
             # every masked value is self._content[0], unless self._content.length == 0.
             # In that case, don't call self._content[index]; it's empty anyway.
             next = self._content
-            next2 = next.copy(
-                parameters=parameters_union(next._parameters, self._parameters)
-            )
+            if next.is_unknown:
+                # EmptyArray cannot contain parameters.
+                next2 = next
+            else:
+                next2 = next.copy(
+                    parameters=parameters_union(
+                        next._parameters,
+                        self._parameters,
+                        exclude=[("__array__", "categorical")],
+                    )
+                )
             return next2._to_arrow(pyarrow, mask_node, validbytes, length, options)
 
         if (
