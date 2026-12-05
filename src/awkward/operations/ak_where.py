@@ -98,6 +98,14 @@ def _impl1(condition, mergebool, highlevel, behavior, attrs):
 
 def _numeric_leaf(obj, backend):
     """The leaf layout of ``obj`` if it is a bare numeric leaf, else None."""
+    if (
+        isinstance(obj, ak.contents.IndexedArray)
+        and obj.content.is_numpy
+        and not obj.parameters
+    ):
+        # projecting gathers only the selected entries; the UnionArray path below would
+        # merge the whole content
+        obj = obj.project()
     if isinstance(obj, ak.contents.NumpyArray):
         leaf, data = obj, obj.data
     elif isinstance(obj, ak.contents.Content):
