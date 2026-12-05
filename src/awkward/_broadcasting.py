@@ -431,7 +431,11 @@ def apply_step(
     if options["right_broadcast"] and any(isinstance(x, listtypes) for x in inputs):
         max_depth = max(x.purelist_depth for x in contents)
 
-        if max_depth > 0 and all(x.purelist_isregular for x in contents):
+        if (
+            max_depth > 0
+            and all(x.purelist_isregular for x in contents)
+            and all(x.purelist_depth != -1 for x in contents)
+        ):
             nextinputs = []
 
             named_axes_with_ndims = depth_context[NAMED_AXIS_KEY]
