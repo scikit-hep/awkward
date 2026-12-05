@@ -1597,15 +1597,19 @@ class IndexedOptionArray(IndexedOptionMeta[Content], Content):
             # The new IndexedArray will have this parameter, but the rest
             # will be in the AwkwardArrowType.mask_parameters.
             next_parameters = {"__array__": "categorical"}
+            mask_parameters = dict(self._parameters)
+            del mask_parameters["__array__"]
+            mask_node = self.copy(parameters=mask_parameters)
         else:
             next_parameters = None
+            mask_node = self
 
         next = ak.contents.IndexedArray(
             ak.index.Index(index), self._content, parameters=next_parameters
         )
         return next._to_arrow(
             pyarrow,
-            self,
+            mask_node,
             ak._connect.pyarrow.and_validbytes(validbytes, this_validbytes),
             length,
             options,
