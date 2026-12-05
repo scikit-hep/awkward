@@ -203,26 +203,25 @@ def metadata(
     if calculate_uuid:
         uuids = [repr({"col_counts": col_counts})]
         for row_group_index in (0, metadata.num_row_groups - 1):
-            row_group_info = metadata.row_group(row_group_index).to_dict()
-            for k, v in row_group_info.items():
-                # sorting columns, and columns::statistics have some version skew in underlying library
-                # with latter's 'distinct_counts' showing None vs 0 for example, so they're not used
-                if k in ["num_rows", "num_columns"]:
-                    uuids.append(repr({k: v}))
-                if k == "columns":
-                    for subitem in v:
-                        for subkey in subitem:
-                            if subkey not in [
-                                "file_offset",
-                                "file_path",
-                                "physical_type",
-                                "path_in_schema",
-                                "compression",
-                                "encodings",
-                                "total_compressed_size",
-                            ]:
-                                continue
-                            uuids.append(repr({subkey: subitem[subkey]}))
+            # sorting columns, and columns::statistics have some version skew in underlying library
+            # with latter's 'distinct_counts' showing None vs 0 for example, so they're not used.
+            # The fields are read directly, not with to_dict(), which converts the statistics
+            # to Python objects and raises OverflowError for NaT or out-of-range timestamps.
+            row_group_info = metadata.row_group(row_group_index)
+            for k in ["num_columns", "num_rows"]:
+                uuids.append(repr({k: getattr(row_group_info, k)}))
+            for column_index in range(row_group_info.num_columns):
+                column_info = row_group_info.column(column_index)
+                for subkey in [
+                    "file_offset",
+                    "file_path",
+                    "physical_type",
+                    "path_in_schema",
+                    "compression",
+                    "encodings",
+                    "total_compressed_size",
+                ]:
+                    uuids.append(repr({subkey: getattr(column_info, subkey)}))
         uuid = hashlib.sha256(json.dumps(",".join(uuids)).encode()).hexdigest()
         return (
             parquet_columns,
