@@ -493,11 +493,12 @@ def popbuffers(paarray, awkwardarrow_type, storage_type, buffers, generate_bitma
             return revertable(empty_array, empty_array)
 
         # This is already an option-type and offsets-corrected, so no popbuffers_finalize.
-        return ak.contents.IndexedOptionArray(
+        out = ak.contents.IndexedOptionArray(
             ak.index.Index64(numpy.full(len(paarray), -1, dtype=np.int64)),
             empty_array,
             parameters=mask_parameters(awkwardarrow_type),
         )
+        return revertable(out, empty_array if len(paarray) == 0 else out)
 
     elif storage_type == pyarrow.bool_():
         assert storage_type.num_buffers == 2
@@ -725,12 +726,14 @@ def form_popbuffers(awkwardarrow_type, storage_type):
         return form_popbuffers_finalize(out, awkwardarrow_type)
 
     elif storage_type == pyarrow.null():
+        empty_form = ak.forms.EmptyForm(parameters=node_parameters(awkwardarrow_type))
         # This is already an option-type, so no form_popbuffers_finalize.
-        return ak.forms.IndexedOptionForm(
+        out = ak.forms.IndexedOptionForm(
             "i64",
-            ak.forms.EmptyForm(),
+            empty_form,
             parameters=mask_parameters(awkwardarrow_type),
         )
+        return revertable(out, empty_form)
 
     elif isinstance(storage_type, pyarrow.lib.DataType):
         _, dt = _pyarrow_to_numpy_dtype.get(str(storage_type), (False, None))
