@@ -87,6 +87,9 @@ class UnionType(Type):
 
             if params is None:
                 out = ["union[", pre, *flat_children, post, "]"]
+            elif len(self._contents) == 0:
+                # the grammar has no "union[parameters=...]"
+                out = ["[union[", pre, post, "], ", params, "]"]
             else:
                 out = ["union[", pre, *flat_children, ", ", post, params, "]"]
 
