@@ -60,7 +60,9 @@ class ErrorContext:
             # Step out of the way so that another ErrorContext can become primary.
             # Is this necessary to do here? (We're about to raise an exception anyway)
             self._slate.__dict__.clear()
-            # Add the note in place; the original exception propagates with its own traceback
+            # Add the note in place; the original exception propagates with its own traceback.
+            # Re-raising here would add this frame, which refers to the exception, to that
+            # traceback: a reference cycle that keeps all its frames alive until the cyclic GC.
             self.decorate_exception(exception_type, exception_value)
         else:
             # Step out of the way so that another ErrorContext can become primary.
