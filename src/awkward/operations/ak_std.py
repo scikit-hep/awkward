@@ -8,6 +8,7 @@ from awkward._dispatch import high_level_function
 from awkward._layout import (
     HighLevelContext,
     ensure_same_backend,
+    fill_none_with_missing_value,
     maybe_highlevel_to_lowlevel,
     maybe_posaxis,
 )
@@ -221,12 +222,11 @@ def _impl(x, weight, ddof, axis, keepdims, mask_identity, highlevel, behavior, a
         )
 
         if not mask_identity:
-            out = ak.operations.fill_none(
+            out = fill_none_with_missing_value(
                 out,
                 np.nan,
                 axis=-1,
                 behavior=ctx.behavior,
-                highlevel=True,
                 attrs=ctx.attrs,
             )
 
