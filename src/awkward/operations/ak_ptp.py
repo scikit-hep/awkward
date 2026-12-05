@@ -7,6 +7,7 @@ from awkward._connect.numpy import UNSUPPORTED
 from awkward._dispatch import high_level_function
 from awkward._layout import (
     HighLevelContext,
+    fill_none_with_missing_value,
     maybe_highlevel_to_lowlevel,
     maybe_posaxis,
 )
@@ -133,8 +134,8 @@ def _impl(array, axis, keepdims, mask_identity, highlevel, behavior, attrs):
         assert maxi is not None and mini is not None
 
         if not mask_identity:
-            out = ak.operations.fill_none(
-                out, 0, axis=-1, behavior=ctx.behavior, attrs=ctx.attrs, highlevel=True
+            out = fill_none_with_missing_value(
+                out, 0, axis=-1, behavior=ctx.behavior, attrs=ctx.attrs
             )
 
         if axis is None:

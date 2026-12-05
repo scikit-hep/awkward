@@ -9,6 +9,7 @@ from awkward._dispatch import high_level_function
 from awkward._layout import (
     HighLevelContext,
     ensure_same_backend,
+    fill_none_with_missing_value,
     maybe_highlevel_to_lowlevel,
     maybe_posaxis,
     promote_integral_to_float64,
@@ -281,13 +282,12 @@ def _impl(x, weight, axis, keepdims, mask_identity, highlevel, behavior, attrs):
         out = sumwx / sumw
 
         if not mask_identity:
-            out = ak.operations.fill_none(
+            out = fill_none_with_missing_value(
                 out,
                 np.nan,
                 axis=-1,
                 behavior=ctx.behavior,
                 attrs=ctx.attrs,
-                highlevel=True,
             )
 
         if axis is None:
