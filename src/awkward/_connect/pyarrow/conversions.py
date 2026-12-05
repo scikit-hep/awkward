@@ -725,6 +725,14 @@ def form_popbuffers(awkwardarrow_type, storage_type):
         return form_popbuffers_finalize(out, awkwardarrow_type)
 
     elif storage_type == pyarrow.null():
+        if awkwardarrow_type is not None and awkwardarrow_type._is_nonnullable_nulltype:
+            # Special case: pyarrow does not support a non-option null type,
+            # So we short-cut the Option wrapper when _is_nonnullable_nulltype is True.
+            empty_form = ak.forms.EmptyForm(
+                parameters=node_parameters(awkwardarrow_type)
+            )
+            return revertable(empty_form, empty_form)
+
         # This is already an option-type, so no form_popbuffers_finalize.
         return ak.forms.IndexedOptionForm(
             "i64",
