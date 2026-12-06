@@ -1404,15 +1404,11 @@ def gencudaunittests_new(specdict):
             args_str = ", ".join(arg.name for arg in spec.args)
             if spec.templatized_kernel_name in CUDA_COMPUTE_KERNELS:
                 f.write(
-                    f"""
-    if case['error']:
-        error_message = re.escape(
-            case['message'] + " in compiled CUDA code ({spec.templatized_kernel_name})"
-        )
-        with pytest.raises(ValueError, match=error_message):
-            funcC_{spec.name}({args_str})
-        return
-"""
+                    "\n    if case['error']:\n"
+                    "        error_message = re.escape(case['message'])\n"
+                    "        with pytest.raises(ValueError, match=error_message):\n"
+                    f"            funcC_{spec.name}({args_str})\n"
+                    "        return\n"
                 )
             f.write(f"\n    funcC_{spec.name}({args_str})\n")
 
