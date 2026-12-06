@@ -35,55 +35,11 @@ def write_if_changed(path):
 # Only registered raw kernels need CUDA sources; other supported kernels
 # dispatch through the canonical signature table to cuda.compute.
 cuda_kernels_impl = [
-    # "awkward_Index_nones_as_index",
-    # "awkward_ListArray_min_range",
-    # "awkward_BitMaskedArray_to_ByteMaskedArray",
-    # "awkward_ListArray_broadcast_tooffsets",
-    # "awkward_ListArray_compact_offsets",
     "awkward_ListOffsetArray_flatten_offsets",
     "awkward_IndexedArray_simplify",
     "awkward_RegularArray_getitem_next_array_regularize",
     "awkward_RegularArray_reduce_local_nextparents_64",
     "awkward_RegularArray_combinations_64",
-    # "awkward_ListArray_getitem_jagged_carrylen",
-    # "awkward_ListArray_getitem_jagged_descend",
-    # "awkward_ListArray_getitem_jagged_numvalid",
-    # "awkward_ListArray_getitem_next_range_carrylength",
-    # "awkward_ListArray_getitem_next_range_counts",
-    # "awkward_ListArray_rpad_and_clip_length_axis1",
-    # "awkward_UnionArray_regular_index",
-    # "awkward_ListArray_localindex",
-    # "awkward_NumpyArray_pad_zero_to_length",
-    # "awkward_NumpyArray_reduce_adjust_starts_64",
-    # "awkward_NumpyArray_rearrange_shifted",
-    # "awkward_NumpyArray_reduce_adjust_starts_shifts_64",
-    # "awkward_RegularArray_getitem_next_at",
-    # "awkward_BitMaskedArray_to_IndexedOptionArray",
-    # "awkward_ByteMaskedArray_getitem_nextcarry",
-    # "awkward_ByteMaskedArray_getitem_nextcarry_outindex",
-    # "awkward_ByteMaskedArray_reduce_next_64",
-    # "awkward_ByteMaskedArray_reduce_next_nonlocal_nextshifts_64",
-    # "awkward_ByteMaskedArray_reduce_next_nonlocal_nextshifts_fromshifts_64",
-    # "awkward_Content_getitem_next_missing_jagged_getmaskstartstop",
-    # "awkward_index_rpad_and_clip_axis0",
-    # "awkward_index_rpad_and_clip_axis1",
-    # "awkward_NumpyArray_subrange_equal",
-    # "awkward_NumpyArray_subrange_equal_bool",
-    # "awkward_IndexedArray_flatten_nextcarry",
-    # "awkward_IndexedArray_flatten_none2empty",
-    # "awkward_IndexedArray_getitem_nextcarry",
-    # "awkward_IndexedArray_getitem_nextcarry_outindex",
-    # "awkward_IndexedArray_index_of_nulls",
-    # "awkward_IndexedArray_local_preparenext_64",
-    # "awkward_IndexedArray_ranges_next_64",
-    # "awkward_IndexedArray_ranges_carry_next_64",
-    # "awkward_IndexedArray_reduce_next_64",
-    # "awkward_IndexedArray_reduce_next_nonlocal_nextshifts_64",
-    # "awkward_IndexedArray_reduce_next_nonlocal_nextshifts_fromshifts_64",
-    # "awkward_IndexedOptionArray_rpad_and_clip_mask_axis1",
-    # "awkward_ListOffsetArray_local_preparenext_64",
-    # "awkward_ListOffsetArray_rpad_and_clip_axis1",
-    # "awkward_ListOffsetArray_rpad_length_axis1",
     "awkward_ListOffsetArray_toRegularArray",
     "awkward_ListOffsetArray_rpad_axis1",
     "awkward_ListOffsetArray_drop_none_indexes",
@@ -92,12 +48,8 @@ cuda_kernels_impl = [
     "awkward_UnionArray_flatten_combine",
     "awkward_UnionArray_nestedfill_tags_index",
     "awkward_ListOffsetArray_reduce_nonlocal_nextshifts_64",
-    # The awkward_reduce_* value reducers (sum/prod/min/max/argmin/argmax/
-    # count/countnonzero and their bool/complex variants) have no compiled
-    # CUDA kernel: the CUDA backend dispatches them to the cuda.cccl-based
-    # helpers in awkward._connect.cuda._compute. Their signature-table entries
-    # are emitted as None (this kernel name is absent from cuda_kernels_impl),
-    # which routes CupyBackend.__getitem__ to the CudaComputeKernel path.
+    # Numeric value reducers without compiled CUDA sources are emitted as None
+    # and dispatched through the canonical table to cuda.compute.
 ]
 
 
