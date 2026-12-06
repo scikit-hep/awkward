@@ -30,6 +30,9 @@ CUDA_COMPUTE_KERNELS = {
     "awkward_ListOffsetArray_argsort_strings",
     "awkward_NumpyArray_sort_asstrings_uint8",
     "awkward_RegularArray_getitem_next_array_regularize",
+    "awkward_sort",
+    "awkward_argsort",
+    "awkward_ListOffsetArray_reduce_nonlocal_outstartsstops_64",
     "awkward_ListArray_compact_offsets",
     "awkward_ListArray_broadcast_tooffsets",
     "awkward_RegularArray_getitem_next_at",
@@ -1408,11 +1411,15 @@ def gencudaunittests_new(specdict):
             args_str = ", ".join(arg.name for arg in spec.args)
             if spec.templatized_kernel_name in CUDA_COMPUTE_KERNELS:
                 f.write(
-                    "\n    if case['error']:\n"
-                    "        error_message = re.escape(case['message'])\n"
-                    "        with pytest.raises(ValueError, match=error_message):\n"
-                    f"            funcC_{spec.name}({args_str})\n"
-                    "        return\n"
+                    f"""
+    if case['error']:
+        error_message = re.escape(
+            case['message'] + " in compiled CUDA code ({spec.templatized_kernel_name})"
+        )
+        with pytest.raises(ValueError, match=error_message):
+            funcC_{spec.name}({args_str})
+        return
+"""
                 )
             f.write(f"\n    funcC_{spec.name}({args_str})\n")
 
