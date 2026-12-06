@@ -1469,15 +1469,6 @@ def awkward_RegularArray_getitem_jagged_expand(
     ]
 
 
-# THIS KERNEL IS NOT USED (just for archive)
-# Fills a tagged index for one union type: assigns a constant tag and
-# sequential index into each segment defined by the starts/counts ranges
-# Example input:
-# tmpstarts = [0, 3], tag = 1, fromcounts = [3, 2]
-# Example output:
-# totags  = [1, 1, 1, 1, 1]
-# toindex = [0, 1, 2, 0, 1]
-# also, the tmpstarts get rewritten with stops: tmpstarts = [3, 5]
 def awkward_UnionArray_nestedfill_tags_index(
     totags, toindex, tmpstarts, tag, fromcounts, length
 ):
@@ -3756,16 +3747,6 @@ def awkward_UnionArray_filltags_const(totags, totagsoffset, length, base):
     )
 
 
-# THIS KERNEL IS NOT USED (just for archive)
-# Computes the total number of output elements when flattening a UnionArray.
-# For each element i: adds offsetsraws[fromtags[i]][fromindex[i]+1]
-#                              - offsetsraws[fromtags[i]][fromindex[i]]
-# to the total.  offsetsraws is a Python list of per-content offset GPU arrays.
-# Stores the result in total_length[0].
-#
-# Example: fromtags=[0,1,0], fromindex=[0,0,1], length=3
-#   offsetsraws[0]=[0,3,5], offsetsraws[1]=[0,2]
-#   sizes: [3-0, 2-0, 5-3] = [3, 2, 2] → total_length[0] = 7
 def awkward_UnionArray_flatten_length(
     total_length, fromtags, fromindex, length, offsetsraws
 ):
@@ -3774,19 +3755,6 @@ def awkward_UnionArray_flatten_length(
     return flatten_length(total_length, fromtags, fromindex, length, offsetsraws)
 
 
-# THIS KERNEL IS NOT USED (just for archive)
-# Flattens a UnionArray, combining all sublists into a flat output.
-# Writes tooffsets (length+1), totags (total_length), and toindex (total_length).
-# offsetsraws is a Python list of per-content offset GPU arrays.
-#
-# For each element i:
-#   tag = fromtags[i], idx = fromindex[i]
-#   start = offsetsraws[tag][idx], stop = offsetsraws[tag][idx+1]
-#   tooffsets[i+1] = tooffsets[i] + (stop - start)
-#   for j in [start, stop): totags[k] = tag, toindex[k] = j
-#
-# Example: fromtags=[0,1], fromindex=[0,0], offsetsraws[0]=[0,3], offsetsraws[1]=[0,2]
-#   tooffsets=[0,3,5], totags=[0,0,0,1,1], toindex=[0,1,2,0,1]
 def awkward_UnionArray_flatten_combine(
     totags, toindex, tooffsets, fromtags, fromindex, length, offsetsraws
 ):

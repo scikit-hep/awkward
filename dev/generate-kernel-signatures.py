@@ -54,17 +54,9 @@ cuda_kernels_impl = [
     "awkward_ListOffsetArray_rpad_axis1",
     "awkward_ListOffsetArray_drop_none_indexes",
     "awkward_ListOffsetArray_reduce_local_nextparents_64",
-    # "awkward_ListOffsetArray_reduce_nonlocal_maxcount_offsetscopy_64",
-    "awkward_ListOffsetArray_reduce_nonlocal_outstartsstops_64",
-    # "awkward_UnionArray_regular_index_getsize",
-    # "awkward_UnionArray_simplify",
-    # "awkward_UnionArray_simplify_one",
-    # The awkward_reduce_* value reducers (sum/prod/min/max/argmin/argmax/
-    # count/countnonzero and their bool/complex variants) have no compiled
-    # CUDA kernel: the CUDA backend dispatches them to the cuda.cccl-based
-    # helpers in awkward._connect.cuda._compute. Their signature-table entries
-    # are emitted as None (this kernel name is absent from cuda_kernels_impl),
-    # which routes CupyBackend.__getitem__ to the CudaComputeKernel path.
+    "awkward_ListOffsetArray_reduce_nonlocal_nextshifts_64",
+    # Numeric value reducers without compiled CUDA sources are emitted as None
+    # and dispatched through the canonical table to cuda.compute.
 ]
 
 
