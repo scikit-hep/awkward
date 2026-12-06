@@ -176,9 +176,9 @@ def _make_widening_cast(in_type, out_type):
 
     Returned with a stable identity (cached per dtype pair) so cuda.compute
     builds one kernel per pair instead of recompiling a fresh closure each call.
-    The op only needs to widen; cuda.compute uses the return annotation to pick
-    the output type. Explicit NumPy floating casts also accept boolean inputs
-    in Numba device compilation.
+    cuda.compute uses the return annotation to pick the output type.
+    The explicit float64 cast handles boolean inputs; integer widening
+    preserves modular signed-to-unsigned conversion.
     """
     if np.dtype(out_type).kind == "f":
 

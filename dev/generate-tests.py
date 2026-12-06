@@ -897,6 +897,8 @@ cuda_kernels_tests = [
     "awkward_reduce_sumofsquares_complex",
     "awkward_reduce_centered_sumofsquares_complex",
     "awkward_reduce_sumofpowers_complex",
+    "awkward_sort",
+    "awkward_argsort",
     "awkward_Index_nones_as_index",
     "awkward_ListArray_min_range",
     "awkward_ListArray_validity",

@@ -221,9 +221,12 @@ builder_fromiter(ak::ArrayBuilder& self, const py::handle& obj) {
     self.real(obj.cast<double>());
   }
   else if (py::isinstance(obj, py::module::import("numpy").attr("complexfloating"))) {
-    // NumPy's extended complex .tolist() can return another NumPy scalar.
-    // Handle it before the generic recursive iterable conversion.
-    self.complex(py::module::import("builtins").attr("complex")(obj).cast<std::complex<double>>());
+    self.complex(obj.cast<std::complex<double>>());
+  }
+  // tolist() of a 0-d array drops the datetime/timedelta unit and structured field names.
+  else if (py::type::of(obj).is(py::module::import("numpy").attr("ndarray"))
+           && obj.attr("ndim").cast<int64_t>() == 0) {
+    builder_fromiter(self, obj[py::tuple()]);
   }
   else if (py::hasattr(obj, "to_list")) {
     builder_fromiter(self, obj.attr("to_list")());
