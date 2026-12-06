@@ -22,6 +22,7 @@ def buffers(words, prefix=b"", suffix=b""):
 @pytest.mark.parametrize("ascending", [True, False])
 @pytest.mark.parametrize("stable", [True, False])
 @pytest.mark.parametrize("local", [True, False])
+@pytest.mark.parametrize("empty_groups", [True, False])
 @pytest.mark.parametrize(
     "words,parents",
     [
@@ -33,10 +34,18 @@ def buffers(words, prefix=b"", suffix=b""):
         ([b"x" * 512 + b"b", b"x" * 512 + b"a", b"x" * 512], [0, 0, 0]),
     ],
 )
-def test_string_argsort(ascending, stable, local, words, parents):
+def test_string_argsort(ascending, stable, local, empty_groups, words, parents):
     data, offsets = buffers(words, prefix=b"unused", suffix=b"tail")
     out = xp.full(len(words) + 2, -123, dtype=np.int64)
-    parents_array = xp.asarray(parents, dtype=np.int64)
+    group_offsets = [0]
+    group_offsets.extend(
+        i for i in range(1, len(words)) if parents[i] != parents[i - 1]
+    )
+    if words:
+        group_offsets.append(len(words))
+    if empty_groups:
+        group_offsets = [x for x in group_offsets for _ in range(2)]
+    groups = xp.asarray(group_offsets, dtype=np.int64)
     backend = ak.to_backend(ak.Array([1]), BACKEND).layout.backend
     kernel = backend[
         "awkward_ListOffsetArray_argsort_strings",
@@ -49,8 +58,8 @@ def test_string_argsort(ascending, stable, local, words, parents):
     backend.maybe_kernel_error(
         kernel(
             out,
-            parents_array,
-            len(words),
+            groups,
+            len(group_offsets) - 1,
             data,
             offsets[:-1],
             offsets[1:],

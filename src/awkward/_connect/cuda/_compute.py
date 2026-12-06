@@ -410,6 +410,7 @@ def _validated_sort_offsets(offsets, offsetslength, length, kernel_name):
         )
     return offsets.astype(cp.int64, copy=False), int(summary[0]), int(summary[3])
 
+
 def _string_order(stringdata, stringstarts, stringstops, run_starts, length, ascending):
     from cuda.compute import merge_sort
 
@@ -452,8 +453,8 @@ def _string_order(stringdata, stringstarts, stringstops, run_starts, length, asc
 
 def awkward_ListOffsetArray_argsort_strings(
     tocarry,
-    fromparents,
-    length,
+    offsets,
+    outlength,
     stringdata,
     stringstarts,
     stringstops,
@@ -461,21 +462,15 @@ def awkward_ListOffsetArray_argsort_strings(
     is_ascending,
     is_local,
 ):
+    if outlength == 0:
+        return
+    length = int(offsets[outlength])
     if length == 0:
         return
     indices = cp.arange(length, dtype=cp.int64)
-    boundaries = cp.empty(length, dtype=cp.bool_)
-    boundaries[0] = True
-    boundaries[1:] = fromparents[1:length] != fromparents[: length - 1]
-    markers = cp.where(boundaries, indices, np.int64(0))
-    run_starts = cp.empty(length, dtype=cp.int64)
-    inclusive_scan(
-        d_in=markers,
-        d_out=run_starts,
-        op=OpKind.MAXIMUM,
-        init_value=np.asarray(0, dtype=np.int64),
-        num_items=length,
-    )
+    # Match the canonical group-offset signature, including empty groups.
+    groups = cp.searchsorted(offsets[: outlength + 1], indices, side="right") - 1
+    run_starts = offsets[groups]
     order = _string_order(
         stringdata, stringstarts, stringstops, run_starts, length, is_ascending
     )

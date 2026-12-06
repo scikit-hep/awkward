@@ -26,7 +26,6 @@ CUDA_COMPUTE_KERNELS = {
     "awkward_sort",
     "awkward_argsort",
     "awkward_ListOffsetArray_reduce_nonlocal_outstartsstops_64",
-
     "awkward_ListOffsetArray_argsort_strings",
     "awkward_NumpyArray_sort_asstrings_uint8",
     "awkward_ListArray_compact_offsets",
@@ -896,7 +895,6 @@ def gencpuunittests(specdict):
 cuda_kernels_tests = [
     "awkward_sort",
     "awkward_argsort",
-
     "awkward_ListOffsetArray_argsort_strings",
     "awkward_NumpyArray_sort_asstrings_uint8",
     "awkward_Index_nones_as_index",

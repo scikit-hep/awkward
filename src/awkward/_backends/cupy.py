@@ -190,7 +190,6 @@ class CupyBackend(Backend):
 
         return {
             "awkward_ListOffsetArray_reduce_nonlocal_outstartsstops_64": cuda_compute.awkward_ListOffsetArray_reduce_nonlocal_outstartsstops_64,
-
             "awkward_ListOffsetArray_argsort_strings": cuda_compute.awkward_ListOffsetArray_argsort_strings,
             "awkward_NumpyArray_sort_asstrings_uint8": cuda_compute.awkward_NumpyArray_sort_asstrings_uint8,
             "awkward_sort": cuda_compute.segmented_sort,
