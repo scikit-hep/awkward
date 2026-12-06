@@ -2311,66 +2311,12 @@ def awkward_ListOffsetArray_local_preparenext_64(tocarry, fromindex, length):
     tocarry[:length] = cp.argsort(fromindex[:length])
 
 
-## NOT USED (revisit later)
-# Gathers inneroffsets at positions given by outeroffsets:
-# tooffsets[i] = inneroffsets[outeroffsets[i]] for i in [0, outeroffsetslen).
-# Used when flattening a nested ListOffsetArray: the outer offsets index into
-# the inner offset array to produce the combined flat offsets.
-#
-# Example: outeroffsets=[0,2,3], inneroffsets=[0,4,7,9,11]
-#   tooffsets = [inneroffsets[0], inneroffsets[2], inneroffsets[3]] = [0, 9, 11]
-def awkward_ListOffsetArray_flatten_offsets(
-    tooffsets, outeroffsets, outeroffsetslen, inneroffsets
-):
-    if outeroffsetslen == 0:
-        return
-    tooffsets[:outeroffsetslen] = inneroffsets[outeroffsets[:outeroffsetslen]]
-
-
-## NOT USED (revisit later)
-# Rewrites fromoffsets to exclude None entries counted by noneindexes.
-# tooffsets[i] = fromoffsets[i] - (number of nones in noneindexes[0:fromoffsets[i]])
-# which equals the number of non-None elements before position fromoffsets[i].
-#
-# Computed via a single inclusive scan over the None mask, then indexed at each fromoffsets value.
-#
-# Example: noneindexes=[-1, 0, -1, 0, 0, -1, 0], fromoffsets=[0,2,3,5,7], length_offsets=5
-#   none mask:        [1, 0, 1, 0, 0, 1, 0]
-#   cumulative_nones: [0, 1, 1, 2, 2, 2, 3, 3]
-#   tooffsets = fromoffsets - cumulative_nones[fromoffsets] = [0,2,3,5,7] - [0,1,2,2,3] = [0,1,1,3,4]
-def awkward_ListOffsetArray_drop_none_indexes(
-    tooffsets, noneindexes, fromoffsets, length_offsets, length_indexes
-):
-    if length_offsets == 0:
-        return
-    # cumulative_nones[k] = number of nones in noneindexes[0:k]
-    cumulative_nones = cp.empty(length_indexes + 1, dtype=tooffsets.dtype)
-    cumulative_nones[0] = 0
-    if length_indexes > 0:
-        none_mask = (noneindexes[:length_indexes] < 0).astype(
-            cumulative_nones.dtype, copy=False
-        )
-        inclusive_scan(
-            d_in=none_mask,
-            d_out=cumulative_nones[1 : length_indexes + 1],
-            op=OpKind.PLUS,
-            init_value=None,
-            num_items=length_indexes,
-        )
-    idx = fromoffsets[:length_offsets]
-    tooffsets[:length_offsets] = (idx - cumulative_nones[idx]).astype(
-        tooffsets.dtype, copy=False
-    )
-
-
-# CPU-compatible ListArray kernel; see kernel-specification.yml.
 def awkward_ListArray_validity(starts, stops, length, lencontent):
     from awkward._connect.cuda import _listarray
 
     return _listarray.validity(starts, stops, length, lencontent)
 
 
-# CPU-compatible ListArray kernel; see kernel-specification.yml.
 def awkward_ListArray_rpad_axis1(
     toindex, fromstarts, fromstops, tostarts, tostops, target, length
 ):
@@ -2436,7 +2382,6 @@ def awkward_ListArray_min_range(tomin, fromstarts, fromstops, lenstarts):
         tomin[:1] = result.astype(tomin.dtype, copy=False)
 
 
-# CPU-compatible ListArray kernel; see kernel-specification.yml.
 def awkward_ListArray_getitem_next_range_spreadadvanced(
     toadvanced, fromadvanced, fromoffsets, lenstarts
 ):
@@ -2457,7 +2402,6 @@ def awkward_ListArray_getitem_next_range_counts(total, fromoffsets, lenstarts):
     ].astype(total.dtype, copy=False)
 
 
-# CPU-compatible ListArray kernel; see kernel-specification.yml.
 def awkward_ListArray_getitem_next_at(tocarry, fromstarts, fromstops, lenstarts, at):
     from awkward._connect.cuda import _listarray
 
@@ -2560,7 +2504,6 @@ def awkward_ListArray_getitem_next_range_carrylength(
     )
 
 
-# CPU-compatible ListArray kernel; see kernel-specification.yml.
 def awkward_ListArray_getitem_next_range(
     tooffsets, tocarry, fromstarts, fromstops, lenstarts, start, stop, step
 ):
@@ -2571,7 +2514,6 @@ def awkward_ListArray_getitem_next_range(
     )
 
 
-# CPU-compatible ListArray kernel; see kernel-specification.yml.
 def awkward_ListArray_getitem_next_array_advanced(
     tocarry,
     toadvanced,
@@ -2596,7 +2538,6 @@ def awkward_ListArray_getitem_next_array_advanced(
     )
 
 
-# CPU-compatible ListArray kernel; see kernel-specification.yml.
 def awkward_ListArray_getitem_next_array(
     tocarry,
     toadvanced,
@@ -2621,7 +2562,6 @@ def awkward_ListArray_getitem_next_array(
     )
 
 
-# CPU-compatible ListArray kernel; see kernel-specification.yml.
 def awkward_ListArray_getitem_jagged_expand(
     multistarts,
     multistops,

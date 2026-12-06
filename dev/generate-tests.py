@@ -30,6 +30,9 @@ CUDA_COMPUTE_KERNELS = {
     "awkward_ListArray_getitem_next_array_advanced",
     "awkward_ListArray_getitem_jagged_expand",
     "awkward_ListArray_getitem_jagged_apply",
+    "awkward_sort",
+    "awkward_argsort",
+    "awkward_ListOffsetArray_reduce_nonlocal_outstartsstops_64",
     "awkward_ListArray_compact_offsets",
     "awkward_ListArray_broadcast_tooffsets",
     "awkward_RegularArray_getitem_next_at",
@@ -1424,6 +1427,15 @@ def gencudaunittests_new(specdict):
                     "        with pytest.raises(ValueError, match=error_message):\n"
                     f"            funcC_{spec.name}({args_str})\n"
                     "        return\n"
+                    f"""
+    if case['error']:
+        error_message = re.escape(
+            case['message'] + " in compiled CUDA code ({spec.templatized_kernel_name})"
+        )
+        with pytest.raises(ValueError, match=error_message):
+            funcC_{spec.name}({args_str})
+        return
+"""
                 )
             f.write(f"\n    funcC_{spec.name}({args_str})\n")
 

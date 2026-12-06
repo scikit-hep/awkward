@@ -15,11 +15,8 @@ ERROR awkward_ListArray_getitem_next_at(
   for (int64_t i = 0;  i < lenstarts;  i++) {
     int64_t length =
       static_cast<int64_t>(fromstops[i]) - static_cast<int64_t>(fromstarts[i]);
-    int64_t regular_at = at;
-    if (regular_at < 0) {
-      regular_at += length;
-    }
-    if (!(0 <= regular_at  &&  regular_at < length)) {
+    const auto regular_at = awkward::kernel::normalize_index(at, length);
+    if (!regular_at) {
       return failure("index out of range", i, at, FILENAME(__LINE__));
     }
     tocarry[i] = fromstarts[i] + *regular_at;
