@@ -190,14 +190,22 @@ def test_empty_categorical_content(
     validate_full(out)
     assert len(out) == out.null_count == length
     assert out.to_pylist() == [None] * length
-    reference = ak.to_arrow(all_null(kind, 0), extensionarray=extensionarray)
+    storage_type = out.type.storage_type if extensionarray else out.type
+    assert pyarrow.types.is_dictionary(storage_type) == categorical_as_dictionary
     if extensionarray:
         assert out.type.mask_parameters == {"__array__": "categorical"}
         assert out.type.node_parameters == empty_content(kind).parameters
-        assert out.type.storage_type == reference.type.storage_type
-    else:
-        assert out.type == reference.type
-        assert ak.to_list(ak.from_arrow(out)) == [None] * length
+    if not categorical_as_dictionary:
+        reference = ak.to_arrow(all_null(kind, 0), extensionarray=extensionarray)
+        if extensionarray:
+            assert out.type.storage_type == reference.type.storage_type
+        else:
+            assert out.type == reference.type
+    if not extensionarray or categorical_as_dictionary:
+        returned = ak.from_arrow(out)
+        assert ak.to_list(returned) == [None] * length
+        if categorical_as_dictionary and (extensionarray or length != 0):
+            assert str(ak.type(returned)) == str(ak.type(array))
     path = tmp_path / "categorical.parquet"
     ak.to_parquet(array, path, **options)
     table = pyarrow.parquet.read_table(path)
