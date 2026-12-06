@@ -834,7 +834,7 @@ namespace awkward {
   template <typename T, typename I>
   T
   ForthMachineOf<T, I>::stack_at(std::int64_t from_top) const noexcept {
-    return stack_buffer_[stack_depth_ - from_top];
+    return stack_buffer_[stack_depth_ - 1 - from_top];
   }
 
   template <typename T, typename I>
@@ -1423,7 +1423,7 @@ namespace awkward {
       std::string digits = word.substr(2, word.size() - 2);
       std::size_t pos = 0;
       try {
-        value = (std::int64_t)std::stoul(word.substr(2, word.size() - 2), nullptr, 16);
+        value = (std::int64_t)std::stoll(digits, &pos, 16);
       }
       catch (std::invalid_argument& err) {
         return false;
@@ -1437,7 +1437,7 @@ namespace awkward {
     else {
       std::size_t pos = 0;
       try {
-        value = (std::int64_t)std::stoul(word, nullptr, 10);
+        value = (std::int64_t)std::stoll(word, &pos, 10);
       }
       catch (std::invalid_argument& err) {
         return false;
@@ -3071,7 +3071,7 @@ namespace awkward {
               output = current_outputs_[(IndexTypeOf<std::int64_t>)out_num].get();
             }
 
-            std::uint64_t mask = (1 << bit_width) - 1;
+            std::uint64_t mask = (bit_width >= 64) ? ~(std::uint64_t)0 : ((std::uint64_t)1 << bit_width) - 1;
             std::uint64_t bits_wnd_l = 8;
             std::uint64_t bits_wnd_r = 0;
             std::int64_t items_remaining = num_items;
@@ -3197,7 +3197,7 @@ namespace awkward {
                 input->skipws();
               }
               std::int64_t length;
-              input->read_quotedstr(string_buffer_, string_buffer_size_, length, current_error_);
+              input->read_quotedstr(string_buffer_.get(), string_buffer_size_, length, current_error_);
               if (current_error_ != util::ForthError::none) {
                 return;
               }

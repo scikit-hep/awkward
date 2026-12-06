@@ -16,7 +16,9 @@ namespace awkward {
 
   uint8_t
   ForthInputBuffer::peek_byte(std::int64_t after, util::ForthError& err) noexcept {
-    if (pos_ + after + 1 > length_) {
+    std::int64_t next = pos_ + after + 1;
+    // reject negative offsets and overflow (next wrapping below pos_)
+    if (after < 0  ||  next < pos_  ||  next > length_) {
       err = util::ForthError::read_beyond;
       return 0;
     }
@@ -28,7 +30,9 @@ namespace awkward {
   void*
   ForthInputBuffer::read(std::int64_t num_bytes, util::ForthError& err) noexcept {
     std::int64_t next = pos_ + num_bytes;
-    if (next > length_) {
+    // reject negative/overflowed sizes (num_bytes is derived from a
+    // stack-supplied item count times sizeof(TYPE) and can wrap negative)
+    if (num_bytes < 0  ||  next < pos_  ||  next > length_) {
       err = util::ForthError::read_beyond;
       return nullptr;
     }
