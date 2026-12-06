@@ -14,6 +14,7 @@ on:
       - pyproject.toml
       - tests/*forth*
       - tests/test_4467_extended_reduction_edges.py
+      - tests/test_4467_cuda_statistics_contract.py
   push:
     branches:
       - main
@@ -29,6 +30,7 @@ on:
       - pyproject.toml
       - tests/*forth*
       - tests/test_4467_extended_reduction_edges.py
+      - tests/test_4467_cuda_statistics_contract.py
 
 permissions:
   contents: read
@@ -119,6 +121,7 @@ jobs:
           tests/test_4270_complex_nan_reducers.py
           tests/test_4270_fused_statistics.py
           tests/test_4467_extended_reduction_edges.py
+          tests/test_4467_cuda_statistics_contract.py
 
       - name: Configure header-only tests in C++23 mode
         shell: python {0}
