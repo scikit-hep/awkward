@@ -2168,12 +2168,6 @@ def awkward_RegularArray_rpad_and_clip_axis1(toindex, target, size, length):
     toindex[: length * target] = cp.where(j < shorter, i * dtype(size) + j, dtype(-1))
 
 
-# IS NOT USED (keep for archive). Takes too long to check for error cases.
-# Normalizes indices for a regular array of size `size`:
-# adds size to negative values, then checks bounds.
-# Raises ValueError immediately if any index is still out of [0, size).
-#
-# Example (size=5): fromarray=[-1, 2, 0] → toarray=[4, 2, 0]
 def awkward_RegularArray_getitem_next_array_regularize(
     toarray, fromarray, lenarray, size
 ):
@@ -3983,3 +3977,24 @@ def awkward_RegularArray_combinations_64(
     return _regulararray.combinations(
         tocarry, toindex, fromindex, n, replacement, size, length
     )
+
+
+def awkward_ListOffsetArray_reduce_nonlocal_outstartsstops_64(
+    outstarts, outstops, distincts, lendistincts, outlength
+):
+    if outlength == 0:
+        return
+    if lendistincts == 0:
+        outstarts[:outlength] = 0
+        outstops[:outlength] = 0
+        return
+
+    maxcount = lendistincts // outlength
+    starts = cp.arange(outlength, dtype=cp.int64) * maxcount
+    # Stops extend to the last present slot, not the number of present slots:
+    # holes within a group must retain their coordinates, as in the reference.
+    columns = cp.arange(1, maxcount + 1, dtype=cp.int64)
+    present = distincts[:lendistincts].reshape(outlength, maxcount) != -1
+    last = cp.max(cp.where(present, columns, 0), axis=1)
+    outstarts[:outlength] = starts
+    outstops[:outlength] = starts + last

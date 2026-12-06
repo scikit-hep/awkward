@@ -8,6 +8,7 @@ import warnings
 from collections import deque
 from collections.abc import Callable, Collection, Iterable, Mapping
 from functools import cached_property, wraps
+from itertools import islice
 
 import numpy
 
@@ -93,14 +94,7 @@ class ErrorContext:
             if self.primary() is self:
                 self._slate.__dict__.clear()
 
-    def decorate_exception(self, cls: type[E], exception: E) -> Exception:
-        def _add_note(exception: E, note: str) -> E:
-            if hasattr(exception, "add_note"):
-                exception.add_note(note)
-            else:
-                exception.__notes__ = [note]
-            return exception
-
+    def decorate_exception(self, cls: type[E], exception: E) -> E:
         # CUDA dispatch already captured a host-only note. Reuse it for an
         # immediate error too: formatting the original context would read device
         # values while unwinding the public call.
