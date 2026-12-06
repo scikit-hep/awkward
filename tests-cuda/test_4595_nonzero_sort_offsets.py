@@ -28,6 +28,8 @@ def test_nonzero_offsets_origin_matches_cpu(op, dtype, offsets):
         output, cp.asarray(data), args[0], cp.asarray(args[1]), *args[2:]
     )
     np.testing.assert_array_equal(cp.asnumpy(output), expected)
+
+
 @pytest.mark.parametrize("op,offset_dtype", SPECIALIZATIONS)
 @pytest.mark.parametrize("dtype", [np.int64, np.float64])
 @pytest.mark.parametrize("offsets,count", CASES)

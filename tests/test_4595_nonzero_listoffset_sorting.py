@@ -19,6 +19,8 @@ def test_sort_listoffsetarray_with_nonzero_offsets_origin(op, ascending):
     )
     expected = op(ak.Array(layout.to_list()), ascending=ascending)
     assert op(layout, ascending=ascending).to_list() == expected.to_list()
+
+
 from awkward._backends.numpy import NumpyBackend
 
 CASES = [
