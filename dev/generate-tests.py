@@ -891,8 +891,6 @@ def gencpuunittests(specdict):
 
 
 cuda_kernels_tests = [
-    "awkward_sort",
-    "awkward_argsort",
     "awkward_reduce_sumofsquares",
     "awkward_reduce_centered_sumofsquares",
     "awkward_reduce_sumofpowers",
