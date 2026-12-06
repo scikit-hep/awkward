@@ -16,6 +16,9 @@ from awkward._backends.numpy import NumpyBackend
     [
         ([], 0, 5),
         ([0], 1, 0),
+        ([2], 1, 7),
+        ([2, 2, 3, 3, 4, 99], 5, 7),
+        ([5, 5], 2, 7),
         ([0] * 514, 514, 9),
         ([0, 0, 1, 1, 2, 3, 99], 6, 7),
         (list(range(514)), 514, 1024),
@@ -46,7 +49,8 @@ def test_trivial_segments_preserve_coverage(
             expected[:covered] = data[:covered]
         else:
             expected[:length] = np.arange(length)
-            expected[:covered] = 0
+            origin = offsets[0] if count else 0
+            expected[origin:covered] = 0
         error = NumpyBackend.instance()[
             (f"awkward_{op}", output_dtype, dtype, offset_dtype)
         ](

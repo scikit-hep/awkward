@@ -11,7 +11,6 @@ from awkward._backends.numpy import NumpyBackend
 CASES = [
     ([], 0, -1, "length must be non-negative", 2**63 - 1),
     ([0], -1, 5, "offsetslength must be non-negative", 2**63 - 1),
-    ([1, 2], 2, 5, "offsets[0] must be zero", 0),
     ([0, 3, 2], 3, 5, "offsets must be nondecreasing", 2),
     ([0, 6], 2, 5, "offsets exceed length", 1),
     ([0, 6, -1], 3, 5, "offsets exceed length", 1),
