@@ -94,17 +94,8 @@ class ErrorContext:
             if self.primary() is self:
                 self._slate.__dict__.clear()
 
-    def decorate_exception(self, cls: type[E], exception: E) -> Exception:
-        def _add_note(exception: E, note: str) -> E:
-            if hasattr(exception, "add_note"):
-                exception.add_note(note)
-            else:
-                exception.__notes__ = [note]
-            return exception
-
-        # CUDA dispatch already captured a host-only note. Reuse it for an
-        # immediate error too: formatting the original context would read device
-        # values while unwinding the public call.
+    def decorate_exception(self, cls: type[E], exception: E) -> E:
+        # Reuse CUDA's metadata-only snapshot while unwinding an eager error.
         context = self.__dict__.get("_cuda_snapshot", self)
         note = context.note
         if issubclass(cls, (NotImplementedError, AssertionError)):

@@ -37,33 +37,6 @@ def write_if_changed(path):
 cuda_kernels_impl = [
     "awkward_ListArray_validity",
     "awkward_ListOffsetArray_flatten_offsets",
-    # "awkward_IndexedArray_overlay_mask",
-    # "awkward_ByteMaskedArray_numnull",
-    # "awkward_IndexedArray_numnull",
-    # "awkward_IndexedArray_numnull_parents",
-    # "awkward_IndexedArray_numnull_unique_64",
-    # "awkward_ListArray_fill",
-    # "awkward_IndexedArray_fill",
-    # "awkward_IndexedArray_fill_count",
-    # "awkward_UnionArray_fillindex",
-    # "awkward_UnionArray_fillindex_count",
-    # "awkward_UnionArray_fillna",
-    # "awkward_UnionArray_filltags",
-    # "awkward_UnionArray_filltags_const",
-    # "awkward_localindex",
-    # "awkward_IndexedArray_reduce_next_fix_offsets_64",
-    # "awkward_RegularArray_getitem_next_array_advanced",
-    # "awkward_ByteMaskedArray_toIndexedOptionArray",
-    # "awkward_UnionArray_validity",
-    # "awkward_IndexedArray_validity",
-    # "awkward_ByteMaskedArray_overlay_mask",
-    # "awkward_NumpyArray_reduce_mask_ByteMaskedArray_64",
-    # "awkward_RegularArray_getitem_carry",
-    # "awkward_RegularArray_localindex",
-    # "awkward_RegularArray_rpad_and_clip_axis1",
-    # "awkward_RegularArray_getitem_next_range",
-    # "awkward_RegularArray_getitem_next_range_spreadadvanced",
-    # "awkward_RegularArray_getitem_next_array",
     "awkward_RegularArray_getitem_next_array_regularize",
     "awkward_RegularArray_reduce_local_nextparents_64",
     "awkward_RegularArray_combinations_64",
@@ -84,12 +57,8 @@ cuda_kernels_impl = [
     "awkward_UnionArray_flatten_combine",
     "awkward_UnionArray_nestedfill_tags_index",
     "awkward_ListOffsetArray_reduce_nonlocal_nextshifts_64",
-    # The awkward_reduce_* value reducers (sum/prod/min/max/argmin/argmax/
-    # count/countnonzero and their bool/complex variants) have no compiled
-    # CUDA kernel: the CUDA backend dispatches them to the cuda.cccl-based
-    # helpers in awkward._connect.cuda._compute. Their signature-table entries
-    # are emitted as None (this kernel name is absent from cuda_kernels_impl),
-    # which routes CupyBackend.__getitem__ to the CudaComputeKernel path.
+    # Numeric value reducers without compiled CUDA sources are emitted as None
+    # and dispatched through the canonical table to cuda.compute.
 ]
 
 
