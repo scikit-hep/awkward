@@ -210,7 +210,6 @@ def test_status_read_occurs_outside_native_submission_lock(implementation, monke
 def test_diagnostic_ast_preserves_two_check_semantics(monkeypatch):
     import cProfile
     import pstats
-    import subprocess
 
     from awkward.contents import regulararray
 
@@ -221,16 +220,8 @@ def test_diagnostic_ast_preserves_two_check_semantics(monkeypatch):
     )
     driver = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(driver)
-    source = subprocess.check_output(
-        [
-            "git",
-            "-C",
-            str(root),
-            "show",
-            f"{driver.BASE}:src/awkward/contents/regulararray.py",
-        ],
-        text=True,
-    )
+    # The eager baseline is vendored so CI's shallow checkout doesn't need driver.BASE.
+    source = (root / "studies/regular_carry_validation/eager_carry.py").read_text()
     monkeypatch.setattr(
         regulararray.RegularArray, "_carry", regulararray.RegularArray._carry
     )

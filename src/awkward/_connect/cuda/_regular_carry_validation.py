@@ -52,6 +52,8 @@ class _Validation:
                 # upper bound after adding length ONCE, not value < -length.
                 if value >= length[0]:
                     flags |= np.int64(2)
+            # Device store in a cuda.compute op; pylint can't see _State indexing.
+            # pylint: disable-next=unsupported-assignment-operation
             status[0] = -1 - flags
             return np.int8(0)
 
@@ -79,6 +81,7 @@ class _Validation:
 
         def normalize(i):
             value = source[i]
+            # pylint: disable-next=unsupported-assignment-operation
             output[i] = value + length[0] if value < 0 else value
             return np.int8(0)
 
