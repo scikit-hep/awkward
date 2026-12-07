@@ -39,7 +39,7 @@ def ptp(
 
     Many types are supported, including all Awkward Arrays and Records. The
     range of an empty list is None, unless `mask_identity=False`, in which case
-    it is 0. This operation is the same as NumPy's
+    it is 0 (or `NaT` for datetime/timedelta inputs). This operation is the same as NumPy's
     [ptp](https://docs.scipy.org/doc/numpy/reference/generated/numpy.ptp.html)
     if all lists at a given dimension have the same length and no None values,
     but it generalizes to cases where they do not.
@@ -64,7 +64,8 @@ def ptp(
             broadcasted with the original array.
         mask_identity (bool): If True, reducing over empty lists results in
             None (an option type); otherwise, reducing over empty lists
-            results in the operation's identity of 0.
+            results in the operation's identity of 0 (or `NaT` for
+            datetime/timedelta inputs).
 
     Returns:
         The range of values in each group of elements from `array`.

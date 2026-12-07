@@ -81,17 +81,17 @@ def promote_integral_to_float64(array):
 
 def _has_temporal_leaf(layout) -> bool:
     """True if any NumpyArray leaf of ``layout`` is datetime64/timedelta64."""
-    found = False
-
-    def action(node, **kwargs):
-        nonlocal found
-        if node.is_numpy and node.dtype.kind in ("M", "m"):
-            found = True
-            return node
-        return None
-
-    ak._do.recursively_apply(layout, action, return_array=False)
-    return found
+    stack = [layout]
+    while stack:
+        node = stack.pop()
+        if node.is_numpy:
+            if node.dtype.kind in ("M", "m"):
+                return True
+        elif node.is_record or node.is_union:
+            stack.extend(node.contents)
+        elif not node.is_leaf:
+            stack.append(node.content)
+    return False
 
 
 def fill_none_with_missing_value(
@@ -116,7 +116,7 @@ def fill_none_with_missing_value(
     with HighLevelContext(behavior=behavior, attrs=attrs) as ctx:
         array_layout = ctx.unwrap(array, allow_record=False, primitive_policy="error")
 
-    axis = regularize_axis(axis, none_allowed=True)
+    axis = regularize_axis(axis, none_allowed=False)
     default_layout = ak.operations.to_layout(
         default_value,
         allow_record=True,
@@ -135,27 +135,17 @@ def fill_none_with_missing_value(
             return ak.contents.NumpyArray(nat).to_backend(layout.backend)
         return default_layout
 
-    if axis is None:
-
-        def action(layout, continuation, **kwargs):
+    def action(layout, depth, **kwargs):
+        posaxis = maybe_posaxis(layout, axis, depth)
+        if posaxis is not None and posaxis + 1 == depth:
             if layout.is_option:
-                return ak._do.fill_none(continuation(), _fill_value_for(layout))
-
-    else:
-
-        def action(layout, depth, **kwargs):
-            posaxis = maybe_posaxis(layout, axis, depth)
-            if posaxis is not None and posaxis + 1 == depth:
-                if layout.is_option:
-                    return ak._do.fill_none(layout, _fill_value_for(layout))
-                elif layout.is_union or layout.is_record or layout.is_indexed:
-                    return None
-                else:
-                    return layout
-            elif layout.is_leaf:
-                raise AxisError(
-                    f"axis={axis} exceeds the depth of this array ({depth})"
-                )
+                return ak._do.fill_none(layout, _fill_value_for(layout))
+            elif layout.is_union or layout.is_record or layout.is_indexed:
+                return None
+            else:
+                return layout
+        elif layout.is_leaf:
+            raise AxisError(f"axis={axis} exceeds the depth of this array ({depth})")
 
     out = ak._do.recursively_apply(array_layout, action)
     return ctx.wrap(out, highlevel=True)
