@@ -121,6 +121,8 @@ jobs:
           tests/test_4270_fused_statistics.py
           tests/test_4467_extended_reduction_edges.py
           tests/test_4467_cuda_statistics_contract.py
+          tests/test_4639_forth_output_buffer_growth.py
+          tests/test_4641_forth_big_endian_reads.py
 
       - name: Configure header-only tests in C++23 mode
         shell: python {0}

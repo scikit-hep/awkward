@@ -8,23 +8,47 @@
 
 #include <cstdlib>
 
+// C++20 std::endian and C++23 std::byteswap are used when the standard
+// library provides them; release builds are C++17 and use the fallbacks.
+#if defined(__has_include)
+#  if __has_include(<version>)
+#    include <version>
+#  endif
+#endif
+#if defined(__cpp_lib_endian) || defined(__cpp_lib_byteswap)
+#  include <bit>
+#endif
+
 
 namespace awkward {
-  #define NATIVELY_BIG_ENDIAN (*(uint16_t *)"\0\xff" < 0x100)
+  /// @brief True if the target stores multi-byte numbers big-endian.
+  constexpr bool forth_natively_big_endian() noexcept {
+#if defined(__cpp_lib_endian)
+    return std::endian::native == std::endian::big;
+#elif defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__)
+    return __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__;
+#else
+    // Compilers without __BYTE_ORDER__ (MSVC) only target little-endian.
+    return false;
+#endif
+  }
 
-  /// @brief HERE
+  #define NATIVELY_BIG_ENDIAN (::awkward::forth_natively_big_endian())
+
+  /// @brief Reverses the byte order of `num_items` 2-byte items in place,
+  /// starting at `value`.
   template <typename T>
   void byteswap16(int64_t num_items, T& value);
 
-  /// @brief HERE
+  /// @brief Reverses the byte order of `num_items` 4-byte items in place.
   template <typename T>
   void byteswap32(int64_t num_items, T& value);
 
-  /// @brief HERE
+  /// @brief Reverses the byte order of `num_items` 8-byte items in place.
   template <typename T>
   void byteswap64(int64_t num_items, T& value);
 
-  /// @brief HERE
+  /// @brief Reverses the byte order of `num_items` pointer-sized items in place.
   template <typename T>
   void byteswap_intp(int64_t num_items, T& value);
 
