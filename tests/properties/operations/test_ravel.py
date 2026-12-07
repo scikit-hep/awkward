@@ -70,14 +70,14 @@ def st_kwargs(draw: st.DrawFn, array: ak.Array) -> Kwargs:
                 # inert unless its key matches a lookup for the drawn
                 # array; `ak.ravel` reads `behavior` only when
                 # wrapping its output, without affecting what raises.
-                ret["behavior"] = draw(st_ak.none_or(st.builds(dict)))
+                ret["behavior"] = draw(st_ak.misc.none_or(st.builds(dict)))
             if draw(st.booleans()):
                 # TODO: generate non-empty `attrs`. Any value is inert
                 # except under the reserved `__named_axis__` key
                 # (`awkward._namedaxis.NAMED_AXIS_KEY`), which holds
                 # the named-axis mapping: generate that key only with
                 # a valid mapping, or not at all.
-                ret["attrs"] = draw(st_ak.none_or(st.builds(dict)))
+                ret["attrs"] = draw(st_ak.misc.none_or(st.builds(dict)))
         return ret
 
     related = draw(_st_related_kwargs())
@@ -121,6 +121,8 @@ def _would_raise_from_known_issue(a: ak.Array, kwargs: Kwargs) -> bool:
     in `known_issues`, and this function applies any option
     conditions — for `ak.ravel`, none.
     """
+    if known_issues.has_issue_2853(a):
+        return True
     if known_issues.has_issue_4261(a):
         return True
     if known_issues.has_issue_4278(a):
