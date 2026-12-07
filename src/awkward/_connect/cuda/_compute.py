@@ -14,11 +14,12 @@ from cuda.compute import (
     select,
     unary_transform,
 )
-from cuda.compute import (
-    segmented_reduce as _segmented_reduce_raw,
-)
+
+# Exported for the dispatch helper's late lookup and launch instrumentation.
+from cuda.compute import segmented_reduce as _segmented_reduce_raw  # noqa: F401
 from numba_cuda_mlir import cuda as numba_cuda
 
+from awkward._connect.cuda._segment_hint import segmented_reduce
 from awkward._nplikes.cupy import Cupy
 from awkward._nplikes.numpy import Numpy
 
@@ -129,29 +130,6 @@ def awkward_ListOffsetArray_reduce_nonlocal_preparenext_64(
     nonzero_bins = cp.nonzero(bincounts > 0)[0]
     if nonzero_bins.shape[0] > 0:
         maxnextparents[0] = nonzero_bins[-1]
-
-
-def segmented_reduce(*, max_segment_size=None, **kwargs):
-    """Thin wrapper over ``cuda.compute.segmented_reduce`` that supplies the
-    ``max_segment_size`` hint (number of elements in the largest segment) when a
-    caller doesn't pass one. cuda.compute uses it to dispatch to the
-    block/warp/thread implementation, which removes the segmented-reduce
-    slowness that originally motivated the ``unary_transform`` workarounds.
-
-    The hint only affects performance, never the result. It's derived from the
-    array-backed offset views; if a caller passes iterators (no cheap max), we
-    leave it ``None`` and let cuda.compute choose.
-    """
-    if max_segment_size is None:
-        n = kwargs.get("num_segments", 0)
-        start = kwargs.get("start_offsets_in")
-        stop = kwargs.get("end_offsets_in")
-        if n and start is not None and stop is not None:
-            try:
-                max_segment_size = int((stop[:n] - start[:n]).max())
-            except (TypeError, AttributeError, ValueError):
-                max_segment_size = None
-    return _segmented_reduce_raw(**kwargs, max_segment_size=max_segment_size)
 
 
 def normalize_index_dtype(dtype):
