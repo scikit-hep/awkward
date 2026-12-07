@@ -4,7 +4,6 @@ import ast
 import gc
 import importlib.util
 import json
-import subprocess
 import weakref
 from functools import lru_cache
 from pathlib import Path
@@ -134,16 +133,8 @@ def eager_functions():
     )
     driver = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(driver)
-    original = subprocess.check_output(
-        [
-            "git",
-            "-C",
-            str(ROOT),
-            "show",
-            f"{driver.BASE}:src/awkward/_connect/cuda/_compute.py",
-        ],
-        text=True,
-    )
+    # The eager baseline is vendored so CI's shallow checkout doesn't need driver.BASE.
+    original = (ROOT / "studies/regular_prepared/eager_compute.py").read_text()
     module = SimpleNamespace(cp=np)
     driver.restore(module, original)
     return module
