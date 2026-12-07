@@ -124,6 +124,8 @@ def test_records_are_rejected():
         np.histogram(ak.Array([[{"x": 1.0}], []]), bins=2)
     with pytest.raises(TypeError, match="records"):
         np.histogram2d(ak.Array([1.0, 2.0]), records, bins=2)
+    with pytest.raises(TypeError, match="records"):
+        np.histogram(ak.Array([{"x": 1.0}, 2.0]), bins=2)
     # a field of the records is fine
     assert_same(
         np.histogram(records.x, bins=2), np.histogram(np.array([1.0, 2.0]), bins=2)
@@ -174,4 +176,17 @@ def test_matching_structures():
     assert_same(
         np.histogram(ak.Array(regular), bins=2, weights=regular),
         np.histogram(regular, bins=2, weights=regular),
+    )
+
+
+def test_only_bins_are_awkward():
+    # the data are NumPy arrays, so NumPy flattens them; only the bins and
+    # the result types come from the Awkward overload
+    assert_same(
+        np.histogram(flat, bins=ak.Array([0.0, 2.0, 6.0]), weights=flat_weights),
+        np.histogram(flat, bins=np.array([0.0, 2.0, 6.0]), weights=flat_weights),
+    )
+    assert_same(
+        np.histogram2d(flat, 2 * flat, bins=ak.Array([0.0, 3.0, 12.0])),
+        np.histogram2d(flat, 2 * flat, bins=np.array([0.0, 3.0, 12.0])),
     )
