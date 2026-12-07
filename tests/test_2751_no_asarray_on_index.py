@@ -8,6 +8,7 @@ import pytest
 import awkward as ak
 from awkward._connect.lazy._layout import empty_like
 from awkward._nplikes.numpy import Numpy
+from tests import conftest
 
 numpy = Numpy.instance()
 
@@ -26,6 +27,7 @@ def test_guard_rejects_internal_use():
     assert np.asarray(index).tolist() == [0, 1, 2]
     with pytest.raises(AssertionError, match=r"use index\.data"):
         numpy.asarray(index)
+    conftest._violations.clear()
 
 
 WHERES = [
@@ -66,3 +68,25 @@ def test_empty_like_copies_index(kind):
     out = empty_like(array)
     assert ak.to_layout(out).offsets.data.tolist() == expected
     assert ak.num(out, axis=1).to_list() == [3, 0, 2]
+
+
+def test_guard_sees_through_numpy_python_functions():
+    # np.unique is implemented in Python; the guard must look past its frames.
+    index = ak.index.Index64(np.array([2, 1, 2], dtype=np.int64))
+    assert np.unique(index).tolist() == [1, 2]
+    code = compile("np.unique(index)", ak.index.__file__, "eval")
+    with pytest.raises(AssertionError, match=r"use index\.data"):
+        eval(code, {"np": np, "index": index})
+    conftest._violations.clear()
+
+
+def test_unflatten_checks_offsets():
+    # ak.unflatten compares offsets with np.array_equal, which swallows errors
+    array = ak.Array([[1, 2, 3], [4, 5], [6]])
+    assert ak.unflatten(array, [2, 1, 1, 1, 1], axis=1).to_list() == [
+        [[1, 2], [3]],
+        [[4], [5]],
+        [[6]],
+    ]
+    with pytest.raises(ValueError, match="does not fit"):
+        ak.unflatten(array, [1, 3, 1, 1], axis=1)
