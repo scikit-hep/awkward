@@ -243,7 +243,7 @@ def _matrix_shapes(outer, inner, xp):
     has_rows = rows > 0
     cols = xp.full(len(rows), -1, dtype=xp.int64)
     cols[has_rows] = row_lengths[outer[:-1][has_rows]]
-    if not bool(xp.all(row_lengths == xp.repeat(cols, rows))):
+    if not bool(xp.all(row_lengths == xp.repeat(cols, rows.astype(xp.intp)))):
         raise ValueError(
             "matmul: every matrix must be rectangular (all of its rows must "
             "have the same length)"
@@ -336,7 +336,7 @@ def _matmul_grouped(a, b, ndim, backend):
     outer_offsets = xp.zeros(len(rows) + 1, dtype=xp.int64)
     outer_offsets[1:] = xp.cumsum(rows)
     inner_offsets = xp.zeros(int(rows.sum()) + 1, dtype=xp.int64)
-    inner_offsets[1:] = xp.cumsum(xp.repeat(cols, rows))
+    inner_offsets[1:] = xp.cumsum(xp.repeat(cols, rows.astype(xp.intp)))
     result = ak.highlevel.Array(
         ak.contents.ListOffsetArray(
             ak.index.Index64(outer_offsets),
@@ -407,7 +407,7 @@ def _matmul_elementwise(
     # for each output element: where its row of the left matrix starts, where
     # its column of the right matrix starts, the inner length, and the stride
     # between consecutive elements of that column
-    entry = xp.repeat(xp.arange(len(rows), dtype=xp.int64), out_size)
+    entry = xp.repeat(xp.arange(len(rows), dtype=xp.int64), out_size.astype(xp.intp))
     local = xp.arange(len(out), dtype=xp.int64) - out_start[entry]
     stride = cols[entry]
     length = inner[entry]
