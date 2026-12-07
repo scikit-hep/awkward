@@ -4012,3 +4012,44 @@ def awkward_ListOffsetArray_reduce_nonlocal_outstartsstops_64(
     last = cp.max(cp.where(present, columns, 0), axis=1)
     outstarts[:outlength] = starts
     outstops[:outlength] = starts + last
+
+
+# Matrix multiplication of a batch of variable-shape matrices (np.matmul on
+# ragged Awkward Arrays), one output element per item:
+#
+#     out[t] = sum_{s < length[t]} a[left_first[t] + s] * b[right_first[t] + s * stride[t]]
+#
+# left_first[t] is where the output element's row starts in the (flat,
+# row-major) left matrix, right_first[t] is where its column starts in the
+# right matrix, length[t] is the inner dimension and stride[t] the number of
+# columns of the right matrix. `a`, `b` and `out` have the same dtype.
+# Example (one 2x2 @ 2x2 product):
+# a = [1, 2, 3, 4], b = [5, 6, 7, 8]
+# left_first = [0, 0, 2, 2], right_first = [0, 1, 0, 1], length = 2, stride = 2
+# out = [19, 22, 43, 50]
+def awkward_matmul_ragged(
+    out, a, b, left_first, right_first, length, stride, outlength
+):
+    if outlength == 0:
+        return
+
+    zero = out.dtype.type(0)
+
+    def dot(t):
+        acc = zero
+        left = left_first[t]
+        right = right_first[t]
+        step = stride[t]
+        s = 0
+        n = length[t]
+        while s < n:
+            acc += a[left + s] * b[right + s * step]
+            s += 1
+        return acc
+
+    unary_transform(
+        d_in=CountingIterator(np.int64(0)),
+        d_out=out,
+        op=dot,
+        num_items=outlength,
+    )

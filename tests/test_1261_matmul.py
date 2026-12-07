@@ -147,3 +147,97 @@ def test_typetracer():
     b = ak.Array([[[1.0], [1.0]], [[2.0]]], backend="typetracer")
     result = a @ b
     assert str(result.type) == "2 * var * var * float64"
+
+
+def test_random_ragged_batches_match_numpy_per_matrix():
+    rng = np.random.default_rng(4638)
+    n = 500
+    rows, inner, cols = (rng.integers(0, 6, n) for _ in range(3))
+    lefts = [rng.random((i, j)) for i, j in zip(rows, inner, strict=True)]
+    rights = [rng.integers(-3, 3, (j, k)) for j, k in zip(inner, cols, strict=True)]
+    result = ak.Array([x.tolist() for x in lefts]) @ ak.Array(
+        [x.tolist() for x in rights]
+    )
+    for i, (x, y) in enumerate(zip(lefts, rights, strict=True)):
+        expected = x @ y
+        if inner[i] == 0:
+            # a ragged matrix with no rows cannot say how many columns it has
+            assert ak.num(result[i], axis=0) == rows[i]
+            assert ak.all(result[i] == 0)
+        else:
+            np.testing.assert_allclose(
+                np.asarray(result[i].to_list()).reshape(expected.shape), expected
+            )
+
+
+def test_regular_batch_of_ragged_matrices_keeps_regular_batch():
+    a = ak.to_regular(ak.Array([[[[1, 2]], [[3, 4]]], [[[5, 6]], [[7, 8]]]]), axis=1)
+    b = ak.to_regular(
+        ak.Array([[[[1], [1]], [[1], [0]]], [[[0], [1]], [[2], [2]]]]), axis=1
+    )
+    result = a @ b
+    assert result.to_list() == [[[[3]], [[3]]], [[[6]], [[30]]]]
+    assert str(result.type) == "2 * 2 * var * var * int64"
+
+
+def test_non_rectangular_matrix():
+    with pytest.raises(ValueError, match="rectangular"):
+        ak.Array([[[1, 2], [3]]]) @ ak.Array([[[1], [1]]])
+
+
+def test_mismatched_batch_lengths():
+    a = ak.Array([[[1.0]], [[2.0]]])
+    b = ak.Array([[[1.0]], [[2.0]], [[3.0]]])
+    with pytest.raises(ValueError, match="inner dimensions"):
+        a @ b
+
+
+def _run_on_host(a, b, left_first, right_first, length, stride, out):
+    # host emulation of awkward_matmul_ragged in awkward/_connect/cuda/_compute.py
+    for t in range(len(out)):
+        s = np.arange(length[t])
+        out[t] = np.sum(a[left_first[t] + s] * b[right_first[t] + s * stride[t]])
+
+
+def test_elementwise_indexing_matches_grouped():
+    # the CUDA path computes one dot product per output element; check its
+    # index arithmetic on the host against the grouped (BLAS) path
+    from awkward._connect import matmul
+
+    rng = np.random.default_rng(1261)
+    n = 300
+    rows, inner, cols = (rng.integers(0, 5, n) for _ in range(3))
+    a_start = np.concatenate([[0], np.cumsum(rows * inner)[:-1]])
+    b_start = np.concatenate([[0], np.cumsum(inner * cols)[:-1]])
+    a_data = rng.random(int((rows * inner).sum()))
+    b_data = rng.random(int((inner * cols).sum()))
+    out_size = rows * cols
+    out_start = np.concatenate([[0], np.cumsum(out_size)[:-1]])
+
+    grouped = np.zeros(int(out_size.sum()))
+    matmul._matmul_by_shape(
+        a_data, a_start, b_data, b_start, rows, inner, cols, out_start, grouped, np
+    )
+    elementwise = np.zeros_like(grouped)
+    matmul._matmul_elementwise(
+        a_data,
+        a_start,
+        b_data,
+        b_start,
+        rows,
+        inner,
+        cols,
+        out_start,
+        elementwise,
+        np,
+        _run_on_host,
+    )
+    np.testing.assert_allclose(elementwise, grouped)
+    # and both agree with NumPy, matrix by matrix
+    for e in range(n):
+        i, j, k = rows[e], inner[e], cols[e]
+        left = a_data[a_start[e] : a_start[e] + i * j].reshape(i, j)
+        right = b_data[b_start[e] : b_start[e] + j * k].reshape(j, k)
+        np.testing.assert_allclose(
+            grouped[out_start[e] : out_start[e] + i * k].reshape(i, k), left @ right
+        )

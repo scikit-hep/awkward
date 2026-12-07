@@ -14,6 +14,8 @@ two matrices that are multiplied together agree.
 
 from __future__ import annotations
 
+import itertools
+
 import numpy
 
 import awkward as ak
@@ -169,18 +171,10 @@ def matmul(
     elif b_ndim < a_ndim:
         b = b[(numpy.newaxis,) * (a_ndim - b_ndim)]
 
-    try:
-        product = a[..., :, :, numpy.newaxis] * b[..., numpy.newaxis, :, :]
-    except ValueError as err:
-        raise ValueError(
-            "matmul: the matrices' inner dimensions (columns on the left, rows "
-            "on the right) must match in every entry, and batch dimensions must "
-            "broadcast"
-        ) from err
-    out = ak.operations.sum(product, axis=-2)
-
-    if _is_bool(left.form) and _is_bool(right.form):
-        out = out != 0
+    if backend.name in ("cpu", "cuda"):
+        out = _matmul_grouped(a, b, max(a_ndim, b_ndim), backend)
+    else:
+        out = _matmul_broadcast(a, b, left, right)
 
     # Remove the dimensions that were added for vector operands.
     if left_ndim == 1:
@@ -189,6 +183,253 @@ def matmul(
         out = out[..., 0]
 
     return wrap_layout(ak.operations.to_layout(out), behavior=behavior, attrs=attrs)
+
+
+_MISMATCH = (
+    "matmul: the matrices' inner dimensions (columns on the left, rows on the "
+    "right) must match in every entry, and batch dimensions must broadcast"
+)
+
+
+def _matmul_broadcast(a, b, left, right):
+    """
+    Matrix multiplication of batches with variable-length dimensions, written
+    in terms of broadcasting::
+
+        out[..., i, k] = sum_j a[..., i, j] * b[..., j, k]
+
+    This works on any backend (including the typetracer), but the product
+    array has ``i * j * k`` entries per matrix, so it is only used where
+    :func:`_matmul_grouped` cannot be.
+    """
+    try:
+        product = a[..., :, :, numpy.newaxis] * b[..., numpy.newaxis, :, :]
+    except ValueError as err:
+        raise ValueError(_MISMATCH) from err
+    out = ak.operations.sum(product, axis=-2)
+    if _is_bool(left.form) and _is_bool(right.form):
+        out = out != 0
+    return out
+
+
+def _as_list_of_lists(layout):
+    """
+    Return ``(outer offsets, inner offsets, flat data)`` of a packed
+    ``N * var * var * dtype`` layout (regular dimensions become offsets).
+    """
+    layout = ak.operations.to_packed(layout, highlevel=False)
+    if layout.is_numpy:
+        layout = layout.to_RegularArray()
+    if layout.is_list or layout.is_regular:
+        layout = layout.to_ListOffsetArray64(True)
+    inner = layout.content
+    if inner.is_numpy:
+        inner = inner.to_RegularArray()
+    if inner.is_list or inner.is_regular:
+        inner = inner.to_ListOffsetArray64(True)
+    leaf = inner.content
+    if leaf.is_unknown:
+        leaf = leaf.to_NumpyArray(numpy.dtype(numpy.float64), leaf.backend)
+    return layout.offsets.data, inner.offsets.data, leaf.data
+
+
+def _matrix_shapes(outer, inner, xp):
+    """
+    Number of rows and columns of each matrix, checking that each matrix is
+    rectangular. A matrix with no rows has ``-1`` columns (unknown).
+    """
+    rows = outer[1:] - outer[:-1]
+    row_lengths = inner[1:] - inner[:-1]
+    has_rows = rows > 0
+    cols = xp.full(len(rows), -1, dtype=xp.int64)
+    cols[has_rows] = row_lengths[outer[:-1][has_rows]]
+    if not bool(xp.all(row_lengths == xp.repeat(cols, rows))):
+        raise ValueError(
+            "matmul: every matrix must be rectangular (all of its rows must "
+            "have the same length)"
+        )
+    return rows, cols
+
+
+def _matmul_grouped(a, b, ndim, backend):
+    """
+    Matrix multiplication of batches with variable-length dimensions on an
+    eager backend: the matrices are grouped by shape, and each group is sent
+    to the backend's own (batched) ``matmul``. Only one Python iteration is
+    needed per distinct ``(rows, inner, columns)`` shape, not per matrix.
+    """
+    xp = backend.nplike._module
+
+    # Broadcast the batch dimensions against each other, then flatten them
+    # into one, remembering how to restore them.
+    nbatch = ndim - 2
+    if nbatch == 0:
+        a, b = a[numpy.newaxis], b[numpy.newaxis]
+    elif nbatch > 1:
+        try:
+            a, b = ak.operations.broadcast_arrays(a, b, depth_limit=nbatch)
+        except ValueError as err:
+            raise ValueError(_MISMATCH) from err
+    elif nbatch == 1 and len(a) != len(b):
+        if len(a) == 1:
+            a = a[numpy.zeros(len(b), dtype=numpy.int64)]
+        elif len(b) == 1:
+            b = b[numpy.zeros(len(a), dtype=numpy.int64)]
+        else:
+            raise ValueError(_MISMATCH)
+    restore = []
+    for _ in range(nbatch - 1):
+        restore.append(
+            (
+                ak.operations.num(a, axis=1),
+                a.layout.is_regular or (a.layout.is_numpy and a.layout.data.ndim > 1),
+            )
+        )
+        a = ak.operations.flatten(a, axis=1)
+        b = ak.operations.flatten(b, axis=1)
+
+    a_outer, a_inner, a_data = _as_list_of_lists(a.layout)
+    b_outer, b_inner, b_data = _as_list_of_lists(b.layout)
+    rows, inner_a = _matrix_shapes(a_outer, a_inner, xp)
+    inner_b, cols = _matrix_shapes(b_outer, b_inner, xp)
+    # a matrix with no rows on the left says nothing about its inner dimension
+    known = inner_a >= 0
+    if not bool(xp.all(inner_a[known] == inner_b[known])):
+        raise ValueError(_MISMATCH)
+    cols = xp.maximum(cols, 0)
+    inner = inner_b
+
+    a_start = a_inner[a_outer[:-1]]
+    b_start = b_inner[b_outer[:-1]]
+    out_size = rows * cols
+    out_start = xp.zeros(len(rows), dtype=xp.int64)
+    if len(rows) > 1:
+        out_start[1:] = xp.cumsum(out_size)[:-1]
+    dtype = numpy.result_type(a_data.dtype, b_data.dtype)
+    out = xp.zeros(int(out_size.sum()), dtype=dtype)
+
+    if backend.name == "cuda" and _cuda_compute_available():
+        # the device function needs one element type throughout; booleans are
+        # summed as integers and compared with zero, as NumPy's matmul does
+        work_dtype = numpy.int64 if dtype == numpy.bool_ else dtype
+        work_out = out if work_dtype == dtype else xp.zeros(len(out), work_dtype)
+        _matmul_elementwise(
+            a_data.astype(work_dtype, copy=False),
+            a_start,
+            b_data.astype(work_dtype, copy=False),
+            b_start,
+            rows,
+            inner,
+            cols,
+            out_start,
+            work_out,
+            xp,
+            _cuda_compute_run,
+        )
+        if work_out is not out:
+            out[:] = work_out != 0
+    else:
+        _matmul_by_shape(
+            a_data, a_start, b_data, b_start, rows, inner, cols, out_start, out, xp
+        )
+
+    outer_offsets = xp.zeros(len(rows) + 1, dtype=xp.int64)
+    outer_offsets[1:] = xp.cumsum(rows)
+    inner_offsets = xp.zeros(int(rows.sum()) + 1, dtype=xp.int64)
+    inner_offsets[1:] = xp.cumsum(xp.repeat(cols, rows))
+    result = ak.highlevel.Array(
+        ak.contents.ListOffsetArray(
+            ak.index.Index64(outer_offsets),
+            ak.contents.ListOffsetArray(
+                ak.index.Index64(inner_offsets),
+                ak.contents.NumpyArray(out, backend=backend),
+            ),
+        )
+    )
+
+    for counts, regular in reversed(restore):
+        result = ak.operations.unflatten(result, counts, axis=0)
+        if regular:
+            result = ak.operations.to_regular(result, axis=1)
+    if nbatch == 0:
+        result = result[0]
+    return result
+
+
+def _matmul_by_shape(
+    a_data, a_start, b_data, b_start, rows, inner, cols, out_start, out, xp
+):
+    """
+    Fill *out* by grouping the matrices by shape and sending each group to
+    the backend's own batched ``matmul`` (BLAS on the CPU). There is one
+    Python iteration per distinct ``(rows, inner, columns)`` shape, not per
+    matrix.
+    """
+    # only matrices with a non-empty result need any work
+    work = xp.nonzero(rows * cols > 0)[0]
+    if len(work) == 0:
+        return
+    # one integer key per shape, so that a single stable sort groups them
+    r, m, c = rows[work], inner[work], cols[work]
+    span_m, span_c = int(m.max()) + 1, int(c.max()) + 1
+    key = (r * span_m + m) * span_c + c
+    order = xp.argsort(key, kind="stable")
+    key = key[order]
+    work = work[order]
+    starts = [0, *(xp.nonzero(key[1:] != key[:-1])[0] + 1).tolist(), len(work)]
+    for begin, end in itertools.pairwise(starts):
+        first = work[begin]
+        i, j, k = int(rows[first]), int(inner[first]), int(cols[first])
+        if j == 0:
+            continue  # zeros, as in NumPy
+        group = work[begin:end]
+        left = a_data[a_start[group][:, None] + xp.arange(i * j)]
+        right = b_data[b_start[group][:, None] + xp.arange(j * k)]
+        product = xp.matmul(left.reshape(-1, i, j), right.reshape(-1, j, k))
+        out[out_start[group][:, None] + xp.arange(i * k)] = product.reshape(
+            len(group), i * k
+        )
+
+
+def _matmul_elementwise(
+    a_data, a_start, b_data, b_start, rows, inner, cols, out_start, out, xp, run
+):
+    """
+    Fill *out* with one dot product per output element, in a single pass
+    over all matrices whatever their shapes. *run* evaluates the per-element
+    function: on CUDA, it is one ``cuda.compute.unary_transform`` launch, so
+    there is no host round-trip per shape (which would dominate on a GPU when
+    a batch has many distinct shapes).
+    """
+    out_size = rows * cols
+    if len(out) == 0:
+        return
+    # for each output element: where its row of the left matrix starts, where
+    # its column of the right matrix starts, the inner length, and the stride
+    # between consecutive elements of that column
+    entry = xp.repeat(xp.arange(len(rows), dtype=xp.int64), out_size)
+    local = xp.arange(len(out), dtype=xp.int64) - out_start[entry]
+    stride = cols[entry]
+    length = inner[entry]
+    left_first = a_start[entry] + (local // stride) * length
+    right_first = b_start[entry] + local % stride
+    run(a_data, b_data, left_first, right_first, length, stride, out)
+
+
+def _cuda_compute_available() -> bool:
+    try:
+        from awkward._connect.cuda import _compute
+    except ImportError:
+        return False
+    return _compute.is_available()
+
+
+def _cuda_compute_run(a_data, b_data, left_first, right_first, length, stride, out):
+    from awkward._connect.cuda._compute import awkward_matmul_ragged
+
+    awkward_matmul_ragged(
+        out, a_data, b_data, left_first, right_first, length, stride, len(out)
+    )
 
 
 def _is_bool(form) -> bool:
