@@ -42,7 +42,7 @@ classifiers = [
     "Topic :: Utilities",
 ]
 dependencies = [
-    "awkward_cpp==60",
+    "awkward_cpp==59",
     "numpy>=2.0.0",
     "packaging",
     "fsspec>=2022.11.0"
