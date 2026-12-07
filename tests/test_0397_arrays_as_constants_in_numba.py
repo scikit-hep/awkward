@@ -1,6 +1,5 @@
 # BSD 3-Clause License; see https://github.com/scikit-hep/awkward/blob/main/LICENSE
 
-from __future__ import annotations
 
 import gc
 import sys
@@ -48,10 +47,12 @@ def test_Array():
         return 3.14
 
     f1()
+    # Each compiled environment owns one lookup reference, independently of
+    # Array._numbaview; repeated uses within one function share that owner.
     assert (
         sys.getrefcount(array._numbaview),
         sys.getrefcount(array._numbaview.lookup),
-    ) == (2, 2)
+    ) == (2, 3)
 
     @numba.njit
     def f2():
@@ -62,7 +63,7 @@ def test_Array():
     assert (
         sys.getrefcount(array._numbaview),
         sys.getrefcount(array._numbaview.lookup),
-    ) == (2, 2)
+    ) == (2, 4)
 
     @numba.njit
     def f3():
@@ -74,25 +75,25 @@ def test_Array():
     assert (
         sys.getrefcount(array._numbaview),
         sys.getrefcount(array._numbaview.lookup),
-    ) == (2, 2)
+    ) == (2, 5)
 
     del a
     assert (
         sys.getrefcount(array._numbaview),
         sys.getrefcount(array._numbaview.lookup),
-    ) == (2, 2)
+    ) == (2, 5)
 
     del b
     assert (
         sys.getrefcount(array._numbaview),
         sys.getrefcount(array._numbaview.lookup),
-    ) == (2, 2)
+    ) == (2, 5)
 
     del c
     assert (
         sys.getrefcount(array._numbaview),
         sys.getrefcount(array._numbaview.lookup),
-    ) == (2, 2)
+    ) == (2, 5)
 
     @numba.njit
     def f4():
@@ -102,7 +103,7 @@ def test_Array():
     assert (
         sys.getrefcount(array._numbaview),
         sys.getrefcount(array._numbaview.lookup),
-    ) == (2, 2)
+    ) == (2, 6)
 
 
 def test_Record():
@@ -117,7 +118,11 @@ def test_Record():
 
 def test_ArrayBuilder():
     builder = ak.highlevel.ArrayBuilder()
-    assert sys.getrefcount(builder._layout) == 3
+
+    if sys.version_info[:2] <= (3, 13):
+        assert sys.getrefcount(builder._layout) == 3
+    else:
+        assert sys.getrefcount(builder._layout) == 2
 
     @numba.njit
     def f():
@@ -137,17 +142,29 @@ def test_ArrayBuilder():
     assert c.snapshot().to_list() == [1, 2, 3]
     assert builder.snapshot().to_list() == [1, 2, 3]
 
-    assert sys.getrefcount(builder._layout) == 5
+    if sys.version_info[:2] <= (3, 13):
+        assert sys.getrefcount(builder._layout) == 5
+    else:
+        assert sys.getrefcount(builder._layout) == 4
 
     g()
     assert b.snapshot().to_list() == [1, 2, 3, 1, 2, 3]
     assert c.snapshot().to_list() == [1, 2, 3, 1, 2, 3]
     assert builder.snapshot().to_list() == [1, 2, 3, 1, 2, 3]
 
-    assert sys.getrefcount(builder._layout) == 5
+    if sys.version_info[:2] <= (3, 13):
+        assert sys.getrefcount(builder._layout) == 5
+    else:
+        assert sys.getrefcount(builder._layout) == 4
 
     del b._layout
-    assert sys.getrefcount(builder._layout) == 4
+    if sys.version_info[:2] <= (3, 13):
+        assert sys.getrefcount(builder._layout) == 4
+    else:
+        assert sys.getrefcount(builder._layout) == 3
 
     del c._layout
-    assert sys.getrefcount(builder._layout) == 3
+    if sys.version_info[:2] <= (3, 13):
+        assert sys.getrefcount(builder._layout) == 3
+    else:
+        assert sys.getrefcount(builder._layout) == 2

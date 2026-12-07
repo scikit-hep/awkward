@@ -1,6 +1,5 @@
 # BSD 3-Clause License; see https://github.com/scikit-hep/awkward/blob/main/LICENSE
 
-from __future__ import annotations
 
 import glob
 import math
@@ -24,12 +23,21 @@ or
     conda install -c conda-forge cupy
 """
 
+from awkward._connect.cuda.reducers import get_cuda_compute_reducer  # noqa: F401
+
 cuda_streamptr_to_contexts = {}
 kernel_errors = {}
 kernel = None
 
 ERROR_BITS = 8
 NO_ERROR = numpy.iinfo(numpy.uint64).max
+
+# When the pending-invocation list for a stream reaches this length, the
+# kernel dispatchers in awkward._kernels call synchronize_cuda() to check for
+# errors and drain it. This bounds the memory held by Invocation/ErrorContext
+# objects in workloads that never synchronize explicitly, at the cost of one
+# stream synchronization per MAX_PENDING_INVOCATIONS kernel launches.
+MAX_PENDING_INVOCATIONS = 8192
 
 
 dtype_to_ctype = {
@@ -67,99 +75,20 @@ def fetch_specialization(keys):
     return specialized_name
 
 
-def fetch_template_specializations(kernel_dict):
-    # These cuda kernels consist of multiple kernels that don't have templated
-    # specializations of the same name (e.g. '_a', '_b').
-    kernel_exclusions = [
-        "awkward_Index_nones_as_index",
-        "awkward_ByteMaskedArray_getitem_nextcarry",
-        "awkward_ByteMaskedArray_numnull",
-        "awkward_IndexedArray_numnull",
-        "awkward_IndexedArray_numnull_parents",
-        "awkward_ByteMaskedArray_getitem_nextcarry_outindex",
-        "awkward_ByteMaskedArray_reduce_next_64",
-        "awkward_ByteMaskedArray_reduce_next_nonlocal_nextshifts_64",
-        "awkward_ByteMaskedArray_reduce_next_nonlocal_nextshifts_fromshifts_64",
-        "awkward_Content_getitem_next_missing_jagged_getmaskstartstop",
-        "awkward_IndexedArray_flatten_nextcarry",
-        "awkward_IndexedArray_flatten_none2empty",
-        "awkward_IndexedArray_getitem_nextcarry",
-        "awkward_IndexedArray_getitem_nextcarry_outindex",
-        "awkward_IndexedArray_index_of_nulls",
-        "awkward_IndexedArray_local_preparenext_64",
-        "awkward_IndexedArray_ranges_next_64",
-        "awkward_IndexedArray_ranges_carry_next_64",
-        "awkward_IndexedArray_reduce_next_64",
-        "awkward_IndexedArray_reduce_next_nonlocal_nextshifts_64",
-        "awkward_IndexedArray_reduce_next_nonlocal_nextshifts_fromshifts_64",
-        "awkward_IndexedOptionArray_rpad_and_clip_mask_axis1",
-        "awkward_ListArray_broadcast_tooffsets",
-        "awkward_ListArray_combinations_length",
-        "awkward_ListArray_combinations",
-        "awkward_RegularArray_combinations_64",
-        "awkward_ListArray_compact_offsets",
-        "awkward_ListArray_getitem_jagged_apply",
-        "awkward_ListArray_getitem_jagged_carrylen",
-        "awkward_ListArray_getitem_jagged_descend",
-        "awkward_ListArray_getitem_jagged_numvalid",
-        "awkward_ListArray_getitem_jagged_shrink",
-        "awkward_ListArray_getitem_next_range",
-        "awkward_ListArray_getitem_next_range_carrylength",
-        "awkward_ListArray_getitem_next_range_counts",
-        "awkward_ListArray_min_range",
-        "awkward_ListArray_rpad_and_clip_length_axis1",
-        "awkward_ListArray_rpad_axis1",
-        "awkward_ListOffsetArray_drop_none_indexes",
-        "awkward_ListOffsetArray_reduce_nonlocal_maxcount_offsetscopy_64",
-        "awkward_ListOffsetArray_reduce_nonlocal_outstartsstops_64",
-        "awkward_ListOffsetArray_reduce_local_outoffsets_64",
-        "awkward_UnionArray_regular_index",
-        "awkward_ListOffsetArray_rpad_axis1",
-        "awkward_ListOffsetArray_rpad_length_axis1",
-        "awkward_MaskedArray_getitem_next_jagged_project",
-        "awkward_NumpyArray_rearrange_shifted",
-        "awkward_RecordArray_reduce_nonlocal_outoffsets_64",
-        "awkward_reduce_count_64",
-        "awkward_reduce_sum",
-        "awkward_reduce_sum_bool",
-        "awkward_reduce_sum_bool_complex",
-        "awkward_reduce_sum_complex",
-        "awkward_reduce_sum_int32_bool_64",
-        "awkward_reduce_sum_int64_bool_64",
-        "awkward_reduce_prod",
-        "awkward_reduce_prod_bool",
-        "awkward_reduce_prod_bool_complex",
-        "awkward_reduce_prod_complex",
-        "awkward_reduce_countnonzero",
-        "awkward_reduce_countnonzero_complex",
-        "awkward_reduce_max",
-        "awkward_reduce_max_complex",
-        "awkward_reduce_min",
-        "awkward_reduce_min_complex",
-        "awkward_reduce_argmin",
-        "awkward_reduce_argmin_complex",
-        "awkward_reduce_argmax",
-        "awkward_reduce_argmax_complex",
-        "awkward_sorting_ranges",
-        "awkward_sorting_ranges_length",
-        "awkward_UnionArray_flatten_length",
-        "awkward_UnionArray_flatten_combine",
-        "awkward_UnionArray_nestedfill_tags_index",
-        "awkward_UnionArray_project",
-    ]
-    template_specializations = []
+def fetch_template_specializations(kernel_dict, cuda_src):
+    # Only signatures whose name matches a __global__ template in the CUDA
+    # sources get specialized. This skips kernels dispatched to cuda.compute
+    # and launchers built from several sub-kernels (e.g. '_a', '_b'), while
+    # including those sub-kernels' own signatures.
     import re
 
-    for keys, value in kernel_dict.items():
-        pattern = re.compile("_[a-z]$")
-        if keys[0] not in kernel_exclusions:
-            if value is None:
-                if pattern.search(keys[0]):
-                    template_specializations.append(fetch_specialization(list(keys)))
-            else:
-                template_specializations.append(fetch_specialization(list(keys)))
+    kernel_templates = set(re.findall(r"__global__\s+void\s+(\w+)\s*\(", cuda_src))
 
-    return template_specializations
+    return [
+        fetch_specialization(list(keys))
+        for keys in kernel_dict
+        if keys[0] in kernel_templates
+    ]
 
 
 def populate_kernel_errors(kernel_name, cu_file):
@@ -229,7 +158,7 @@ def initialize_cuda_kernels(cupy):
 
             # Pass an empty Raw Module to fetch all template specializations
             template_specializations = fetch_template_specializations(
-                awkward._connect.cuda._kernel_signatures.by_signature(None)
+                awkward._connect.cuda._kernel_signatures.by_signature(None), cuda_src
             )
             cuda_kernel_templates = cupy.RawModule(
                 code=cuda_src,
@@ -259,7 +188,17 @@ def synchronize_cuda(stream=None):
     invocation_index = cuda_streamptr_to_contexts[stream.ptr][0].get().tolist()
     contexts = cuda_streamptr_to_contexts[stream.ptr][1]
 
-    if invocation_index != NO_ERROR:
+    if invocation_index == NO_ERROR:
+        # All kernels enqueued so far completed without error: drain the
+        # pending-invocation list. Each Invocation holds an ErrorContext,
+        # which (lazily) holds references to operation arguments — without
+        # this reset, a successful workload accumulates Invocations (and
+        # pins their referenced buffers) for the lifetime of the process.
+        cuda_streamptr_to_contexts[stream.ptr] = (
+            cupy.array(NO_ERROR),
+            [],
+        )
+    else:
         invoked_kernel = contexts[int(invocation_index // math.pow(2, ERROR_BITS))]
         cuda_streamptr_to_contexts[stream.ptr] = (
             cupy.array(NO_ERROR),
@@ -276,3 +215,83 @@ def synchronize_cuda(stream=None):
                     f"{kernel_errors[invoked_kernel.name][int(invocation_index % math.pow(2, ERROR_BITS))]} in compiled CUDA code ({invoked_kernel.name})"
                 ),
             )
+
+
+def lazy(array):
+    """Wrap a CUDA-backed array for lazy, fused execution.
+
+    Internal entry point (``awkward._connect.cuda.lazy``); not exposed as a
+    public ``ak.*`` name while the lazy/fusion work is a PoC.
+
+    Args:
+        array (ak.Array): A CUDA-backed array.
+
+    Returns a :class:`awkward._connect.lazy._lazy_impl.LazyAwkwardArray`.
+
+    Raises:
+        TypeError: If ``array`` is not on the CUDA backend.
+    """
+    if array.layout.backend.name != "cuda":
+        raise TypeError("cuda.lazy is only available for arrays with the CUDA backend")
+
+    from awkward._connect.lazy._lazy_impl import lazy as _lazy
+
+    return _lazy(array)
+
+
+def to_cccl_iterator(array, *, dtype=None):
+    """Build a ``cuda.compute`` iterator over an Awkward Array (zero-copy).
+
+    This is the public, supported entry point for the recursive
+    form-to-iterator construction that the fusion codegen and the eager CCCL
+    helpers use internally. External ``cuda.compute`` code should call this
+    instead of hand-extracting buffers from ``ak.to_buffers`` and assembling
+    iterators by hand.
+
+    The mapping follows the layout tree:
+
+    - ``NumpyArray`` -> a CuPy buffer;
+    - ``RecordArray`` -> ``ZipIterator`` over the field iterators;
+    - ``IndexedArray`` -> ``PermutationIterator`` over (content, index);
+    - ``ListOffsetArray`` -> the flattened content iterator (offsets returned
+      separately in the metadata).
+
+    Args:
+        array (ak.Array, ak.Record, or ak.contents.Content): Source array. A
+            CUDA-backed array is consumed zero-copy; an array on another backend
+            is moved to the device first.
+        dtype: If given, cast the leaf ``NumpyArray`` buffers to this dtype
+            (e.g. ``numpy.float32``) while building the iterator.
+
+    Returns an ``(iterator, metadata)`` tuple. ``iterator`` is a
+    ``cuda.compute`` iterator (or CuPy buffer for a bare ``NumpyArray``);
+    ``metadata`` is a dict ``{"form", "buffers", "offsets", "length", "count"}``
+    where ``offsets`` is the list offsets as an ``int64`` CuPy array (or
+    ``None`` for a non-list array), ``length`` is the top-level length, and
+    ``count`` is the total number of items across all sublists.
+
+    Raises:
+        ModuleNotFoundError: If ``cupy`` is not installed.
+
+    Internal entry point (``awkward._connect.cuda.to_cccl_iterator``); not
+    exposed as a public ``ak.*`` name while the lazy/fusion work is a PoC.
+
+    Examples:
+        >>> import awkward as ak
+        >>> from awkward._connect import cuda
+        >>> arr = ak.Array([[1.0, 2.0, 3.0], [4.0, 5.0]], backend="cuda")
+        >>> it, meta = cuda.to_cccl_iterator(arr)
+        >>> meta["count"], len(meta["offsets"])
+        (5, 3)
+    """
+    if cupy is None:
+        raise ModuleNotFoundError(
+            error_message.format("awkward._connect.cuda.to_cccl_iterator")
+        )
+
+    from awkward._connect.cuda.helpers import awkward_to_cccl_iterator
+
+    return awkward_to_cccl_iterator(array, dtype=dtype)
+
+
+__all__ = ("lazy", "to_cccl_iterator")

@@ -57,6 +57,11 @@
     generated/ak.to_dataframe
 
 .. toctree::
+    :caption: Converting to cuDF Series
+
+    generated/ak.to_cudf
+
+.. toctree::
     :caption: Converting ROOT RDataFrames
 
     generated/ak.from_rdataframe
@@ -158,6 +163,9 @@
 
     generated/ak.sort
     generated/ak.argsort
+    generated/ak.top_k
+    generated/ak.top_k_values
+    generated/ak.top_k_indices
 
 .. toctree::
     :caption: Missing value handling
@@ -346,6 +354,11 @@
     generated/ak.jax.register_behavior_class
 
 .. toctree::
+    :caption: Warnings
+
+    generated/ak.errors.ExperimentalWarning
+
+.. toctree::
     :caption: High-level data types
 
     generated/ak.types.Type
@@ -424,3 +437,4 @@
     :maxdepth: 1
 
     generated/kernels
+

@@ -1,7 +1,7 @@
 # BSD 3-Clause License; see https://github.com/scikit-hep/awkward/blob/main/LICENSE
 
-from __future__ import annotations
 
+from awkward._meta.mergeable import mergeable_list
 from awkward._meta.meta import Meta
 from awkward._nplikes.shape import ShapeItem
 from awkward._typing import Generic, JSONSerializable, TypeVar
@@ -10,6 +10,8 @@ T = TypeVar("T", bound=Meta)
 
 
 class RegularMeta(Meta, Generic[T]):
+    _mergeable_next = mergeable_list
+
     is_list = True
     is_regular = True
 

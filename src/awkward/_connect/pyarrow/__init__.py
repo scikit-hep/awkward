@@ -1,6 +1,5 @@
 # BSD 3-Clause License; see https://github.com/scikit-hep/awkward/blob/main/LICENSE
 
-from __future__ import annotations
 
 from types import ModuleType
 
@@ -10,6 +9,7 @@ __all__ = [
     "AwkwardArrowArray",
     "AwkwardArrowType",
     "and_validbytes",
+    "attrs_from_schema_metadata",
     "convert_awkward_arrow_table_to_native",
     "convert_native_arrow_table_to_awkward",
     "convert_to_array",
@@ -22,6 +22,7 @@ __all__ = [
     "import_pyarrow_parquet",
     "popbuffers",
     "remove_optiontype",
+    "table_with_attrs",
     "to_awkwardarrow_storage_types",
     "to_awkwardarrow_type",
     "to_length",
@@ -46,9 +47,9 @@ or
 """
 
 else:
-    if parse_version(pyarrow.__version__) < parse_version("7.0.0"):
+    if parse_version(pyarrow.__version__) < parse_version("17.0.0"):
         pyarrow = None
-        error_message = "pyarrow 7.0.0 or later required for {0}"
+        error_message = "pyarrow 17.0.0 or later required for {0}"
 
 if error_message is None:
     from .conversions import (
@@ -71,8 +72,10 @@ if error_message is None:
         to_awkwardarrow_storage_types,
     )
     from .table_conv import (
+        attrs_from_schema_metadata,
         convert_awkward_arrow_table_to_native,
         convert_native_arrow_table_to_awkward,
+        table_with_attrs,
     )
 else:
     AwkwardArrowArray = None
@@ -85,6 +88,8 @@ else:
 
     convert_awkward_arrow_table_to_native = nothing_without_pyarrow
     convert_native_arrow_table_to_awkward = nothing_without_pyarrow
+    table_with_attrs = nothing_without_pyarrow
+    attrs_from_schema_metadata = nothing_without_pyarrow
     and_validbytes = nothing_without_pyarrow
     to_validbits = nothing_without_pyarrow
     to_length = nothing_without_pyarrow

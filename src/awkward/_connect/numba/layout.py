@@ -1,15 +1,122 @@
 # BSD 3-Clause License; see https://github.com/scikit-hep/awkward/blob/main/LICENSE
 
-from __future__ import annotations
 
 import json
 
 import llvmlite.ir
 import numba
+from numba.core import cgutils
 from numba.core.errors import NumbaTypeError, NumbaValueError
+from numba.cpython import unicode as numba_unicode
 
 import awkward as ak
 from awkward._behavior import overlay_behavior
+
+
+@numba.extending.register_jitable
+def _decode_utf8_codepoint(data, position, length):
+    first = data[position]
+
+    if first <= 0x7F:
+        return first, 1
+
+    if 0xC2 <= first <= 0xDF:
+        if position + 1 >= length:
+            raise ValueError("unexpected end of UTF-8 sequence")
+
+        second = data[position + 1]
+        if second < 0x80 or second > 0xBF:
+            raise ValueError("invalid UTF-8 continuation byte")
+
+        return ((first & 0x1F) << 6) | (second & 0x3F), 2
+
+    if 0xE0 <= first <= 0xEF:
+        if position + 2 >= length:
+            raise ValueError("unexpected end of UTF-8 sequence")
+
+        second = data[position + 1]
+        third = data[position + 2]
+
+        if second < 0x80 or second > 0xBF:
+            raise ValueError("invalid UTF-8 continuation byte")
+        if third < 0x80 or third > 0xBF:
+            raise ValueError("invalid UTF-8 continuation byte")
+        if first == 0xE0 and second < 0xA0:
+            raise ValueError("overlong UTF-8 sequence")
+        if first == 0xED and second >= 0xA0:
+            raise ValueError("UTF-8 sequence encodes a surrogate code point")
+
+        codepoint = ((first & 0x0F) << 12) | ((second & 0x3F) << 6) | (third & 0x3F)
+        return codepoint, 3
+
+    if 0xF0 <= first <= 0xF4:
+        if position + 3 >= length:
+            raise ValueError("unexpected end of UTF-8 sequence")
+
+        second = data[position + 1]
+        third = data[position + 2]
+        fourth = data[position + 3]
+
+        if second < 0x80 or second > 0xBF:
+            raise ValueError("invalid UTF-8 continuation byte")
+        if third < 0x80 or third > 0xBF:
+            raise ValueError("invalid UTF-8 continuation byte")
+        if fourth < 0x80 or fourth > 0xBF:
+            raise ValueError("invalid UTF-8 continuation byte")
+        if first == 0xF0 and second < 0x90:
+            raise ValueError("overlong UTF-8 sequence")
+        if first == 0xF4 and second > 0x8F:
+            raise ValueError("UTF-8 code point exceeds U+10FFFF")
+
+        codepoint = (
+            ((first & 0x07) << 18)
+            | ((second & 0x3F) << 12)
+            | ((third & 0x3F) << 6)
+            | (fourth & 0x3F)
+        )
+        return codepoint, 4
+
+    raise ValueError("invalid UTF-8 leading byte")
+
+
+@numba.extending.register_jitable
+def _utf8_to_unicode(data, byte_length):
+    position = 0
+    codepoint_length = 0
+    max_codepoint = 0
+    is_ascii = 1
+
+    while position < byte_length:
+        codepoint, width = _decode_utf8_codepoint(data, position, byte_length)
+
+        max_codepoint = max(max_codepoint, codepoint)
+        if codepoint > 0x7F:
+            is_ascii = 0
+
+        codepoint_length += 1
+        position += width
+
+    kind = numba_unicode._codepoint_to_kind(max_codepoint)
+    result = numba_unicode._empty_string(
+        kind,
+        codepoint_length,
+        is_ascii,
+    )
+
+    position = 0
+    output_position = 0
+
+    while position < byte_length:
+        codepoint, width = _decode_utf8_codepoint(data, position, byte_length)
+        numba_unicode._set_code_point(
+            result,
+            output_position,
+            codepoint,
+        )
+        output_position += 1
+        position += width
+
+    return result
 
 
 def string_numba_typer(viewtype):
@@ -36,8 +143,8 @@ def string_numba_lower(
     startspos = ak._connect.numba.layout.posat(
         context, builder, viewproxy.pos, viewtype.type.STARTS
     )
-    startsptr = ak._connect.numba.layout.getat(
-        context, builder, viewproxy.arrayptrs, startspos
+    startsptr = ak._connect.numba.layout.getbuffer(
+        context, builder, viewproxy.bufferptrs, startspos
     )
     startsarraypos = builder.add(viewproxy.start, atval)
     start = ak._connect.numba.layout.getat(
@@ -47,50 +154,83 @@ def string_numba_lower(
     stopspos = ak._connect.numba.layout.posat(
         context, builder, viewproxy.pos, viewtype.type.STOPS
     )
-    stopsptr = ak._connect.numba.layout.getat(
-        context, builder, viewproxy.arrayptrs, stopspos
+    stopsptr = ak._connect.numba.layout.getbuffer(
+        context, builder, viewproxy.bufferptrs, stopspos
     )
     stopsarraypos = builder.add(viewproxy.start, atval)
     stop = ak._connect.numba.layout.getat(
         context, builder, stopsptr, stopsarraypos, viewtype.type.indextype.dtype
     )
 
-    baseptr = ak._connect.numba.layout.getat(
-        context, builder, viewproxy.arrayptrs, whichnextpos
+    baseptr = ak._connect.numba.layout.getbuffer(
+        context, builder, viewproxy.bufferptrs, whichnextpos
     )
-    rawptr = builder.add(
-        baseptr,
-        ak._connect.numba.layout.castint(
-            context, builder, viewtype.type.indextype.dtype, numba.intp, start
-        ),
+    start_cast = ak._connect.numba.layout.castint(
+        context,
+        builder,
+        viewtype.type.indextype.dtype,
+        numba.intp,
+        start,
     )
-    rawptr_cast = builder.inttoptr(
-        rawptr,
-        llvmlite.ir.PointerType(llvmlite.ir.IntType(numba.intp.bitwidth // 8)),
-    )
-    strsize = builder.sub(stop, start)
-    strsize_cast = ak._connect.numba.layout.castint(
-        context, builder, viewtype.type.indextype.dtype, numba.intp, strsize
+    byte_length = ak._connect.numba.layout.castint(
+        context,
+        builder,
+        viewtype.type.indextype.dtype,
+        numba.intp,
+        builder.sub(stop, start),
     )
 
-    pyapi = context.get_python_api(builder)
-    gil = pyapi.gil_ensure()
-
-    strptr = builder.bitcast(rawptr_cast, pyapi.cstring)
+    uint8_pointer_type = numba.types.CPointer(numba.types.uint8)
+    uint8_pointer = builder.gep(
+        builder.bitcast(baseptr, context.get_value_type(uint8_pointer_type)),
+        [start_cast],
+    )
 
     if viewtype.type.parameters["__array__"] == "string":
-        kind = context.get_constant(numba.types.int32, pyapi.py_unicode_1byte_kind)
-        pystr = pyapi.string_from_kind_and_data(kind, strptr, strsize_cast)
+        return context.compile_internal(
+            builder,
+            _utf8_to_unicode,
+            numba.types.unicode_type(
+                uint8_pointer_type,
+                numba.intp,
+            ),
+            (
+                uint8_pointer,
+                byte_length,
+            ),
+        )
     else:
-        pystr = pyapi.bytes_from_string_and_size(strptr, strsize_cast)
+        output = cgutils.create_struct_proxy(rettype)(
+            context,
+            builder,
+        )
 
-    out = pyapi.to_native_value(rettype, pystr).value
+        output.meminfo = context.nrt.meminfo_alloc(
+            builder,
+            byte_length,
+        )
+        output.nitems = byte_length
+        output.itemsize = context.get_constant(numba.intp, 1)
+        output.data = context.nrt.meminfo_data(
+            builder,
+            output.meminfo,
+        )
+        output.parent = cgutils.get_null_value(
+            output.parent.type,
+        )
+        output.shape = cgutils.pack_array(builder, [byte_length])
+        output.strides = cgutils.pack_array(
+            builder,
+            [context.get_constant(numba.intp, 1)],
+        )
+        cgutils.memcpy(
+            builder,
+            output.data,
+            uint8_pointer,
+            byte_length,
+        )
 
-    pyapi.decref(pystr)
-
-    pyapi.gil_release(gil)
-
-    return out
+    return output._getvalue()
 
 
 def find_numba_array_typer(layouttype, behavior):
@@ -306,6 +446,7 @@ class ContentType(numba.types.Type):
         proxyout.start = builder.add(viewproxy.start, builder.load(regular_start))
         proxyout.stop = builder.add(viewproxy.start, builder.load(regular_stop))
         proxyout.arrayptrs = viewproxy.arrayptrs
+        proxyout.bufferptrs = viewproxy.bufferptrs
         proxyout.pylookup = viewproxy.pylookup
         return proxyout._getvalue()
 
@@ -314,9 +455,7 @@ class ContentType(numba.types.Type):
 
 
 def castint(context, builder, fromtype, totype, val):
-    import llvmlite.ir.types
-
-    if isinstance(fromtype, llvmlite.ir.types.IntType):
+    if isinstance(fromtype, llvmlite.ir.IntType):
         if fromtype.width == 8:
             fromtype = numba.int8
         elif fromtype.width == 16:
@@ -352,25 +491,29 @@ def posat(context, builder, pos, offset):
     return builder.add(pos, context.get_constant(numba.intp, offset))
 
 
-def getat(context, builder, baseptr, offset, rettype=None):
-    ptrtype = None
-    if rettype is not None:
-        ptrtype = context.get_value_type(numba.types.CPointer(rettype))
-        bitwidth = type_bitwidth(rettype)
-    else:
-        bitwidth = numba.intp.bitwidth
-    byteoffset = builder.mul(offset, context.get_constant(numba.intp, bitwidth // 8))
-    out = builder.load(
-        numba.core.cgutils.pointer_add(builder, baseptr, byteoffset, ptrtype)
+def cast_buffer_table(context, builder, pointer):
+    return builder.bitcast(
+        pointer, context.get_value_type(numba.types.CPointer(numba.types.voidptr))
     )
+
+
+def getbuffer(context, builder, buffers, offset):
+    """Load a buffer pointer without passing its address through an integer."""
+    return builder.load(builder.gep(buffers, [offset]))
+
+
+def getat(context, builder, baseptr, offset, rettype=None):
+    element_type = numba.intp if rettype is None else rettype
+    # Booleans occupy one byte in a NumPy buffer, rather than LLVM's i1.
+    storage_type = (
+        numba.int8 if isinstance(element_type, numba.types.Boolean) else element_type
+    )
+    ptrtype = context.get_value_type(numba.types.CPointer(storage_type))
+    typed_baseptr = builder.bitcast(baseptr, ptrtype)
+    out = builder.load(builder.gep(typed_baseptr, [offset]))
     if rettype is not None and isinstance(rettype, numba.types.Boolean):
-        return builder.icmp_signed(
-            "!=",
-            out,
-            context.get_constant(numba.int8, 0),
-        )
-    else:
-        return out
+        return builder.icmp_signed("!=", out, context.get_constant(numba.int8, 0))
+    return out
 
 
 def regularize_atval(context, builder, viewproxy, attype, atval, wrapneg, checkbounds):
@@ -399,7 +542,12 @@ def regularize_atval(context, builder, viewproxy, attype, atval, wrapneg, checkb
                     builder.icmp_signed(">=", atval, length),
                 )
             ):
-                context.call_conv.return_user_exc(
+                call_conv = (
+                    context.fndesc.call_conv
+                    if context.__class__.__name__ == "CUDATargetContext"
+                    else context.call_conv
+                )
+                call_conv.return_user_exc(
                     builder, ValueError, ("slice index out of bounds",)
                 )
 
@@ -440,7 +588,7 @@ class NumpyArrayType(ContentType, ak._lookup.NumpyLookup):
         checkbounds,
     ):
         whichpos = posat(context, builder, viewproxy.pos, self.ARRAY)
-        arrayptr = getat(context, builder, viewproxy.arrayptrs, whichpos)
+        arrayptr = getbuffer(context, builder, viewproxy.bufferptrs, whichpos)
         atval = regularize_atval(
             context, builder, viewproxy, attype, atval, wrapneg, checkbounds
         )
@@ -518,6 +666,7 @@ class RegularArrayType(ContentType, ak._lookup.RegularLookup):
         proxyout.start = start
         proxyout.stop = stop
         proxyout.arrayptrs = viewproxy.arrayptrs
+        proxyout.bufferptrs = viewproxy.bufferptrs
         proxyout.pylookup = viewproxy.pylookup
         return proxyout._getvalue()
 
@@ -587,14 +736,14 @@ class ListArrayType(ContentType, ak._lookup.ListLookup):
         )
 
         startspos = posat(context, builder, viewproxy.pos, self.STARTS)
-        startsptr = getat(context, builder, viewproxy.arrayptrs, startspos)
+        startsptr = getbuffer(context, builder, viewproxy.bufferptrs, startspos)
         startsarraypos = builder.add(viewproxy.start, atval)
         start = getat(
             context, builder, startsptr, startsarraypos, rettype=self.indextype.dtype
         )
 
         stopspos = posat(context, builder, viewproxy.pos, self.STOPS)
-        stopsptr = getat(context, builder, viewproxy.arrayptrs, stopspos)
+        stopsptr = getbuffer(context, builder, viewproxy.bufferptrs, stopspos)
         stopsarraypos = builder.add(viewproxy.start, atval)
         stop = getat(
             context, builder, stopsptr, stopsarraypos, rettype=self.indextype.dtype
@@ -609,6 +758,7 @@ class ListArrayType(ContentType, ak._lookup.ListLookup):
             context, builder, self.indextype.dtype, numba.intp, stop
         )
         proxyout.arrayptrs = viewproxy.arrayptrs
+        proxyout.bufferptrs = viewproxy.bufferptrs
         proxyout.pylookup = viewproxy.pylookup
         return proxyout._getvalue()
 
@@ -674,7 +824,7 @@ class IndexedArrayType(ContentType, ak._lookup.IndexedLookup):
         )
 
         indexpos = posat(context, builder, viewproxy.pos, self.INDEX)
-        indexptr = getat(context, builder, viewproxy.arrayptrs, indexpos)
+        indexptr = getbuffer(context, builder, viewproxy.bufferptrs, indexpos)
         indexarraypos = builder.add(viewproxy.start, atval)
         nextat = getat(
             context, builder, indexptr, indexarraypos, rettype=self.indextype.dtype
@@ -691,6 +841,7 @@ class IndexedArrayType(ContentType, ak._lookup.IndexedLookup):
             context.get_constant(numba.intp, 1),
         )
         proxynext.arrayptrs = viewproxy.arrayptrs
+        proxynext.bufferptrs = viewproxy.bufferptrs
         proxynext.pylookup = viewproxy.pylookup
 
         return self.contenttype.lower_getitem_at_check(
@@ -768,7 +919,7 @@ class IndexedOptionArrayType(ContentType, ak._lookup.IndexedOptionLookup):
         )
 
         indexpos = posat(context, builder, viewproxy.pos, self.INDEX)
-        indexptr = getat(context, builder, viewproxy.arrayptrs, indexpos)
+        indexptr = getbuffer(context, builder, viewproxy.bufferptrs, indexpos)
         indexarraypos = builder.add(viewproxy.start, atval)
         nextat = getat(
             context, builder, indexptr, indexarraypos, rettype=self.indextype.dtype
@@ -797,6 +948,7 @@ class IndexedOptionArrayType(ContentType, ak._lookup.IndexedOptionLookup):
                     context.get_constant(numba.intp, 1),
                 )
                 proxynext.arrayptrs = viewproxy.arrayptrs
+                proxynext.bufferptrs = viewproxy.bufferptrs
                 proxynext.pylookup = viewproxy.pylookup
 
                 outdata = self.contenttype.lower_getitem_at_check(
@@ -881,7 +1033,7 @@ class ByteMaskedArrayType(ContentType, ak._lookup.ByteMaskedLookup):
         )
 
         maskpos = posat(context, builder, viewproxy.pos, self.MASK)
-        maskptr = getat(context, builder, viewproxy.arrayptrs, maskpos)
+        maskptr = getbuffer(context, builder, viewproxy.bufferptrs, maskpos)
         maskarraypos = builder.add(viewproxy.start, atval)
         byte = getat(
             context, builder, maskptr, maskarraypos, rettype=self.masktype.dtype
@@ -905,6 +1057,7 @@ class ByteMaskedArrayType(ContentType, ak._lookup.ByteMaskedLookup):
                 proxynext.start = viewproxy.start
                 proxynext.stop = viewproxy.stop
                 proxynext.arrayptrs = viewproxy.arrayptrs
+                proxynext.bufferptrs = viewproxy.bufferptrs
                 proxynext.pylookup = viewproxy.pylookup
 
                 outdata = self.contenttype.lower_getitem_at_check(
@@ -1004,7 +1157,7 @@ class BitMaskedArrayType(ContentType, ak._lookup.BitMaskedLookup):
         )
 
         maskpos = posat(context, builder, viewproxy.pos, self.MASK)
-        maskptr = getat(context, builder, viewproxy.arrayptrs, maskpos)
+        maskptr = getbuffer(context, builder, viewproxy.bufferptrs, maskpos)
         maskarraypos = bitatval
         byte = getat(
             context, builder, maskptr, maskarraypos, rettype=self.masktype.dtype
@@ -1038,6 +1191,7 @@ class BitMaskedArrayType(ContentType, ak._lookup.BitMaskedLookup):
                 proxynext.start = viewproxy.start
                 proxynext.stop = viewproxy.stop
                 proxynext.arrayptrs = viewproxy.arrayptrs
+                proxynext.bufferptrs = viewproxy.bufferptrs
                 proxynext.pylookup = viewproxy.pylookup
 
                 outdata = self.contenttype.lower_getitem_at_check(
@@ -1131,6 +1285,7 @@ class UnmaskedArrayType(ContentType, ak._lookup.UnmaskedLookup):
         proxynext.start = viewproxy.start
         proxynext.stop = viewproxy.stop
         proxynext.arrayptrs = viewproxy.arrayptrs
+        proxynext.bufferptrs = viewproxy.bufferptrs
         proxynext.pylookup = viewproxy.pylookup
 
         outdata = self.contenttype.lower_getitem_at_check(
@@ -1352,6 +1507,7 @@ class RecordArrayType(ContentType, ak._lookup.RecordLookup):
                 atval, builder.add(viewproxy.start, context.get_constant(numba.intp, 1))
             )
             proxynext.arrayptrs = viewproxy.arrayptrs
+            proxynext.bufferptrs = viewproxy.bufferptrs
             proxynext.pylookup = viewproxy.pylookup
 
             return contenttype.lower_getitem_at_check(
@@ -1381,6 +1537,7 @@ class RecordArrayType(ContentType, ak._lookup.RecordLookup):
         proxynext.start = viewproxy.start
         proxynext.stop = viewproxy.stop
         proxynext.arrayptrs = viewproxy.arrayptrs
+        proxynext.bufferptrs = viewproxy.bufferptrs
         proxynext.pylookup = viewproxy.pylookup
 
         return proxynext._getvalue()
@@ -1409,6 +1566,7 @@ class RecordArrayType(ContentType, ak._lookup.RecordLookup):
             builder.add(arrayviewproxy.start, context.get_constant(numba.intp, 1)),
         )
         proxynext.arrayptrs = arrayviewproxy.arrayptrs
+        proxynext.bufferptrs = arrayviewproxy.bufferptrs
         proxynext.pylookup = arrayviewproxy.pylookup
 
         nextviewtype = ak._connect.numba.arrayview.wrap(

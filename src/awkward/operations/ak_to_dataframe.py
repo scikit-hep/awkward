@@ -1,6 +1,5 @@
 # BSD 3-Clause License; see https://github.com/scikit-hep/awkward/blob/main/LICENSE
 
-from __future__ import annotations
 
 from functools import reduce
 from operator import iconcat
@@ -24,7 +23,19 @@ def _default_levelname(index: int) -> str:
 def to_dataframe(
     array, *, how="inner", levelname=_default_levelname, anonymous="values"
 ):
-    """
+    """Converts an Awkward Array into a pandas DataFrame.
+
+    The resulting DataFrame(s) contains no Awkward structures.
+
+    #ak.Array structures can't be losslessly converted into a single
+    DataFrame; different fields in a record structure might have different
+    nested list lengths, but a DataFrame can have only one index.
+
+    If `how` is None, this function always returns a list of DataFrames (even
+    if it contains only one DataFrame); otherwise `how` is passed to
+    [pd.merge](https://pandas.pydata.org/pandas-docs/version/1.0.3/reference/api/pandas.merge.html)
+    to merge them into a single DataFrame with the associated loss of data.
+
     Args:
         array: Array-like data (anything #ak.to_layout recognizes).
         how (None or str): Passed to
@@ -36,24 +47,16 @@ def to_dataframe(
         anonymous (str): Column name to use if the `array` does not contain
             records; otherwise, column names are derived from record fields.
 
-    Converts Awkward data structures into Pandas
-    [MultiIndex](https://pandas.pydata.org/pandas-docs/stable/user_guide/advanced.html)
-    rows and columns. The resulting DataFrame(s) contains no Awkward structures.
+    Returns:
+        A Pandas [MultiIndex](https://pandas.pydata.org/pandas-docs/stable/user_guide/advanced.html)
+        DataFrame holding the data of `array`.
 
-    #ak.Array structures can't be losslessly converted into a single DataFrame;
-    different fields in a record structure might have different nested list
-    lengths, but a DataFrame can have only one index.
-
-    If `how` is None, this function always returns a list of DataFrames (even
-    if it contains only one DataFrame); otherwise `how` is passed to
-    [pd.merge](https://pandas.pydata.org/pandas-docs/version/1.0.3/reference/api/pandas.merge.html)
-    to merge them into a single DataFrame with the associated loss of data.
-
-    In the following example, nested lists are converted into MultiIndex rows.
-    The index level names `"entry"`, `"subentry"` and `"subsubentry"` can be
-    controlled with the `levelname` parameter. The column name `"values"` is
-    assigned because this array has no fields; it can be controlled with the
-    `anonymous` parameter.
+    Examples:
+        In the following example, nested lists are converted into MultiIndex rows.
+        The index level names `"entry"`, `"subentry"` and `"subsubentry"` can be
+        controlled with the `levelname` parameter. The column name `"values"` is
+        assigned because this array has no fields; it can be controlled with the
+        `anonymous` parameter.
 
         >>> ak.to_dataframe(ak.Array([[[1.1, 2.2], [], [3.3]],
         ...                           [],
@@ -71,9 +74,9 @@ def to_dataframe(
         3     0        0               7.7
         4     0        0               8.8
 
-    In this example, nested records are converted into MultiIndex columns.
-    (MultiIndex rows and columns can be mixed; these examples are deliberately
-    simple.)
+        In this example, nested records are converted into MultiIndex columns.
+        (MultiIndex rows and columns can be mixed; these examples are deliberately
+        simple.)
 
         >>> ak.to_dataframe(ak.Array([
         ...     {"I": {"a": _, "b": {"i": _}}, "II": {"x": {"y": {"z": _}}}}
@@ -89,10 +92,10 @@ def to_dataframe(
         3      30  30  30
         4      40  40  40
 
-    The following two examples show how fields of different length lists are
-    merged. With `how="inner"` (default), only subentries that exist for all
-    fields are preserved; with `how="outer"`, all subentries are preserved at
-    the expense of requiring missing values.
+        The following two examples show how fields of different length lists are
+        merged. With `how="inner"` (default), only subentries that exist for all
+        fields are preserved; with `how="outer"`, all subentries are preserved at
+        the expense of requiring missing values.
 
         >>> ak.to_dataframe(ak.Array([{"x": [], "y": [4.4, 3.3, 2.2, 1.1]},
         ...                           {"x": [1], "y": [3.3, 2.2, 1.1]},
@@ -107,7 +110,7 @@ def to_dataframe(
               1         2  1.1
         3     0         1  1.1
 
-    The same with `how="outer"`:
+        The same with `how="outer"`:
 
         >>> ak.to_dataframe(ak.Array([{"x": [], "y": [4.4, 3.3, 2.2, 1.1]},
         ...                           {"x": [1], "y": [3.3, 2.2, 1.1]},
@@ -155,6 +158,41 @@ or
     conda install pandas"""
         ) from err
 
+    def _merge_multi_indexed_dfs(
+        df1: pandas.DataFrame, df2: pandas.DataFrame, how: str
+    ) -> pandas.DataFrame:
+        """Merge two DataFrames after aligning their MultiIndex levels."""
+        # Extra levels. At most one of these will be non-empty.
+        df1_extra = tuple(n for n in df1.index.names if n not in df2.index.names)
+        df2_extra = tuple(n for n in df2.index.names if n not in df1.index.names)
+
+        # Reset extra levels to columns
+        if df1_extra:
+            df1 = df1.reset_index(level=df1_extra)
+        if df2_extra:
+            df2 = df2.reset_index(level=df2_extra)
+
+        # Merge on aligned indices
+        merged = pandas.merge(df1, df2, left_index=True, right_index=True, how=how)
+
+        # Fill missing values in extra levels and convert to int
+        for n in df1_extra:
+            merged[n] = merged[n].fillna(0).astype(np.int64)
+        for n in df2_extra:
+            merged[n] = merged[n].fillna(0).astype(np.int64)
+
+        # Set index back with extra levels
+        if df1_extra or df2_extra:
+            merged = merged.set_index(list(df1_extra) + list(df2_extra), append=True)
+
+        # Keep all index levels int64, whatever dtype the merge produced
+        if isinstance(merged.index, pandas.MultiIndex):
+            merged.index = merged.index.set_levels(
+                [level.astype(np.int64) for level in merged.index.levels]
+            )
+
+        return merged
+
     if how is not None:
         out = None
         for df in to_dataframe(
@@ -163,7 +201,7 @@ or
             if out is None:
                 out = df
             else:
-                out = pandas.merge(out, df, how=how, left_index=True, right_index=True)
+                out = _merge_multi_indexed_dfs(out, df, how)
         return out
 
     def recurse(layout, row_arrays, col_names):
@@ -176,18 +214,16 @@ or
         elif layout.purelist_depth > 1:
             offsets, flattened = layout._offsets_and_flattened(axis=1, depth=1)
             starts, stops = offsets.data[:-1], offsets.data[1:]
-            counts = stops - starts
-            if ak._util.win or ak._util.bits32:
-                counts = layout.backend.nplike.astype(counts, np.int32)
+            # numpy.repeat needs counts that safely cast to intp (int32 on 32-bit)
+            counts = layout.backend.nplike.astype(stops - starts, np.intp, copy=False)
             if len(row_arrays) == 0:
                 newrows = [
-                    numpy.repeat(numpy.arange(len(counts), dtype=counts.dtype), counts)
+                    numpy.repeat(numpy.arange(len(counts), dtype=np.int64), counts)
                 ]
             else:
                 newrows = [numpy.repeat(x, counts) for x in row_arrays]
             newrows.append(
-                numpy.arange(offsets[-1], dtype=counts.dtype)
-                - numpy.repeat(starts, counts)
+                numpy.arange(offsets[-1], dtype=np.int64) - numpy.repeat(starts, counts)
             )
             return recurse(flattened, newrows, col_names)
 
@@ -255,7 +291,8 @@ or
             last_row_arrays is not None
             and len(last_row_arrays) == len(row_arrays)
             and all(
-                numpy.array_equal(x, y) for x, y in zip(last_row_arrays, row_arrays)
+                numpy.array_equal(x, y)
+                for x, y in zip(last_row_arrays, row_arrays, strict=True)
             )
         ):
             oldcolumns = tables[-1].columns

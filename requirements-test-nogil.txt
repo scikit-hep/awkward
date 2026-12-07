@@ -1,5 +1,8 @@
 fsspec>=2022.11.0;sys_platform != "win32"
-pandas>=0.24.0;sys_platform != "win32"
+jax[cpu]>=0.4.26;sys_platform != "win32"
+numexpr>=2.10.0
+pandas>=2.2.2
+pyarrow>=17.0.0;sys_platform != "win32"
 pytest>=6
 pytest-cov
 pytest-xdist

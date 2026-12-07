@@ -1,6 +1,5 @@
 # BSD 3-Clause License; see https://github.com/scikit-hep/awkward/blob/main/LICENSE
 
-from __future__ import annotations
 
 import pytest
 
@@ -80,6 +79,16 @@ def test_record_tuple():
     record_type = ak.types.from_datashape("10 * var * (int64, int32)")
     tuple_type = ak.types.from_datashape("10 * var * {x: int64, y: int32}")
     assert record_type != tuple_type
+
+
+def test_tuple_record_types_with_different_arity_are_not_equal():
+    one_item = ak.types.RecordType([ak.types.NumpyType("int64")], None)
+    two_items = ak.types.RecordType(
+        [ak.types.NumpyType("int64"), ak.types.NumpyType("float64")], None
+    )
+
+    assert not one_item.is_equal_to(two_items)
+    assert not two_items.is_equal_to(one_item)
 
 
 def test_record_permuted():

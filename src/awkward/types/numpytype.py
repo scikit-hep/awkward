@@ -44,27 +44,32 @@ def primitive_to_dtype(primitive):
         return out
 
 
-@lru_cache
 def dtype_to_primitive(dtype):
-    if dtype.kind.upper() == "M" and dtype == dtype.newbyteorder("="):
-        return str(dtype)
-    else:
-        out = _dtype_to_primitive_dict.get(dtype)
-        if out is None:
-            raise TypeError(
-                "unsupported dtype: {}. Must be one of\n\n    {}\n\nor a "
-                "datetime64/timedelta64 with units (e.g. 'datetime64[15us]')".format(
-                    repr(dtype), ", ".join(_primitive_to_dtype_dict)
-                )
-            )
+    out = _dtype_to_primitive_dict.get(dtype)
+    if out is not None:
         return out
+    if dtype.kind in "mM" and dtype.isnative:
+        return _time_dtype_to_primitive(dtype.str)
+    else:
+        raise TypeError(
+            "unsupported dtype: {}. Must be one of\n\n    {}\n\nor a "
+            "datetime64/timedelta64 with units (e.g. 'datetime64[15us]')".format(
+                repr(dtype), ", ".join(_primitive_to_dtype_dict)
+            )
+        )
+
+
+# keyed by dtype.str because time dtypes share a hash and compare unreliably
+@lru_cache
+def _time_dtype_to_primitive(typestr):
+    return str(np.dtype(typestr))
 
 
 _primitive_to_dtype_datetime = re.compile(
-    r"datetime64\[(\s*-?[0-9]*)?(Y|M|W|D|h|m|s|ms|us|\u03bc|ns|ps|fs|as)\]"
+    r"datetime64\[([ \t\n\r\f\v]*[0-9]+)?(Y|M|W|D|h|m|s|ms|us|\u03bcs|ns|ps|fs|as)\]"
 )
 _primitive_to_dtype_timedelta = re.compile(
-    r"timedelta64\[(\s*-?[0-9]*)?(Y|M|W|D|h|m|s|ms|us|\u03bc|ns|ps|fs|as)\]"
+    r"timedelta64\[([ \t\n\r\f\v]*[0-9]+)?(Y|M|W|D|h|m|s|ms|us|\u03bcs|ns|ps|fs|as)\]"
 )
 
 _primitive_to_dtype_dict = {
@@ -77,6 +82,7 @@ _primitive_to_dtype_dict = {
     "uint32": np.dtype(np.uint32),
     "int64": np.dtype(np.int64),
     "uint64": np.dtype(np.uint64),
+    "float16": np.dtype(np.float16),
     "float32": np.dtype(np.float32),
     "float64": np.dtype(np.float64),
     "complex64": np.dtype(np.complex64),
@@ -85,8 +91,6 @@ _primitive_to_dtype_dict = {
     "timedelta64": np.dtype(np.timedelta64),
 }
 
-if hasattr(np, "float16"):
-    _primitive_to_dtype_dict["float16"] = np.dtype(np.float16)
 if hasattr(np, "float128"):
     _primitive_to_dtype_dict["float128"] = np.dtype(np.float128)
 if hasattr(np, "complex256"):
@@ -94,7 +98,9 @@ if hasattr(np, "complex256"):
 
 _dtype_to_primitive_dict = {}
 for primitive, dtype in _primitive_to_dtype_dict.items():
-    _dtype_to_primitive_dict[dtype] = primitive
+    # time dtypes share a hash and compare unreliably
+    if dtype.kind not in "mM":
+        _dtype_to_primitive_dict[dtype] = primitive
 
 
 @final

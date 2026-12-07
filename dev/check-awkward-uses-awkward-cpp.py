@@ -1,12 +1,11 @@
 # BSD 3-Clause License; see https://github.com/scikit-hep/awkward/blob/main/LICENSE
 
-from __future__ import annotations
 
 import pathlib
+import tomllib
 
 import packaging.requirements
 import packaging.utils
-import tomli
 
 THIS_FILE = pathlib.Path(__file__)
 
@@ -15,12 +14,12 @@ def main():
     # Get the dependencies of `awkward`
     awkward_path = THIS_FILE.parents[1]
     with open(awkward_path / "pyproject.toml", "rb") as f:
-        awkward_metadata = tomli.load(f)
+        awkward_metadata = tomllib.load(f)
 
     # Get the dependencies of `awkward-cpp`
     awkward_cpp_path = THIS_FILE.parents[1] / "awkward-cpp"
     with open(awkward_cpp_path / "pyproject.toml", "rb") as f:
-        awkward_cpp_metadata = tomli.load(f)
+        awkward_cpp_metadata = tomllib.load(f)
 
     # Find the awkward-cpp requirement in awkward's dependencies
     awkward_requirements = [

@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 from os import fsdecode, path
 
 from awkward._dispatch import high_level_function
@@ -13,29 +11,37 @@ def to_parquet_dataset(
     filenames=None,
     storage_options=None,
 ):
-    """
-    Args:
-        directory (str or Path): A directory in which to write `_common_metadata`
-            and `_metadata`, making the directory of Parquet files into a dataset.
-        filenames (None or list of str or Path): If None, the `directory` will be
-            recursively searched for files ending in `filename_extension` and
-            sorted lexicographically. Otherwise, this explicit list of files is
-            taken and row-groups are concatenated in its given order. If any
-            filenames are relative, they are interpreted relative to `directory`.
-        filename_extension (str): Filename extension (including `.`) to use to
-            search for files recursively. Ignored if `filenames` is None.
-
-    Creates a `_common_metadata` and a `_metadata` in a directory of Parquet files.
-
-        >>> ak.to_parquet(array1, "/directory/arr1.parquet", parquet_compliant_nested=True)
-        >>> ak.to_parquet(array2, "/directory/arr2.parquet", parquet_compliant_nested=True)
-        >>> ak.to_parquet_dataset("/directory")
+    """Creates a `_common_metadata` and a `_metadata` in a directory of Parquet files.
 
     The `_common_metadata` contains the schema that all files share. (If the files
     have different schemas, this function raises an exception.)
 
     The `_metadata` contains row-group metadata used to seek to specific row-groups
     within the multi-file dataset.
+
+    Args:
+        directory (str or Path): A directory in which to write `_common_metadata`
+            and `_metadata`, making the directory of Parquet files into a dataset.
+        filenames (None, str, or list of str or Path): If None, the `directory`
+            will be recursively searched for files ending in `.parquet` or
+            `.parq` and sorted lexicographically. Otherwise, each entry is
+            treated as a glob pattern, matches that do not end in `.parquet`
+            or `.parq` are ignored, and row-groups are concatenated in the
+            resulting order. If any filenames are relative, they are
+            interpreted relative to `directory`.
+        storage_options (None or dict): Any additional options to pass to
+            [fsspec.core.url_to_fs](https://filesystem-spec.readthedocs.io/en/latest/api.html#fsspec.core.url_to_fs)
+            to open the `directory`.
+
+    Returns:
+        A 2-tuple `(common_metadata_path, metadata_path)` with the paths to the
+        `_common_metadata` and `_metadata` files created in the given directory
+        of Parquet files.
+
+    Examples:
+        >>> ak.to_parquet(array1, "/directory/arr1.parquet", parquet_compliant_nested=True)
+        >>> ak.to_parquet(array2, "/directory/arr2.parquet", parquet_compliant_nested=True)
+        >>> ak.to_parquet_dataset("/directory")
     """
 
     return _impl(directory, filenames, storage_options)
@@ -58,7 +64,7 @@ def _impl(directory, filenames, storage_options):
         ) from None
     fs, destination = fsspec.core.url_to_fs(directory, **(storage_options or {}))
     if not fs.isdir(destination):
-        raise ValueError(f"{destination!r} is not a directory" + {__file__})
+        raise ValueError(f"{destination!r} is not a directory")
 
     filepaths = get_filepaths(filenames, fs, destination)
 

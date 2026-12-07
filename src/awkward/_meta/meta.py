@@ -6,6 +6,7 @@ from awkward._typing import (
     ClassVar,
     JSONMapping,
     JSONSerializable,
+    Literal,
     Self,
 )
 from awkward._util import UNSET, Sentinel
@@ -24,6 +25,15 @@ class Meta:
     is_unmasked: ClassVar[bool] = False
 
     _parameters: JSONMapping | None
+
+    def _mergeable_next(
+        self,
+        other: Meta,
+        mergebool: bool,
+        mergecastable: Literal["same_kind", "equiv", "family"],
+    ) -> bool:
+        """Compare metadata without reading, allocating, or merging data buffers."""
+        raise NotImplementedError
 
     @property
     def parameters(self) -> JSONMapping:
@@ -117,5 +127,5 @@ class Meta:
     def dimension_optiontype(self) -> bool:
         raise NotImplementedError
 
-    def copy(self, *, parameters: JSONMapping | None | Sentinel = UNSET) -> Self:
+    def copy(self, *, parameters: JSONMapping | Sentinel | None = UNSET) -> Self:
         raise NotImplementedError

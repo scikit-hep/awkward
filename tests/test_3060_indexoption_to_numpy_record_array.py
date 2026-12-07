@@ -1,6 +1,5 @@
 # BSD 3-Clause License; see https://github.com/scikit-hep/awkward/blob/main/LICENSE
 
-from __future__ import annotations
 
 import numpy as np
 
@@ -16,8 +15,4 @@ def test_to_numpy_record_array():
     )
     assert np.array_equal(test_array["x"], expected_numpy["x"])
     # equal_nan not supported on integer arrays
-    try:
-        assert np.array_equal(test_array["y"], expected_numpy["y"], equal_nan=True)
-    except TypeError:
-        # older numpy versions do not support `equal_nan`
-        assert np.array_equal(test_array["y"].filled(), expected_numpy["y"].filled())
+    assert np.array_equal(test_array["y"], expected_numpy["y"], equal_nan=True)

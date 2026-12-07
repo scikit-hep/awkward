@@ -4,7 +4,6 @@
 
 # string transforms
 # https://arrow.apache.org/docs/python/api/compute.html#string-transforms
-from __future__ import annotations
 from awkward.operations.str.akstr_capitalize import *
 
 # string padding
@@ -82,6 +81,12 @@ from awkward.operations.str.akstr_to_categorical import *
 from awkward.operations.str.akstr_trim import *
 from awkward.operations.str.akstr_trim_whitespace import *
 from awkward.operations.str.akstr_upper import *
+
+__all__ = [k for k in locals() if not k.startswith("akstr_")]
+
+
+def __dir__():
+    return __all__
 
 
 def _drop_option_preserving_form(layout, ensure_empty_mask: bool = False):

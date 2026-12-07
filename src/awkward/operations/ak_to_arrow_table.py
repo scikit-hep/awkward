@@ -1,10 +1,10 @@
 # BSD 3-Clause License; see https://github.com/scikit-hep/awkward/blob/main/LICENSE
 
-from __future__ import annotations
 
 import json
 
 import awkward as ak
+from awkward._attrs import serializable_attrs_of
 from awkward._dispatch import high_level_function
 from awkward._nplikes.numpy_like import NumpyMetadata
 from awkward._typing import Any
@@ -26,7 +26,26 @@ def to_arrow_table(
     extensionarray=True,
     count_nulls=True,
 ):
-    """
+    """Converts an Awkward Array into an Apache Arrow table.
+
+    This produces arrays of type `pyarrow.Table`. If you want an Arrow array,
+    see #ak.to_arrow.
+
+    This function always preserves the values of a dataset; i.e. the Python objects
+    returned by #ak.to_list are identical to the Python objects returned by Arrow's
+    `to_pylist` method. With `extensionarray=True`, this function also preserves the
+    data type (high-level #ak.types.Type, though not the low-level #ak.forms.Form),
+    even through Parquet, making Parquet a good way to save Awkward Arrays for later
+    use. If any third-party tools don't recognize Arrow's extension arrays, set this
+    option to False for plain Arrow arrays.
+
+    The array's #ak.Array.attrs are stored in the table's schema metadata, so that
+    #ak.from_arrow can restore them; they must therefore be JSON-compatible.
+    Transient attrs (those whose keys start with `"@"`) are dropped, as they are
+    when pickling.
+
+    See also #ak.from_arrow, #ak.to_arrow, #ak.to_parquet.
+
     Args:
         array: Array-like data (anything #ak.to_layout recognizes).
         list_to32 (bool): If True, convert Awkward lists into 32-bit Arrow lists
@@ -56,20 +75,8 @@ def to_arrow_table(
             and include these in the resulting Arrow array, which makes some downstream
             applications faster. If False, skip the up-front cost of counting them.
 
-    Converts an Awkward Array into an Apache Arrow table.
-
-    This produces arrays of type `pyarrow.Table`. If you want an Arrow array,
-    see #ak.to_arrow.
-
-    This function always preserves the values of a dataset; i.e. the Python objects
-    returned by #ak.to_list are identical to the Python objects returned by Arrow's
-    `to_pylist` method. With `extensionarray=True`, this function also preserves the
-    data type (high-level #ak.types.Type, though not the low-level #ak.forms.Form),
-    even through Parquet, making Parquet a good way to save Awkward Arrays for later
-    use. If any third-party tools don't recognize Arrow's extension arrays, set this
-    option to False for plain Arrow arrays.
-
-    See also #ak.from_arrow, #ak.to_arrow, #ak.to_parquet.
+    Returns:
+        An Apache Arrow table (`pyarrow.Table`) with the same data as `array`.
     """
     # Dispatch
     yield (array,)
@@ -97,7 +104,11 @@ def _impl(
     extensionarray,
     count_nulls,
 ):
-    from awkward._connect.pyarrow import direct_Content_subclass, pyarrow
+    from awkward._connect.pyarrow import (
+        direct_Content_subclass,
+        pyarrow,
+        table_with_attrs,
+    )
 
     layout = ak.operations.to_layout(array, allow_record=True, primitive_policy="error")
     if isinstance(layout, ak.record.Record):
@@ -186,9 +197,15 @@ def _impl(
     )
     out = pyarrow.Table.from_batches([batch])
 
-    if schema_parameters is None:
-        return out
-    else:
-        return out.replace_schema_metadata(
+    if schema_parameters is not None:
+        out = out.replace_schema_metadata(
             {"ak:parameters": json.dumps(schema_parameters)}
         )
+
+    # unlike a bare Arrow array, a Table can hold the attrs in its schema metadata,
+    # which is where Parquet expects to find them too
+    attrs = serializable_attrs_of(array)
+    if attrs is not None:
+        out = table_with_attrs(out, attrs)
+
+    return out

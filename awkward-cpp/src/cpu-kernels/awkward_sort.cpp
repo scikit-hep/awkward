@@ -3,298 +3,91 @@
 #define FILENAME(line) FILENAME_FOR_EXCEPTIONS_C("src/cpu-kernels/awkward_sort.cpp", line)
 
 #include "awkward/kernels.h"
+#include "awkward/numeric-sort.h"
+#include "awkward/kernel-utils.h"
 
 #include <algorithm>
-#include <cmath>
 #include <numeric>
 #include <vector>
 
 template <typename T>
-bool sort_order_ascending(T l, T r)
-{
-  return !std::isnan(static_cast<double>(r)) && (std::isnan(static_cast<double>(l)) || l < r);
-}
-
-template <typename T>
-bool sort_order_descending(T l, T r)
-{
-  return !std::isnan(static_cast<double>(r)) && (std::isnan(static_cast<double>(l)) || l > r);
-}
-
-template <typename T>
 ERROR awkward_sort(
-  T* toptr,
-  const T* fromptr,
+  T* __restrict__ toptr,
+  const T* __restrict__ fromptr,
   int64_t length,
-  const int64_t* offsets,
+  const int64_t* __restrict__ offsets,
   int64_t offsetslength,
-  int64_t parentslength,
   bool ascending,
   bool stable) {
+  const auto error = awkward::kernel::validate_sort_offsets(
+      offsets, offsetslength, length, FILENAME(__LINE__));
+  if (error.str != nullptr) {
+    return error;
+  }
   std::vector<int64_t> index(length);
-  std::iota(index.begin(), index.end(), 0);
+  std::iota(index.begin(), index.end(), int64_t{0});
 
-  if (ascending  &&  stable) {
-    for (int64_t i = 0;  i < offsetslength - 1;  i++) {
-      auto start = std::next(index.begin(), offsets[i]);
-      auto stop = std::next(index.begin(), offsets[i + 1]);
-      std::stable_sort(start, stop, [&fromptr](int64_t i1, int64_t i2) {
-        return sort_order_ascending<T>(fromptr[i1], fromptr[i2]);
-      });
-    }
-  }
-  else if (!ascending  &&  stable) {
-    for (int64_t i = 0;  i < offsetslength - 1;  i++) {
-      auto start = std::next(index.begin(), offsets[i]);
-      auto stop = std::next(index.begin(), offsets[i + 1]);
-      std::stable_sort(start, stop, [&fromptr](int64_t i1, int64_t i2) {
-        return sort_order_descending<T>(fromptr[i1], fromptr[i2]);
-      });
-    }
-  }
-  else if (ascending  &&  !stable) {
-    for (int64_t i = 0;  i < offsetslength - 1;  i++) {
-      auto start = std::next(index.begin(), offsets[i]);
-      auto stop = std::next(index.begin(), offsets[i + 1]);
-      std::sort(start, stop, [&fromptr](int64_t i1, int64_t i2) {
-        return sort_order_ascending<T>(fromptr[i1], fromptr[i2]);
-      });
-    }
-  }
-  else {
-    for (int64_t i = 0;  i < offsetslength - 1;  i++) {
-      auto start = std::next(index.begin(), offsets[i]);
-      auto stop = std::next(index.begin(), offsets[i + 1]);
-      std::sort(start, stop, [&fromptr](int64_t i1, int64_t i2) {
-        return sort_order_descending<T>(fromptr[i1], fromptr[i2]);
-      });
+  // Each segment of `index` is sorted independently.
+  for (int64_t i = 0; i < offsetslength - 1; i++) {
+    int64_t start_off = static_cast<int64_t>(offsets[i]);
+    int64_t stop_off = static_cast<int64_t>(offsets[i + 1]);
+    if (start_off >= stop_off) continue;
+    auto start = index.begin() + start_off;
+    auto stop = index.begin() + stop_off;
+    // Hoist the ascending/stable dispatch outside the per-element
+    // comparisons (one branch per segment instead of O(n log n)).
+    if (stable) {
+      if (ascending) {
+        std::stable_sort(start, stop, [fromptr](int64_t i1, int64_t i2) {
+          return awkward::kernel::NumericOrder<T, true>{}(fromptr[i1], fromptr[i2]);
+        });
+      } else {
+        std::stable_sort(start, stop, [fromptr](int64_t i1, int64_t i2) {
+          return awkward::kernel::NumericOrder<T, false>{}(fromptr[i1], fromptr[i2]);
+        });
+      }
+    } else {
+      if (ascending) {
+        std::sort(start, stop, [fromptr](int64_t i1, int64_t i2) {
+          return awkward::kernel::NumericOrder<T, true>{}(fromptr[i1], fromptr[i2]);
+        });
+      } else {
+        std::sort(start, stop, [fromptr](int64_t i1, int64_t i2) {
+          return awkward::kernel::NumericOrder<T, false>{}(fromptr[i1], fromptr[i2]);
+        });
+      }
     }
   }
 
-  for (int64_t i = 0;  i < parentslength;  i++) {
+  // In the offsets representation, the number of elements to copy out is
+  // the final offset. Values before the first segment are copied unchanged.
+  // The output suffix beyond that boundary is intentionally left untouched.
+  int64_t total = (offsetslength > 0) ? offsets[offsetslength - 1] : 0;
+  int64_t copy_length = (total < length) ? total : length;
+  for (int64_t i = 0; i < copy_length; i++) {
     toptr[i] = fromptr[index[i]];
   }
-
   return success();
 }
-ERROR awkward_sort_bool(
-  bool* toptr,
-  const bool* fromptr,
-  int64_t length,
-  const int64_t* offsets,
-  int64_t offsetslength,
-  int64_t parentslength,
-  bool ascending,
-  bool stable) {
-  return awkward_sort<bool>(
-    toptr,
-    fromptr,
-    length,
-    offsets,
-    offsetslength,
-    parentslength,
-    ascending,
-    stable);
-}
-ERROR awkward_sort_int8(
-  int8_t* toptr,
-  const int8_t* fromptr,
-  int64_t length,
-  const int64_t* offsets,
-  int64_t offsetslength,
-  int64_t parentslength,
-  bool ascending,
-  bool stable) {
-  return awkward_sort<int8_t>(
-    toptr,
-    fromptr,
-    length,
-    offsets,
-    offsetslength,
-    parentslength,
-    ascending,
-    stable);
-}
-ERROR awkward_sort_uint8(
-  uint8_t* toptr,
-  const uint8_t* fromptr,
-  int64_t length,
-  const int64_t* offsets,
-  int64_t offsetslength,
-  int64_t parentslength,
-  bool ascending,
-  bool stable) {
-  return awkward_sort<uint8_t>(
-    toptr,
-    fromptr,
-    length,
-    offsets,
-    offsetslength,
-    parentslength,
-    ascending,
-    stable);
-}
-ERROR awkward_sort_int16(
-  int16_t* toptr,
-  const int16_t* fromptr,
-  int64_t length,
-  const int64_t* offsets,
-  int64_t offsetslength,
-  int64_t parentslength,
-  bool ascending,
-  bool stable) {
-  return awkward_sort<int16_t>(
-    toptr,
-    fromptr,
-    length,
-    offsets,
-    offsetslength,
-    parentslength,
-    ascending,
-    stable);
-}
-ERROR awkward_sort_uint16(
-  uint16_t* toptr,
-  const uint16_t* fromptr,
-  int64_t length,
-  const int64_t* offsets,
-  int64_t offsetslength,
-  int64_t parentslength,
-  bool ascending,
-  bool stable) {
-  return awkward_sort<uint16_t>(
-    toptr,
-    fromptr,
-    length,
-    offsets,
-    offsetslength,
-    parentslength,
-    ascending,
-    stable);
-}
-ERROR awkward_sort_int32(
-  int32_t* toptr,
-  const int32_t* fromptr,
-  int64_t length,
-  const int64_t* offsets,
-  int64_t offsetslength,
-  int64_t parentslength,
-  bool ascending,
-  bool stable) {
-  return awkward_sort<int32_t>(
-    toptr,
-    fromptr,
-    length,
-    offsets,
-    offsetslength,
-    parentslength,
-    ascending,
-    stable);
-}
-ERROR awkward_sort_uint32(
-  uint32_t* toptr,
-  const uint32_t* fromptr,
-  int64_t length,
-  const int64_t* offsets,
-  int64_t offsetslength,
-  int64_t parentslength,
-  bool ascending,
-  bool stable) {
-  return awkward_sort<uint32_t>(
-    toptr,
-    fromptr,
-    length,
-    offsets,
-    offsetslength,
-    parentslength,
-    ascending,
-    stable);
-}
-ERROR awkward_sort_int64(
-  int64_t* toptr,
-  const int64_t* fromptr,
-  int64_t length,
-  const int64_t* offsets,
-  int64_t offsetslength,
-  int64_t parentslength,
-  bool ascending,
-  bool stable) {
-  return awkward_sort<int64_t>(
-    toptr,
-    fromptr,
-    length,
-    offsets,
-    offsetslength,
-    parentslength,
-    ascending,
-    stable);
-}
-ERROR awkward_sort_uint64(
-  uint64_t* toptr,
-  const uint64_t* fromptr,
-  int64_t length,
-  const int64_t* offsets,
-  int64_t offsetslength,
-  int64_t parentslength,
-  bool ascending,
-  bool stable) {
-  return awkward_sort<uint64_t>(
-    toptr,
-    fromptr,
-    length,
-    offsets,
-    offsetslength,
-    parentslength,
-    ascending,
-    stable);
-}
-ERROR awkward_sort_float32(
-  float* toptr,
-  const float* fromptr,
-  int64_t length,
-  const int64_t* offsets,
-  int64_t offsetslength,
-  int64_t parentslength,
-  bool ascending,
-  bool stable) {
-  return awkward_sort<float>(
-    toptr,
-    fromptr,
-    length,
-    offsets,
-    offsetslength,
-    parentslength,
-    ascending,
-    stable);
-}
-ERROR awkward_sort_float64(
-  double* toptr,
-  const double* fromptr,
-  int64_t length,
-  const int64_t* offsets,
-  int64_t offsetslength,
-  int64_t parentslength,
-  bool ascending,
-  bool stable) {
-  return awkward_sort<double>(
-    toptr,
-    fromptr,
-    length,
-    offsets,
-    offsetslength,
-    parentslength,
-    ascending,
-    stable);
-}
 
-template <>
-bool sort_order_ascending(bool l, bool r)
-{
-  return l < r;
-}
+#define SORT(FUNC, T)                                                      \
+  ERROR FUNC(                                               \
+    T* toptr, const T* fromptr, int64_t length,                            \
+    const int64_t* offsets, int64_t offsetslength,                         \
+    bool ascending, bool stable) {                                         \
+    return awkward_sort<T>(                                                \
+      toptr, fromptr, length, offsets, offsetslength,                      \
+      ascending, stable);                                                  \
+  }
 
-template <>
-bool sort_order_descending(bool l, bool r)
-{
-  return l > r;
-}
+SORT(awkward_sort_bool, bool)
+SORT(awkward_sort_int8, int8_t)
+SORT(awkward_sort_uint8, uint8_t)
+SORT(awkward_sort_int16, int16_t)
+SORT(awkward_sort_uint16, uint16_t)
+SORT(awkward_sort_int32, int32_t)
+SORT(awkward_sort_uint32, uint32_t)
+SORT(awkward_sort_int64, int64_t)
+SORT(awkward_sort_uint64, uint64_t)
+SORT(awkward_sort_float32, float)
+SORT(awkward_sort_float64, double)

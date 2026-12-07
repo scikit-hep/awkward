@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import cupy as cp
 import numpy as np
 import pytest
@@ -22,8 +20,11 @@ offsets2 = ak.index.IndexU32(np.array([0, 2, 3, 3, 5], np.uint32))
 @pytest.fixture(scope="function", autouse=True)
 def cleanup_cuda():
     yield
+    try:
+        cp.cuda.Device().synchronize()  # wait for all kernels
+    except cp.cuda.runtime.CUDARuntimeError as e:
+        print("GPU error during sync:", e)
     cp._default_memory_pool.free_all_blocks()
-    cp.cuda.Device().synchronize()
 
 
 def tests_0020_support_unsigned_indexes_listarray_ellipsis():

@@ -1,8 +1,8 @@
 # BSD 3-Clause License; see https://github.com/scikit-hep/awkward/blob/main/LICENSE
 
-from __future__ import annotations
 
 import awkward as ak
+from awkward._attrs import serializable_attrs_of
 from awkward._dispatch import high_level_function
 from awkward._nplikes.numpy_like import NumpyMetadata
 
@@ -23,7 +23,27 @@ def to_arrow(
     extensionarray=True,
     count_nulls=True,
 ):
-    """
+    """Converts an Awkward Array into an Apache Arrow array.
+
+    This produces arrays of type `pyarrow.Array`. You might need to further
+    manipulations (using the pyarrow library) to build a `pyarrow.ChunkedArray`,
+    a `pyarrow.RecordBatch`, or a `pyarrow.Table`. For the latter, see #ak.to_arrow_table.
+
+    This function always preserves the values of a dataset; i.e. the Python objects
+    returned by #ak.to_list are identical to the Python objects returned by Arrow's
+    `to_pylist` method. With `extensionarray=True`, this function also preserves the
+    data type (high-level #ak.types.Type, though not the low-level #ak.forms.Form),
+    even through Parquet, making Parquet a good way to save Awkward Arrays for later
+    use. If any third-party tools don't recognize Arrow's extension arrays, set this
+    option to False for plain Arrow arrays.
+
+    With `extensionarray=True`, the array's #ak.Array.attrs are stored in the Arrow
+    type as well, so that #ak.from_arrow can restore them; they must therefore be
+    JSON-compatible. Transient attrs (those whose keys start with `"@"`) are dropped,
+    as they are when pickling.
+
+    See also #ak.from_arrow, #ak.to_arrow_table, #ak.to_parquet, #ak.from_arrow_schema.
+
     Args:
         array: Array-like data (anything #ak.to_layout recognizes).
         list_to32 (bool): If True, convert Awkward lists into 32-bit Arrow lists
@@ -53,21 +73,8 @@ def to_arrow(
             and include these in the resulting Arrow array, which makes some downstream
             applications faster. If False, skip the up-front cost of counting them.
 
-    Converts an Awkward Array into an Apache Arrow array.
-
-    This produces arrays of type `pyarrow.Array`. You might need to further
-    manipulations (using the pyarrow library) to build a `pyarrow.ChunkedArray`,
-    a `pyarrow.RecordBatch`, or a `pyarrow.Table`. For the latter, see #ak.to_arrow_table.
-
-    This function always preserves the values of a dataset; i.e. the Python objects
-    returned by #ak.to_list are identical to the Python objects returned by Arrow's
-    `to_pylist` method. With `extensionarray=True`, this function also preserves the
-    data type (high-level #ak.types.Type, though not the low-level #ak.forms.Form),
-    even through Parquet, making Parquet a good way to save Awkward Arrays for later
-    use. If any third-party tools don't recognize Arrow's extension arrays, set this
-    option to False for plain Arrow arrays.
-
-    See also #ak.from_arrow, #ak.to_arrow_table, #ak.to_parquet, #ak.from_arrow_schema.
+    Returns:
+        An Apache Arrow array (`pyarrow.Array`) with the same data as `array`.
     """
     # Dispatch
     yield (array,)
@@ -95,6 +102,8 @@ def _impl(
     extensionarray,
     count_nulls,
 ):
+    from awkward._connect.pyarrow import AwkwardArrowType, pyarrow
+
     layout = ak.operations.to_layout(array, allow_record=True, primitive_policy="error")
     if isinstance(layout, ak.record.Record):
         layout = layout.array[layout.at : layout.at + 1]
@@ -102,7 +111,7 @@ def _impl(
     else:
         record_is_scalar = False
 
-    return layout.to_arrow(
+    out = layout.to_arrow(
         list_to32=list_to32,
         string_to32=string_to32,
         bytestring_to32=bytestring_to32,
@@ -112,3 +121,13 @@ def _impl(
         count_nulls=count_nulls,
         record_is_scalar=record_is_scalar,
     )
+
+    # A bare Arrow array has nowhere to put metadata other than its type, so the
+    # attrs can only be stored (in the outermost type) if this is an extension array
+    attrs = serializable_attrs_of(array)
+    if attrs is not None and isinstance(out.type, AwkwardArrowType):
+        out = pyarrow.ExtensionArray.from_storage(
+            out.type.with_attrs(attrs), out.storage
+        )
+
+    return out
