@@ -71,3 +71,17 @@ def test_typetracer(backend):
         ak.to_backend(z, backend),
     )
     assert result.layout.form == expected.layout.form
+    assert str(result.type) == "4 * option[var * int64]"
+
+
+def test_condition_depth():
+    # A 1-D condition selects whole lists, so an unselected missing list does
+    # not mask the result. A 2-D condition broadcasts first, as in
+    # ak.broadcast_arrays, so the missing list masks the row.
+    x = ak.Array([[1, 2], None])
+    y = ak.Array([[10, 11], [12, 13]])
+    assert ak.where(ak.Array([True, False]), x, y).tolist() == [[1, 2], [12, 13]]
+    assert ak.where(ak.Array([[True, True], [False, False]]), x, y).tolist() == [
+        [1, 2],
+        None,
+    ]
