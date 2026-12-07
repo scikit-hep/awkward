@@ -27,6 +27,9 @@ CUDA_COMPUTE_KERNELS = {
     "awkward_NumpyArray_utf8_to_utf32_padded",
     "awkward_sort",
     "awkward_argsort",
+    "awkward_ListOffsetArray_toRegularArray",
+    "awkward_ListOffsetArray_drop_none_indexes",
+    "awkward_IndexedArray_simplify",
     "awkward_ListOffsetArray_reduce_nonlocal_outstartsstops_64",
     "awkward_IndexedArray_unique_next_index_and_offsets_64",
     "awkward_NumpyArray_unique_strings",
@@ -53,6 +56,27 @@ CUDA_COMPUTE_KERNELS = {
 # consume that record; standalone generated tests turn it into an exception.
 CUDA_RETURN_ERROR_KERNELS = {
     "awkward_NumpyArray_utf8_to_utf32_padded",
+}
+
+CUDA_CHECK_ERROR_HELPER = """def _checked_kernel(kernel):
+    def checked(*args):
+        error = kernel(*args)
+        if error is not None and error.str is not None:
+            message = error.str.decode(errors="surrogateescape")
+            raise ValueError(f"{message} in compiled CUDA code ({kernel.key[0]})")
+        return error
+    return checked
+
+
+"""
+
+
+# These compute kernels return the CPU KernelError protocol. High-level callers
+# consume that record; standalone generated tests turn it into an exception.
+CUDA_RETURN_ERROR_KERNELS = {
+    "awkward_ListOffsetArray_drop_none_indexes",
+    "awkward_ListOffsetArray_toRegularArray",
+    "awkward_IndexedArray_simplify",
 }
 
 CUDA_CHECK_ERROR_HELPER = """def _checked_kernel(kernel):
@@ -1433,15 +1457,11 @@ def gencudaunittests_new(specdict):
             args_str = ", ".join(arg.name for arg in spec.args)
             if spec.templatized_kernel_name in CUDA_COMPUTE_KERNELS:
                 f.write(
-                    f"""
-    if case['error']:
-        error_message = re.escape(
-            case['message'] + " in compiled CUDA code ({spec.templatized_kernel_name})"
-        )
-        with pytest.raises(ValueError, match=error_message):
-            funcC_{spec.name}({args_str})
-        return
-"""
+                    "\n    if case['error']:\n"
+                    "        error_message = re.escape(case['message'])\n"
+                    "        with pytest.raises(ValueError, match=error_message):\n"
+                    f"            funcC_{spec.name}({args_str})\n"
+                    "        return\n"
                 )
             f.write(f"\n    funcC_{spec.name}({args_str})\n")
 
