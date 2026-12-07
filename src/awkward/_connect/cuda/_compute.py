@@ -1000,7 +1000,8 @@ def awkward_reduce_nansum_count_complex(
         for i in range(offsets_data[row], offsets_data[row + 1]):
             re = input_data[2 * i]
             im = input_data[2 * i + 1]
-            if re == re and im == im:
+            # IEEE NaNs compare unequal to themselves; preserve infinities.
+            if re == re and im == im:  # pylint: disable=comparison-with-itself
                 real += re
                 imag += im
                 count += 1
