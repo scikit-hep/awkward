@@ -205,6 +205,8 @@ def defer_status(status, decode, *, stream, keepalive=()):
     read occurs here. The producer must enqueue on ``stream`` and guard unsafe
     downstream reads/writes on device; registration alone does not do that.
     Scratch must be private to the invocation and remain unmodified until drain.
+    If the implementation raises, retained buffers survive until stream
+    completion, but their potentially uninitialized statuses are not decoded.
     Returns a persistent CompletionRecord suitable for guard_index validation.
     Internal decoders may return _OwnedError to transfer a private fresh error.
     """
@@ -227,6 +229,7 @@ class Invocation:
         self.legacy = legacy
         self.completion = CompletionRecord()
         self.deferred_statuses = []
+        self.aborted = False
         self._name = name
         self._error_context = error_context
 
@@ -336,7 +339,10 @@ def _synchronize_cuda(stream):
                 error = None
                 owns_error = False
                 try:
-                    for status, decode, _keepalive in invocation.deferred_statuses:
+                    # An aborted submission may have registered a status that
+                    # was never written: keep its buffers, never decode it.
+                    statuses = () if invocation.aborted else invocation.deferred_statuses
+                    for status, decode, _keepalive in statuses:
                         decoded = decode(status.get(stream=stream).tolist())
                         owns_error = isinstance(decoded, _OwnedError)
                         error = decoded.error if owns_error else decoded
