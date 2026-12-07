@@ -518,6 +518,49 @@ def array_ufunc(ufunc, method: str, inputs, kwargs: dict[str, Any]):
         return tuple(wrapped_out)
 
 
+def array_cupy_elementwise_kernel(kernel, inputs, kwargs: dict[str, Any]):
+    """
+    Args:
+        kernel: a `cupy.ufunc` or `cupy.ElementwiseKernel`
+        inputs: the positional arguments of the call; at least one of them
+            is an Awkward Array or Record
+        kwargs: the keyword arguments of the call
+
+    Implements CuPy's `__cupy_override_elementwise_kernel__` protocol, which
+    `cupy.ufunc.__call__` and `cupy.ElementwiseKernel.__call__` use to hand
+    the call to an argument that knows how to evaluate it. The kernel is
+    applied to the innermost NumPy-like buffers, preserving the structure,
+    in the same way as #ak.Array.__array_ufunc__ applies NumPy ufuncs.
+    """
+    name = getattr(kernel, "__name__", type(kernel).__name__)
+
+    # CuPy calls the hook with the keyword arguments of `cupy.ufunc.__call__`
+    # (out, dtype, casting); `cupy.ElementwiseKernel.__call__` removes its own
+    # (size, stream, block_size) before calling the hook.
+    kwargs = dict(kwargs)
+    if kwargs.pop("out", None) is not None:
+        raise TypeError(
+            f"cupy kernel {name!r}: the 'out' argument is not supported for Awkward Arrays"
+        )
+    nin = getattr(kernel, "nin", None)
+    if nin is not None and len(inputs) != nin:
+        raise TypeError(
+            f"cupy kernel {name!r} takes {nin} input argument(s), but {len(inputs)} were given "
+            "(output arguments are not supported for Awkward Arrays)"
+        )
+
+    backend = backend_of(*inputs, coerce_to_common=True)
+    if backend.name != "cuda":
+        raise TypeError(
+            f"cupy kernel {name!r} can only be applied to Awkward Arrays with the "
+            f"'cuda' backend, not {backend.name!r}; "
+            "use ak.to_backend(array, 'cuda') to move the array to the GPU, "
+            "or use the equivalent NumPy ufunc"
+        )
+
+    return array_ufunc(kernel, "__call__", inputs, kwargs)
+
+
 def action_for_matmul(inputs):
     raise NotImplementedError
 

@@ -1704,6 +1704,44 @@ class Array(NDArrayOperatorsMixin, Iterable, Sized):
         with ak._errors.OperationErrorContext(name, inputs, kwargs):
             return ak._connect.numpy.array_ufunc(ufunc, method, inputs, kwargs)
 
+    def __cupy_override_elementwise_kernel__(self, kernel, *inputs, **kwargs):
+        """
+        Intercepts attempts to pass this Array to a CuPy
+        [universal function](https://docs.cupy.dev/en/stable/reference/ufunc.html)
+        or a user-defined
+        [cupy.ElementwiseKernel](https://docs.cupy.dev/en/stable/user_guide/kernel.html)
+        and passes it through the Array's structure, in the same way as
+        #ak.Array.__array_ufunc__ does for NumPy ufuncs.
+
+        The Array must have the `"cuda"` backend (see #ak.to_backend). For
+        example,
+
+            >>> import cupy as cp
+            >>> array = ak.to_backend(ak.Array([[1.1, -2.2, 3.3], [], [-4.4]]), "cuda")
+            >>> cp.abs(array).show()
+            [[1.1, 2.2, 3.3],
+             [],
+             [4.4]]
+
+            >>> squared_difference = cp.ElementwiseKernel(
+            ...     "float64 x, float64 y", "float64 z", "z = (x - y) * (x - y)", "sqdiff"
+            ... )
+            >>> squared_difference(array, 1.1).show()
+            [[0, 10.9, 4.84],
+             [],
+             [30.2]]
+
+        Only input arguments can be passed: output arguments and `out=` are
+        not supported.
+
+        See also #__array_ufunc__.
+        """
+        name = f"{type(kernel).__module__}.{getattr(kernel, '__name__', type(kernel).__name__)}"
+        with ak._errors.OperationErrorContext(name, inputs, kwargs):
+            return ak._connect.numpy.array_cupy_elementwise_kernel(
+                kernel, inputs, kwargs
+            )
+
     def __array_function__(self, func, types, args, kwargs):
         """
         Intercepts attempts to pass this Array to those NumPy functions other
@@ -2587,6 +2625,20 @@ class Record(NDArrayOperatorsMixin):
         name = f"{type(ufunc).__module__}.{ufunc.__name__}.{method!s}"
         with ak._errors.OperationErrorContext(name, inputs, kwargs):
             return ak._connect.numpy.array_ufunc(ufunc, method, inputs, kwargs)
+
+    def __cupy_override_elementwise_kernel__(self, kernel, *inputs, **kwargs):
+        """
+        Intercepts attempts to pass this Record to a CuPy ufunc or
+        `cupy.ElementwiseKernel` and passes it through the Record's structure.
+
+        See #ak.Array.__cupy_override_elementwise_kernel__ for a more complete
+        description.
+        """
+        name = f"{type(kernel).__module__}.{getattr(kernel, '__name__', type(kernel).__name__)}"
+        with ak._errors.OperationErrorContext(name, inputs, kwargs):
+            return ak._connect.numpy.array_cupy_elementwise_kernel(
+                kernel, inputs, kwargs
+            )
 
     @property
     def numba_type(self):
