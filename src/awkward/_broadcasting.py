@@ -445,6 +445,19 @@ def broadcast_to_offsets_avoiding_carry(
         raise AssertionError
 
 
+def _has_nested_lists(content: Content) -> bool:
+    """
+    True if `content`, looking through option-types, is a list (other than a string)
+    or a multidimensional NumpyArray: a level below which ak.where still has to
+    broadcast before it can select elements.
+    """
+    while content.is_option or (content.is_indexed and not content.is_option):
+        content = content.content
+    if content.is_numpy:
+        return content.purelist_depth > 1
+    return (content.is_list or content.is_regular) and not is_string_like(content)
+
+
 def apply_step(
     backend: Backend,
     inputs: Sequence,
@@ -1200,7 +1213,14 @@ def apply_step(
         elif any(x.is_option for x in contents):
             if all(not x.is_option or isinstance(x, UnmaskedArray) for x in contents):
                 return broadcast_any_option_all_UnmaskedArray()
-            elif options["function_name"] == "ak.where":
+            elif options["function_name"] == "ak.where" and not any(
+                _has_nested_lists(x) for x in contents
+            ):
+                # ak.where selects element-by-element, so a missing value in the
+                # branch that is *not* selected must not mask the result. That only
+                # applies where the selection happens, at the innermost level. A
+                # missing value at an outer (list) level is a missing list, and it
+                # propagates the same way as in every other broadcast (see #3560).
                 return broadcast_any_option_akwhere()
             else:
                 return broadcast_any_option()
