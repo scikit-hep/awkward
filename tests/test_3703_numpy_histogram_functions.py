@@ -63,7 +63,7 @@ def test_histogram2d():
     )
     # mixing Awkward and NumPy arguments
     assert_same(
-        np.histogram2d(ragged, 2 * flat, bins=ak.Array([0.0, 1.0, 6.0])),
+        np.histogram2d(ak.flatten(ragged), 2 * flat, bins=ak.Array([0.0, 1.0, 6.0])),
         np.histogram2d(flat, 2 * flat, bins=np.array([0.0, 1.0, 6.0])),
     )
 
@@ -114,3 +114,64 @@ def test_matplotlib_hist2d():
         np.testing.assert_array_equal(counts, np.histogram2d(flat, 2 * flat, bins=3)[0])
     finally:
         plt.close(fig)
+
+
+def test_records_are_rejected():
+    records = ak.Array([{"x": 1.0, "y": 10.0}, {"x": 2.0, "y": 20.0}])
+    with pytest.raises(TypeError, match="records"):
+        np.histogram(records, bins=2)
+    with pytest.raises(TypeError, match="records"):
+        np.histogram(ak.Array([[{"x": 1.0}], []]), bins=2)
+    with pytest.raises(TypeError, match="records"):
+        np.histogram2d(ak.Array([1.0, 2.0]), records, bins=2)
+    # a field of the records is fine
+    assert_same(
+        np.histogram(records.x, bins=2), np.histogram(np.array([1.0, 2.0]), bins=2)
+    )
+
+
+@pytest.mark.parametrize(
+    ("data", "weights"),
+    [
+        # same number of values, different shapes
+        (
+            ak.to_regular(ak.Array([[1.0, 2.0], [3.0, 4.0]])),
+            ak.Array([1.0, 2.0, 3.0, 4.0]),
+        ),
+        # same number of values, different list lengths
+        (ak.Array([[1.0, 2.0], [3.0]]), ak.Array([[1.0], [2.0, 3.0]])),
+        # different list lengths at a deeper axis
+        (
+            ak.Array([[[1.0, 2.0], [3.0]], [[4.0]]]),
+            ak.Array([[[1.0], [2.0, 3.0]], [[4.0]]]),
+        ),
+        # NumPy weights against ragged data
+        (ak.Array([[1.0, 2.0], [3.0]]), np.array([1.0, 2.0, 3.0])),
+    ],
+)
+def test_structures_must_match(data, weights):
+    with pytest.raises(ValueError, match="same structure"):
+        np.histogram(data, bins=2, weights=weights)
+    with pytest.raises(ValueError, match="same structure"):
+        np.histogram2d(data, weights, bins=2)
+    with pytest.raises(ValueError, match="same structure"):
+        np.histogramdd((data, data), bins=2, weights=weights)
+
+
+def test_matching_structures():
+    data = ak.Array([[[1.0, 2.0], [3.0]], [], [[4.0]]])
+    weights = ak.Array([[[1.0, 2.0], [3.0]], [], [[4.0]]])
+    assert_same(
+        np.histogram(data, bins=2, weights=weights),
+        np.histogram(
+            np.array([1.0, 2.0, 3.0, 4.0]),
+            bins=2,
+            weights=np.array([1.0, 2.0, 3.0, 4.0]),
+        ),
+    )
+    # regular Awkward data with NumPy weights of the same shape
+    regular = np.array([[1.0, 2.0], [3.0, 4.0]])
+    assert_same(
+        np.histogram(ak.Array(regular), bins=2, weights=regular),
+        np.histogram(regular, bins=2, weights=regular),
+    )

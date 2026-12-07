@@ -527,16 +527,76 @@ def convert_to_array(layout, dtype=None, copy=None):
     return numpy.asarray(out, dtype=dtype, copy=copy)
 
 
-def _histogram_data(arg, backend: Backend):
-    # NumPy's histogram functions flatten their data arguments, so do the same
-    # for Awkward Arrays: this also lets ragged arrays be histogrammed.
-    arg_backend = backend_of_obj(arg, default=None)
-    if arg_backend is None or arg_backend.nplike.is_own_array(arg):
-        return _to_rectilinear(arg, backend)
-    layout = ak.operations.ak_ravel._impl(
-        arg, highlevel=False, behavior=None, attrs=None
-    )
-    return layout.to_backend(backend).to_backend_array(allow_missing=False)
+def _contains_record(form) -> bool:
+    if form.is_record:
+        return True
+    elif form.is_union:
+        return any(_contains_record(x) for x in form.contents)
+    elif form.is_numpy or form.is_unknown:
+        return False
+    else:
+        return _contains_record(form.content)
+
+
+def _same_list_structure(left, right) -> bool:
+    if left.length != right.length or left.purelist_depth != right.purelist_depth:
+        return False
+    left, right = wrap_layout(left), wrap_layout(right)
+    for axis in range(1, left.layout.purelist_depth):
+        # compared one axis at a time: equal counts at this axis make the
+        # next axis's counts arrays have the same structure
+        if not ak.all(ak.num(left, axis=axis) == ak.num(right, axis=axis), axis=None):
+            return False
+    return True
+
+
+def _histogram_data(backend: Backend, **named_args):
+    """
+    Flattens the data arguments of a histogram function (the coordinates and
+    the weights), as NumPy does for multidimensional input. This lets ragged
+    Awkward Arrays be histogrammed. As in NumPy, the arguments must all have
+    the same structure, not just the same number of values after flattening.
+    """
+    out = dict.fromkeys(named_args)
+    named_args = {k: v for k, v in named_args.items() if v is not None}
+    if not any(
+        backend_of_obj(v, default=None) is not None
+        and not backend_of_obj(v, default=None).nplike.is_own_array(v)
+        for v in named_args.values()
+    ):
+        # no Awkward data arguments: let NumPy check and flatten them
+        out.update({k: _to_rectilinear(v, backend) for k, v in named_args.items()})
+        return list(out.values())
+
+    layouts = {}
+    for name, arg in named_args.items():
+        layout = ak.to_layout(
+            arg,
+            allow_record=False,
+            allow_unknown=False,
+            primitive_policy="error",
+            string_policy="error",
+        ).to_backend(backend)
+        if _contains_record(layout.form):
+            raise TypeError(
+                f"cannot histogram {name!r}: it contains records. Select a field, "
+                f"such as array.fieldname, to histogram its values"
+            )
+        layouts[name] = layout
+
+    (first_name, first), *others = layouts.items()
+    for name, other in others:
+        if not _same_list_structure(first, other):
+            raise ValueError(
+                f"{name!r} should have the same structure (list lengths) as "
+                f"{first_name!r}"
+            )
+
+    for name, layout in layouts.items():
+        out[name] = ak.operations.ak_ravel._impl(
+            layout, highlevel=False, behavior=None, attrs=None
+        ).to_backend_array(allow_missing=False)
+    return list(out.values())
 
 
 def _histogram_backend(*args) -> Backend:
@@ -552,36 +612,39 @@ def _histogram_backend(*args) -> Backend:
 @implements("histogram")
 def _histogram(a, bins=10, range=None, density=None, weights=None):
     backend = _histogram_backend(a, bins, range, weights)
+    a, weights = _histogram_data(backend, a=a, weights=weights)
     return numpy.histogram(
-        _histogram_data(a, backend),
+        a,
         bins=_to_rectilinear(bins, backend),
         range=_to_rectilinear(range, backend),
         density=density,
-        weights=_histogram_data(weights, backend),
+        weights=weights,
     )
 
 
 @implements("histogram_bin_edges")
 def _histogram_bin_edges(a, bins=10, range=None, weights=None):
     backend = _histogram_backend(a, bins, range, weights)
+    a, weights = _histogram_data(backend, a=a, weights=weights)
     return numpy.histogram_bin_edges(
-        _histogram_data(a, backend),
+        a,
         bins=_to_rectilinear(bins, backend),
         range=_to_rectilinear(range, backend),
-        weights=_histogram_data(weights, backend),
+        weights=weights,
     )
 
 
 @implements("histogram2d")
 def _histogram2d(x, y, bins=10, range=None, density=None, weights=None):
     backend = _histogram_backend(x, y, bins, range, weights)
+    x, y, weights = _histogram_data(backend, x=x, y=y, weights=weights)
     return numpy.histogram2d(
-        _histogram_data(x, backend),
-        _histogram_data(y, backend),
+        x,
+        y,
         bins=_to_rectilinear(bins, backend),
         range=_to_rectilinear(range, backend),
         density=density,
-        weights=_histogram_data(weights, backend),
+        weights=weights,
     )
 
 
@@ -590,14 +653,19 @@ def _histogramdd(sample, bins=10, range=None, density=None, weights=None):
     backend = _histogram_backend(sample, bins, range, weights)
     if isinstance(sample, (tuple, list)):
         # a sequence of D coordinate arrays, each of which is flattened
-        sample = [_histogram_data(x, backend) for x in sample]
+        *sample, weights = _histogram_data(
+            backend,
+            **{f"sample[{i}]": x for i, x in enumerate(sample)},
+            weights=weights,
+        )
     else:
-        # an (N, D) array, which must be rectilinear
+        # an (N, D) array, which must be rectilinear, and N weights
         sample = _to_rectilinear(sample, backend)
+        weights = _to_rectilinear(weights, backend)
     return numpy.histogramdd(
         sample,
         bins=_to_rectilinear(bins, backend),
         range=_to_rectilinear(range, backend),
         density=density,
-        weights=_histogram_data(weights, backend),
+        weights=weights,
     )
