@@ -90,3 +90,37 @@ def test_unflatten_checks_offsets():
     ]
     with pytest.raises(ValueError, match="does not fit"):
         ak.unflatten(array, [1, 3, 1, 1], axis=1)
+
+
+def _index_layouts():
+    content = ak.contents.NumpyArray(np.array([1.1, 2.2, 3.3, 4.4, 5.5]))
+    return [
+        ak.contents.ListArray(
+            ak.index.Index64(np.array([0, 3, 3], dtype=np.int64)),
+            ak.index.Index64(np.array([3, 3, 5], dtype=np.int64)),
+            content,
+        ),
+        ak.contents.IndexedArray(
+            ak.index.Index64(np.array([4, 0, 2], dtype=np.int64)), content
+        ),
+        ak.contents.IndexedOptionArray(
+            ak.index.Index64(np.array([4, -1, 2], dtype=np.int64)), content
+        ),
+    ]
+
+
+@pytest.mark.parametrize("layout", _index_layouts(), ids=lambda x: type(x).__name__)
+@pytest.mark.parametrize("kind", ["cpu", "virtual"])
+def test_empty_like_index_nodes(layout, kind):
+    array = ak.Array(layout)
+    if kind == "virtual":
+        array = virtual(array)
+
+    out = ak.to_layout(empty_like(array))
+    assert type(out) is type(layout)
+    for name in ("starts", "stops", "index"):
+        if hasattr(layout, name):
+            original = getattr(layout, name)
+            copied = getattr(out, name)
+            assert copied.data.tolist() == original.data.tolist()
+            assert not np.shares_memory(copied.data, original.data)
