@@ -51,9 +51,9 @@ def test_matches_numpy(left_shape, right_shape, dtype, ragged):
     else:
         a, b = ak.Array(left), ak.Array(right)
 
-    if ragged and 0 in left_shape:
-        # a variable-length matrix with no columns cannot remember how many
-        # columns the result should have
+    if ragged and left_shape == (2, 0):
+        # as nested lists, the (0, 4) right operand is just [], a 1-d vector
+        assert (a @ b).to_list() == [0, 0]
         return
 
     for result in (a @ b, np.matmul(a, b), a @ right, left @ b):
@@ -241,3 +241,54 @@ def test_elementwise_indexing_matches_grouped():
         np.testing.assert_allclose(
             grouped[out_start[e] : out_start[e] + i * k].reshape(i, k), left @ right
         )
+
+
+@pytest.mark.parametrize(
+    ("left_shape", "right_shape"),
+    [
+        ((3,), (3,)),
+        ((3,), (3, 4)),
+        ((2, 3), (3,)),
+        ((2, 3), (3, 4)),
+        ((5, 2, 3), (5, 3, 4)),
+        ((5, 2, 3), (3, 4)),
+        ((2, 3), (5, 3, 4)),
+        ((6, 5, 2, 3), (5, 3, 4)),
+        ((3,), (5, 3, 4)),
+        ((5, 2, 3), (3,)),
+    ],
+)
+@pytest.mark.parametrize("dtype", [np.int64, np.float32, np.bool_])
+@pytest.mark.parametrize("ragged", ["neither", "left", "right", "both"])
+def test_typetracer_matches_eager(left_shape, right_shape, dtype, ragged):
+    left = np.ones(left_shape, dtype=dtype)
+    right = np.ones(right_shape, dtype=dtype)
+    a = ak.Array(left.tolist() if ragged in ("left", "both") else left)
+    b = ak.Array(right.tolist() if ragged in ("right", "both") else right)
+    eager = a @ b
+    lazy = ak.to_backend(a, "typetracer") @ ak.to_backend(b, "typetracer")
+    if isinstance(eager, ak.Array):
+        assert lazy.layout.form == eager.layout.form
+    else:
+        assert lazy.dtype == np.asarray(eager).dtype
+
+
+def test_named_axes_are_dropped():
+    a = ak.with_named_axis(ak.Array(np.ones((5, 2, 3))), ("batch", "row", "col"))
+    result = a @ ak.Array(np.ones(3))
+    assert ak.to_list(result) == np.full((5, 2), 3.0).tolist()
+    assert result.named_axis == {}
+    assert ak.sum(result, axis=1).to_list() == [6.0] * 5
+
+
+def test_variable_length_batch_of_length_one_does_not_stretch():
+    # As in other Awkward broadcasting, a variable-length dimension of length
+    # 1 is not stretched to match another length; a regular one is.
+    left = np.ones((6, 1, 2, 3))
+    right = np.ones((5, 3, 4))
+    with pytest.raises(ValueError, match="batch dimensions must broadcast"):
+        ak.Array(left.tolist()) @ ak.Array(right.tolist())
+    stretched = ak.to_regular(ak.Array(left.tolist()), axis=1) @ ak.Array(
+        right.tolist()
+    )
+    assert stretched.to_list() == (left @ right).tolist()

@@ -20,6 +20,9 @@ import numpy
 
 import awkward as ak
 from awkward._layout import wrap_layout
+from awkward._namedaxis import NAMED_AXIS_KEY
+from awkward._nplikes.shape import unknown_length
+from awkward._nplikes.typetracer import TypeTracerArray
 from awkward._typing import Any, Mapping
 
 __all__ = ["matmul"]
@@ -58,7 +61,7 @@ def _is_regular(form) -> bool:
     while True:
         if form.is_numpy:
             return True
-        elif form.is_regular:
+        elif form.is_regular or (form.is_indexed and not form.is_option):
             form = form.content
         else:
             return False
@@ -125,6 +128,28 @@ def matmul(
     left, right = layouts
     left_ndim, right_ndim = _ndim(left), _ndim(right)
 
+    # The output's dimensions are not the inputs' dimensions (one is contracted
+    # away and vectors lose one), so named axes cannot be carried over.
+    if attrs is not None and NAMED_AXIS_KEY in attrs:
+        attrs = {k: v for k, v in attrs.items() if k != NAMED_AXIS_KEY}
+
+    if (
+        backend.name == "typetracer"
+        and _is_regular(left.form)
+        and _is_regular(right.form)
+    ):
+        result = _typetracer_regular(
+            left.to_backend_array(allow_missing=False),
+            right.to_backend_array(allow_missing=False),
+        )
+        if left_ndim == 1 and right_ndim == 1:
+            return result
+        return wrap_layout(
+            ak.contents.NumpyArray(result, backend=backend),
+            behavior=behavior,
+            attrs=attrs,
+        )
+
     # Fully regular data on an eager backend: let the backend do it, which
     # matches NumPy exactly (dtypes, zero-length inner dimensions, ...).
     if (
@@ -156,7 +181,10 @@ def matmul(
             raise ValueError(
                 "matmul: vectors of different lengths cannot be multiplied"
             ) from err
-        return ak.operations.sum(product, axis=-1)
+        out = ak.operations.sum(product, axis=-1)
+        if _is_bool(left.form) and _is_bool(right.form):
+            out = out != 0
+        return out
 
     # A vector on the left is a row; on the right, it is a column.
     if left_ndim == 1:
@@ -172,9 +200,17 @@ def matmul(
         b = b[(numpy.newaxis,) * (a_ndim - b_ndim)]
 
     if backend.name in ("cpu", "cuda"):
-        out = _matmul_grouped(a, b, max(a_ndim, b_ndim), backend)
+        out = _matmul_grouped(
+            a, b, max(a_ndim, b_ndim), backend, right_is_vector=right_ndim == 1
+        )
     else:
-        out = _matmul_broadcast(a, b, left, right)
+        # pack, and make the matrix dimensions variable-length, so that the
+        # form matches the eager backends' result
+        out = ak.operations.to_packed(_matmul_broadcast(a, b, left, right))
+        out_ndim = max(a_ndim, b_ndim)
+        for axis in (out_ndim - 2, out_ndim - 1):
+            if axis > 0:
+                out = ak.operations.from_regular(out, axis=axis)
 
     # Remove the dimensions that were added for vector operands.
     if left_ndim == 1:
@@ -183,6 +219,37 @@ def matmul(
         out = out[..., 0]
 
     return wrap_layout(ak.operations.to_layout(out), behavior=behavior, attrs=attrs)
+
+
+def _typetracer_regular(left, right):
+    """
+    The result of ``matmul`` on regular typetracer arrays: the shape that
+    NumPy would give, with unknown lengths kept unknown.
+    """
+    left_shape, right_shape = left.shape, right.shape
+    left_batch = left_shape[:-2] if len(left_shape) >= 2 else ()
+    right_batch = right_shape[:-2] if len(right_shape) >= 2 else ()
+    nbatch = max(len(left_batch), len(right_batch))
+    shape = []
+    for pos in range(nbatch):
+        values = []
+        for batch in (left_batch, right_batch):
+            index = pos - (nbatch - len(batch))
+            if index >= 0:
+                values.append(batch[index])
+        known = [x for x in values if x is not unknown_length and x != 1]
+        if len(known) > 0:
+            shape.append(known[0])
+        elif any(x is unknown_length for x in values):
+            shape.append(unknown_length)
+        else:
+            shape.append(1)
+    if len(left_shape) >= 2:
+        shape.append(left_shape[-2])
+    if len(right_shape) >= 2:
+        shape.append(right_shape[-1])
+    dtype = numpy.result_type(left.dtype, right.dtype)
+    return TypeTracerArray._new(dtype, tuple(shape))
 
 
 _MISMATCH = (
@@ -251,7 +318,7 @@ def _matrix_shapes(outer, inner, xp):
     return rows, cols
 
 
-def _matmul_grouped(a, b, ndim, backend):
+def _matmul_grouped(a, b, ndim, backend, right_is_vector=False):
     """
     Matrix multiplication of batches with variable-length dimensions on an
     eager backend: the matrices are grouped by shape, and each group is sent
@@ -296,7 +363,8 @@ def _matmul_grouped(a, b, ndim, backend):
     known = inner_a >= 0
     if not bool(xp.all(inner_a[known] == inner_b[known])):
         raise ValueError(_MISMATCH)
-    cols = xp.maximum(cols, 0)
+    # a vector on the right is a column, even when it is empty
+    cols = xp.maximum(cols, 1 if right_is_vector else 0)
     inner = inner_b
 
     a_start = a_inner[a_outer[:-1]]
