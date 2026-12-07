@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 import awkward as ak
+from awkward._backends.numpy import NumpyBackend
 
 
 @pytest.mark.parametrize("ascending", [False, True])
@@ -20,8 +21,6 @@ def test_sort_listoffsetarray_with_nonzero_offsets_origin(op, ascending):
     expected = op(ak.Array(layout.to_list()), ascending=ascending)
     assert op(layout, ascending=ascending).to_list() == expected.to_list()
 
-
-from awkward._backends.numpy import NumpyBackend
 
 CASES = [
     ([2], 1),
