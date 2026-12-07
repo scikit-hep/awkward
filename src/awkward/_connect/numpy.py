@@ -552,10 +552,8 @@ def _numpy_equivalent_of_cupy_ufunc(kernel):
                 mapping.setdefault(cupy_ufunc, numpy_ufunc)
         _numpy_ufunc_of_cupy_ufunc = mapping
 
-    try:
-        return _numpy_ufunc_of_cupy_ufunc.get(kernel)
-    except TypeError:  # unhashable kernel
-        return None
+    # cupy.ufunc and cupy.ElementwiseKernel objects are hashable (by identity)
+    return _numpy_ufunc_of_cupy_ufunc.get(kernel)
 
 
 def array_cupy_elementwise_kernel(kernel, inputs, kwargs: dict[str, Any]):
