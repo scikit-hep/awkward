@@ -61,6 +61,11 @@ def test_single_reads_to_output(code, npdtype, outdtype, values, order):
         ("h", "i2", [1, -2, 300]),
         ("i", "i4", [1, -2, 70000]),
         ("q", "i8", [1, -2, 2**40]),
+        ("n", "i8" if np.dtype(np.intp).itemsize == 8 else "i4", [1, -2, 300]),
+        ("N", "u8" if np.dtype(np.intp).itemsize == 8 else "u4", [1, 2, 300]),
+        # floats are truncated to integers on the int64 stack
+        ("f", "f4", [1.0, -2.0, 300.0]),
+        ("d", "f8", [1.0, -2.0, 2.0**40]),
     ],
 )
 def test_big_endian_read_to_stack(code, npdtype, values):
