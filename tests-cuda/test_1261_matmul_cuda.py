@@ -36,7 +36,8 @@ def test_ragged_batch(dtype):
 
     result = ak.to_backend(a, "cuda") @ ak.to_backend(b, "cuda")
     assert ak.backend(result) == "cuda"
-    assert ak.to_list(ak.to_backend(result, "cpu")) == pytest.approx(expected)
+    # the inputs are small integers, so every dtype gives exact results
+    assert ak.to_list(ak.to_backend(result, "cpu")) == expected
 
 
 def test_regular():

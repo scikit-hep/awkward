@@ -377,25 +377,19 @@ def _matmul_grouped(a, b, ndim, backend, right_is_vector=False):
     out = xp.zeros(int(out_size.sum()), dtype=dtype)
 
     if backend.name == "cuda" and _cuda_compute_available():
-        # the device function needs one element type throughout; booleans are
-        # summed as integers and compared with zero, as NumPy's matmul does
-        work_dtype = numpy.int64 if dtype == numpy.bool_ else dtype
-        work_out = out if work_dtype == dtype else xp.zeros(len(out), work_dtype)
-        _matmul_elementwise(
-            a_data.astype(work_dtype, copy=False),
+        _matmul_elementwise_any_dtype(
+            a_data,
             a_start,
-            b_data.astype(work_dtype, copy=False),
+            b_data,
             b_start,
             rows,
             inner,
             cols,
             out_start,
-            work_out,
+            out,
             xp,
             _cuda_compute_run,
         )
-        if work_out is not out:
-            out[:] = work_out != 0
     else:
         _matmul_by_shape(
             a_data, a_start, b_data, b_start, rows, inner, cols, out_start, out, xp
@@ -457,6 +451,60 @@ def _matmul_by_shape(
         out[out_start[group][:, None] + xp.arange(i * k)] = product.reshape(
             len(group), i * k
         )
+
+
+def _matmul_elementwise_any_dtype(
+    a_data, a_start, b_data, b_start, rows, inner, cols, out_start, out, xp, run
+):
+    """
+    :func:`_matmul_elementwise` for any numeric *out* dtype: the device
+    function works on one non-complex element type, so booleans are summed
+    as integers and complex products are assembled from real ones.
+    """
+    dtype = out.dtype
+    shape_args = (rows, inner, cols, out_start)
+    if dtype.kind == "c":
+        # the device function cannot hold a complex constant, so a complex
+        # product is assembled from four real ones
+        parts = []
+        for left, right in (
+            (a_data.real, b_data.real),
+            (a_data.imag, b_data.imag),
+            (a_data.real, b_data.imag),
+            (a_data.imag, b_data.real),
+        ):
+            real_dtype = numpy.result_type(left.dtype, right.dtype)
+            part = xp.zeros(len(out), real_dtype)
+            _matmul_elementwise(
+                left.astype(real_dtype),
+                a_start,
+                right.astype(real_dtype),
+                b_start,
+                *shape_args,
+                part,
+                xp,
+                run,
+            )
+            parts.append(part)
+        out.real[:] = parts[0] - parts[1]
+        out.imag[:] = parts[2] + parts[3]
+    else:
+        # the device function needs one element type throughout; booleans
+        # are summed as integers and compared with zero, as NumPy does
+        work_dtype = numpy.int64 if dtype == numpy.bool_ else dtype
+        work_out = out if work_dtype == dtype else xp.zeros(len(out), work_dtype)
+        _matmul_elementwise(
+            a_data.astype(work_dtype, copy=False),
+            a_start,
+            b_data.astype(work_dtype, copy=False),
+            b_start,
+            *shape_args,
+            work_out,
+            xp,
+            run,
+        )
+        if work_out is not out:
+            out[:] = work_out != 0
 
 
 def _matmul_elementwise(

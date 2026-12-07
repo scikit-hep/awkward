@@ -199,9 +199,21 @@ def _run_on_host(a, b, left_first, right_first, length, stride, out):
         out[t] = np.sum(a[left_first[t] + s] * b[right_first[t] + s * stride[t]])
 
 
-def test_elementwise_indexing_matches_grouped():
+@pytest.mark.parametrize(
+    ("left_dtype", "right_dtype"),
+    [
+        (np.float64, np.float64),
+        (np.int32, np.int32),
+        (np.int64, np.float32),
+        (np.bool_, np.bool_),
+        (np.complex128, np.complex128),
+        (np.float64, np.complex64),
+    ],
+)
+def test_elementwise_matches_grouped(left_dtype, right_dtype):
     # the CUDA path computes one dot product per output element; check its
-    # index arithmetic on the host against the grouped (BLAS) path
+    # index arithmetic and dtype handling on the host against the grouped
+    # (BLAS) path
     from awkward._connect import matmul
 
     rng = np.random.default_rng(1261)
@@ -209,17 +221,25 @@ def test_elementwise_indexing_matches_grouped():
     rows, inner, cols = (rng.integers(0, 5, n) for _ in range(3))
     a_start = np.concatenate([[0], np.cumsum(rows * inner)[:-1]])
     b_start = np.concatenate([[0], np.cumsum(inner * cols)[:-1]])
-    a_data = rng.random(int((rows * inner).sum()))
-    b_data = rng.random(int((inner * cols).sum()))
+
+    def random(size, dtype):
+        values = rng.integers(-2, 3, size) + 1j * rng.integers(-2, 3, size)
+        if np.dtype(dtype).kind != "c":
+            values = values.real
+        return values.astype(dtype)
+
+    a_data = random(int((rows * inner).sum()), left_dtype)
+    b_data = random(int((inner * cols).sum()), right_dtype)
     out_size = rows * cols
     out_start = np.concatenate([[0], np.cumsum(out_size)[:-1]])
+    dtype = np.result_type(a_data.dtype, b_data.dtype)
 
-    grouped = np.zeros(int(out_size.sum()))
+    grouped = np.zeros(int(out_size.sum()), dtype)
     matmul._matmul_by_shape(
         a_data, a_start, b_data, b_start, rows, inner, cols, out_start, grouped, np
     )
     elementwise = np.zeros_like(grouped)
-    matmul._matmul_elementwise(
+    matmul._matmul_elementwise_any_dtype(
         a_data,
         a_start,
         b_data,
@@ -232,13 +252,13 @@ def test_elementwise_indexing_matches_grouped():
         np,
         _run_on_host,
     )
-    np.testing.assert_allclose(elementwise, grouped)
+    np.testing.assert_array_equal(elementwise, grouped)
     # and both agree with NumPy, matrix by matrix
     for e in range(n):
         i, j, k = rows[e], inner[e], cols[e]
         left = a_data[a_start[e] : a_start[e] + i * j].reshape(i, j)
         right = b_data[b_start[e] : b_start[e] + j * k].reshape(j, k)
-        np.testing.assert_allclose(
+        np.testing.assert_array_equal(
             grouped[out_start[e] : out_start[e] + i * k].reshape(i, k), left @ right
         )
 
