@@ -149,7 +149,8 @@ def test_dispatch_scope_restored(state, monkeypatch, raises):
     assert cuda._active_invocation.get() is None
     assert status.reads == 0
     cuda.synchronize_cuda(state)
-    assert status.reads == 1
+    # An aborted submission keeps its buffers but never decodes its status.
+    assert status.reads == (0 if raises else 1)
 
 
 def test_stream_isolation_and_scratch_lifetime(state):
@@ -504,5 +505,5 @@ def test_consumer_summary_skips_array_type_traversal(state, monkeypatch):
             invocation.completion.check()
     assert caught.value.__notes__[0] == "producer"
     assert "ak.to_backend" in caught.value.__notes__[1]
-    assert "<Array length=2 layout=NumpyArray>" in caught.value.__notes__[1]
+    assert "<Array layout=NumpyArray length=2>" in caught.value.__notes__[1]
     assert invocation.completion._error.__notes__ == ["producer"]

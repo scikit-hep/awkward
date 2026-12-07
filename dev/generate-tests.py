@@ -90,7 +90,7 @@ CUDA_CHECK_ERROR_HELPER = f"""def _checked_kernel(kernel):
     def checked(*args):
         error = kernel(*args)
         if error is not None and error.str is not None:
-            if kernel.key[0] in {tuple(sorted(CUDA_FORMATTED_ERROR_KERNELS))!r}:
+            if (error.filename or b"").startswith(b"(cuda.compute:"):
                 raise ValueError(cupy_backend.format_kernel_error(error))
             message = error.str.decode(errors="surrogateescape")
             raise ValueError(f"{{message}} in compiled CUDA code ({{kernel.key[0]}})")
@@ -103,7 +103,7 @@ def _cuda_error_pattern(message, name):
         return ("^" + re.escape(message)
                 + r"(?: while attempting to get index -?[0-9]+)?"
                 + re.escape(f" (in compiled code: cuda.compute: {{name}})") + "$")
-    return re.escape(message)
+    return "^" + re.escape(f"{{message}} in compiled CUDA code ({{name}})") + "$"
 
 
 """
