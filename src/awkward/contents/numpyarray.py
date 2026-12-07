@@ -414,8 +414,12 @@ class NumpyArray(NumpyMeta, Content):
         if head is NO_HEAD:
             return self
 
-        elif is_integer_like(head):
-            where = (slice(None), head, *tail)
+        # Pass the raw buffers of any Index in the tail, not the Index itself:
+        # indexing with an Index goes through __array_interface__ (see #2749).
+        rawtail = tuple(x.data if isinstance(x, Index) else x for x in tail)
+
+        if is_integer_like(head):
+            where = (slice(None), head, *rawtail)
 
             try:
                 out = self._data[where]
@@ -428,7 +432,7 @@ class NumpyArray(NumpyMeta, Content):
                 return out
 
         elif isinstance(head, slice) or head is np.newaxis or head is Ellipsis:
-            where = (slice(None), head, *tail)
+            where = (slice(None), head, *rawtail)
             try:
                 out = self._data[where]
             except IndexError as err:
@@ -444,12 +448,12 @@ class NumpyArray(NumpyMeta, Content):
 
         elif isinstance(head, ak.index.Index64):
             if advanced is None:
-                where = (slice(None), head.data, *tail)
+                where = (slice(None), head.data, *rawtail)
             else:
                 where = (
                     self._backend.nplike.asarray(advanced.data),
                     head.data,
-                    *tail,
+                    *rawtail,
                 )
 
             try:
@@ -460,7 +464,7 @@ class NumpyArray(NumpyMeta, Content):
             return NumpyArray(out, parameters=self._parameters, backend=self._backend)
 
         elif isinstance(head, ak.contents.ListOffsetArray):
-            where = (slice(None), head, *tail)
+            where = (slice(None), head, *rawtail)
             try:
                 out = self._data[where]
             except IndexError as err:
