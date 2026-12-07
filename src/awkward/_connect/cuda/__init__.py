@@ -341,7 +341,9 @@ def _synchronize_cuda(stream):
                 try:
                     # An aborted submission may have registered a status that
                     # was never written: keep its buffers, never decode it.
-                    statuses = () if invocation.aborted else invocation.deferred_statuses
+                    statuses = (
+                        () if invocation.aborted else invocation.deferred_statuses
+                    )
                     for status, decode, _keepalive in statuses:
                         decoded = decode(status.get(stream=stream).tolist())
                         owns_error = isinstance(decoded, _OwnedError)
