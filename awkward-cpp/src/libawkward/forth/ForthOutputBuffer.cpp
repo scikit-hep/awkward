@@ -2,7 +2,6 @@
 
 #define FILENAME(line) FILENAME_FOR_EXCEPTIONS("src/libawkward/forth/ForthOutputBuffer.cpp", line)
 
-#include <bit>
 #include <cmath>
 #include <cstring>
 #include <sstream>
@@ -13,6 +12,36 @@ namespace awkward {
   ////////// helper functions
 
   namespace {
+    template <typename WORD>
+    constexpr WORD byteswap_word(WORD word) noexcept {
+#if defined(__cpp_lib_byteswap)
+      return std::byteswap(word);
+#else
+      // C++17 fallback: GCC, Clang and MSVC recognize these patterns and
+      // emit a single bswap/rev instruction.
+      if constexpr (sizeof(WORD) == 2) {
+        return (WORD)((word >> 8) | (word << 8));
+      }
+      else if constexpr (sizeof(WORD) == 4) {
+        return ((word >> 24) & 0x000000ffu) |
+               ((word >>  8) & 0x0000ff00u) |
+               ((word <<  8) & 0x00ff0000u) |
+               ((word << 24) & 0xff000000u);
+      }
+      else {
+        static_assert(sizeof(WORD) == 8, "byteswap_word needs 2, 4 or 8 bytes");
+        return ((word >> 56) & 0x00000000000000ffull) |
+               ((word >> 40) & 0x000000000000ff00ull) |
+               ((word >> 24) & 0x0000000000ff0000ull) |
+               ((word >>  8) & 0x00000000ff000000ull) |
+               ((word <<  8) & 0x000000ff00000000ull) |
+               ((word << 24) & 0x0000ff0000000000ull) |
+               ((word << 40) & 0x00ff000000000000ull) |
+               ((word << 56) & 0xff00000000000000ull);
+      }
+#endif
+    }
+
     // Reverse the bytes of num_items consecutive WORD-sized items starting
     // at ptr. memcpy keeps this valid for float/double and for unaligned
     // input; compilers lower it to plain loads/stores plus bswap.
@@ -22,7 +51,7 @@ namespace awkward {
       for (int64_t i = 0;  i < num_items;  i++) {
         WORD word;
         std::memcpy(&word, bytes, sizeof(WORD));
-        word = std::byteswap(word);
+        word = byteswap_word(word);
         std::memcpy(bytes, &word, sizeof(WORD));
         bytes += sizeof(WORD);
       }
