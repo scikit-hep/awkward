@@ -14,6 +14,8 @@ from collections import defaultdict
 
 
 def profile_key(filename, function):
+    # cProfile records native paths; use one spelling for matching on all OSes.
+    filename = filename.replace("\\", "/")
     for prefix in ("/src/awkward/", "/site-packages/"):
         if prefix in filename:
             filename = prefix.strip("/") + "/" + filename.split(prefix, 1)[1]
@@ -292,6 +294,6 @@ def write_comparison(runs, output):
         for name in names:
             old, new = self_time(left, name), self_time(right, name)
             lines.append(f"| {name} | {old:.3f} | {new:.3f} | {new - old:+.3f} |")
-    (output / "diagnostics.md").write_text("\n".join(lines) + "\n")
-    (output / "diagnostics.json").write_text(json.dumps(runs, indent=2) + "\n")
+    (output / "diagnostics.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (output / "diagnostics.json").write_text(json.dumps(runs, indent=2) + "\n", encoding="utf-8")
     sys.stdout.write("\n".join(lines) + "\n")

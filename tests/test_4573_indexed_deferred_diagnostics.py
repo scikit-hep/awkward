@@ -5,6 +5,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
+
+# diagnose patches global methods and cProfile uses a process-wide monitoring slot.
+pytestmark = pytest.mark.thread_unsafe
 
 spec = importlib.util.spec_from_file_location(
     "indexed_deferred_profiles",
@@ -47,7 +51,7 @@ def test_separate_diagnostic_passes_exclude_parity(tmp_path):
         for name in ("baseline", "candidate")
     }
     profiles.write_comparison(runs, tmp_path)
-    report = (tmp_path / "diagnostics.md").read_text()
+    report = (tmp_path / "diagnostics.md").read_text(encoding="utf-8")
     assert "not benchmark latencies" in report
     assert "valid:field" in report
 
@@ -132,6 +136,6 @@ def test_invalid_transfer_profiles_persistent_error_without_copying_content(tmp_
         for name in ("baseline", "candidate")
     }
     profiles.write_comparison(runs, tmp_path)
-    report = (tmp_path / "diagnostics.md").read_text()
+    report = (tmp_path / "diagnostics.md").read_text(encoding="utf-8")
     assert "content-transfer attempts before rejection: 0.000/op" in report
     assert "Error/transfer component (exclusive)" in report
