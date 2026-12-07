@@ -112,7 +112,7 @@ jobs:
           tests/test_4105_forth_vm_and_libawkward_fixes.py
           tests/test_4359_forth_output_strides.py
           tests/test_1846_forth_output_buffer_growth.py
-          tests/test_4640_forth_big_endian_reads.py
+          tests/test_4641_forth_big_endian_reads.py
 
       - name: Configure header-only tests in C++23 mode
         shell: python {0}
