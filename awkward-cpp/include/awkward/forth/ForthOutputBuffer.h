@@ -6,23 +6,26 @@
 #include "awkward/common.h"
 #include "awkward/util.h"
 
+#include <bit>
+
 
 namespace awkward {
-  #define NATIVELY_BIG_ENDIAN (*(uint16_t *)"\0\xff" < 0x100)
+  #define NATIVELY_BIG_ENDIAN (std::endian::native == std::endian::big)
 
-  /// @brief HERE
+  /// @brief Reverses the byte order of `num_items` 2-byte items in place,
+  /// starting at `value`.
   template <typename T>
   void byteswap16(int64_t num_items, T& value);
 
-  /// @brief HERE
+  /// @brief Reverses the byte order of `num_items` 4-byte items in place.
   template <typename T>
   void byteswap32(int64_t num_items, T& value);
 
-  /// @brief HERE
+  /// @brief Reverses the byte order of `num_items` 8-byte items in place.
   template <typename T>
   void byteswap64(int64_t num_items, T& value);
 
-  /// @brief HERE
+  /// @brief Reverses the byte order of `num_items` pointer-sized items in place.
   template <typename T>
   void byteswap_intp(int64_t num_items, T& value);
 
