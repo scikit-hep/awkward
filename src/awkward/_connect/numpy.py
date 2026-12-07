@@ -518,6 +518,46 @@ def array_ufunc(ufunc, method: str, inputs, kwargs: dict[str, Any]):
         return tuple(wrapped_out)
 
 
+def cupy_kernel_name(kernel) -> str:
+    return f"{type(kernel).__module__}.{getattr(kernel, '__name__', type(kernel).__name__)}"
+
+
+_numpy_ufunc_of_cupy_ufunc: dict | None = None
+
+
+def _numpy_equivalent_of_cupy_ufunc(kernel):
+    """
+    Return the NumPy ufunc that a CuPy ufunc implements (e.g. `numpy.add` for
+    `cupy.add`), or None for a kernel that has no NumPy counterpart.
+
+    Using the NumPy ufunc lets behavior overloads, string and categorical
+    handling, which are keyed on NumPy ufuncs, apply to CuPy calls too. On the
+    "cuda" backend, NumPy hands the computation back to CuPy, so it still runs
+    on the GPU.
+    """
+    global _numpy_ufunc_of_cupy_ufunc
+    if _numpy_ufunc_of_cupy_ufunc is None:
+        import cupy
+
+        mapping = {}
+        for name in dir(numpy):
+            numpy_ufunc = getattr(numpy, name)
+            cupy_ufunc = getattr(cupy, name, None)
+            if (
+                isinstance(numpy_ufunc, numpy.ufunc)
+                and isinstance(cupy_ufunc, cupy.ufunc)
+                and (numpy_ufunc.nin, numpy_ufunc.nout)
+                == (cupy_ufunc.nin, cupy_ufunc.nout)
+            ):
+                mapping.setdefault(cupy_ufunc, numpy_ufunc)
+        _numpy_ufunc_of_cupy_ufunc = mapping
+
+    try:
+        return _numpy_ufunc_of_cupy_ufunc.get(kernel)
+    except TypeError:  # unhashable kernel
+        return None
+
+
 def array_cupy_elementwise_kernel(kernel, inputs, kwargs: dict[str, Any]):
     """
     Args:
@@ -531,8 +571,14 @@ def array_cupy_elementwise_kernel(kernel, inputs, kwargs: dict[str, Any]):
     the call to an argument that knows how to evaluate it. The kernel is
     applied to the innermost NumPy-like buffers, preserving the structure,
     in the same way as #ak.Array.__array_ufunc__ applies NumPy ufuncs.
+
+    A CuPy ufunc that has a NumPy counterpart (e.g. `cupy.add`) is applied as
+    that NumPy ufunc, so that it behaves exactly like `numpy.add`, including
+    behavior overloads registered for `numpy.add`. Other kernels (custom
+    `cupy.ElementwiseKernel`s and CuPy-only ufuncs) are applied as they are;
+    behavior overloads for them are looked up under the kernel object itself.
     """
-    name = getattr(kernel, "__name__", type(kernel).__name__)
+    name = cupy_kernel_name(kernel)
 
     # CuPy calls the hook with the keyword arguments of `cupy.ufunc.__call__`
     # (out, dtype, casting); `cupy.ElementwiseKernel.__call__` removes its own
@@ -540,25 +586,28 @@ def array_cupy_elementwise_kernel(kernel, inputs, kwargs: dict[str, Any]):
     kwargs = dict(kwargs)
     if kwargs.pop("out", None) is not None:
         raise TypeError(
-            f"cupy kernel {name!r}: the 'out' argument is not supported for Awkward Arrays"
+            f"{name}: the 'out' argument is not supported for Awkward Arrays"
         )
     nin = getattr(kernel, "nin", None)
     if nin is not None and len(inputs) != nin:
         raise TypeError(
-            f"cupy kernel {name!r} takes {nin} input argument(s), but {len(inputs)} were given "
+            f"{name} takes {nin} input argument(s), but {len(inputs)} were given "
             "(output arguments are not supported for Awkward Arrays)"
         )
 
     backend = backend_of(*inputs, coerce_to_common=True)
     if backend.name != "cuda":
         raise TypeError(
-            f"cupy kernel {name!r} can only be applied to Awkward Arrays with the "
+            f"{name} can only be applied to Awkward Arrays with the "
             f"'cuda' backend, not {backend.name!r}; "
             "use ak.to_backend(array, 'cuda') to move the array to the GPU, "
             "or use the equivalent NumPy ufunc"
         )
 
-    return array_ufunc(kernel, "__call__", inputs, kwargs)
+    numpy_ufunc = _numpy_equivalent_of_cupy_ufunc(kernel)
+    return array_ufunc(
+        kernel if numpy_ufunc is None else numpy_ufunc, "__call__", inputs, kwargs
+    )
 
 
 def action_for_matmul(inputs):

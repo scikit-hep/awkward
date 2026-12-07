@@ -21,6 +21,7 @@ from awkward._attrs import Attrs, attrs_of, without_transient_attrs
 from awkward._backends.dispatch import register_backend_lookup_factory
 from awkward._backends.numpy import NumpyBackend
 from awkward._behavior import behavior_of, get_array_class, get_record_class
+from awkward._experimental import experimental
 from awkward._layout import wrap_layout
 from awkward._namedaxis import (
     NAMED_AXIS_KEY,
@@ -1704,6 +1705,7 @@ class Array(NDArrayOperatorsMixin, Iterable, Sized):
         with ak._errors.OperationErrorContext(name, inputs, kwargs):
             return ak._connect.numpy.array_ufunc(ufunc, method, inputs, kwargs)
 
+    @experimental
     def __cupy_override_elementwise_kernel__(self, kernel, *inputs, **kwargs):
         """
         Intercepts attempts to pass this Array to a CuPy
@@ -1731,12 +1733,17 @@ class Array(NDArrayOperatorsMixin, Iterable, Sized):
              [],
              [30.2]]
 
+        A CuPy ufunc that has a NumPy counterpart, such as `cp.add`, gives
+        the same result as the NumPy ufunc, such as `np.add`, including
+        behavior overloads registered for the NumPy ufunc. Overloads for a
+        custom kernel are registered under the kernel object itself.
+
         Only input arguments can be passed: output arguments and `out=` are
         not supported.
 
         See also #__array_ufunc__.
         """
-        name = f"{type(kernel).__module__}.{getattr(kernel, '__name__', type(kernel).__name__)}"
+        name = ak._connect.numpy.cupy_kernel_name(kernel)
         with ak._errors.OperationErrorContext(name, inputs, kwargs):
             return ak._connect.numpy.array_cupy_elementwise_kernel(
                 kernel, inputs, kwargs
@@ -2626,6 +2633,7 @@ class Record(NDArrayOperatorsMixin):
         with ak._errors.OperationErrorContext(name, inputs, kwargs):
             return ak._connect.numpy.array_ufunc(ufunc, method, inputs, kwargs)
 
+    @experimental
     def __cupy_override_elementwise_kernel__(self, kernel, *inputs, **kwargs):
         """
         Intercepts attempts to pass this Record to a CuPy ufunc or
@@ -2634,7 +2642,7 @@ class Record(NDArrayOperatorsMixin):
         See #ak.Array.__cupy_override_elementwise_kernel__ for a more complete
         description.
         """
-        name = f"{type(kernel).__module__}.{getattr(kernel, '__name__', type(kernel).__name__)}"
+        name = ak._connect.numpy.cupy_kernel_name(kernel)
         with ak._errors.OperationErrorContext(name, inputs, kwargs):
             return ak._connect.numpy.array_cupy_elementwise_kernel(
                 kernel, inputs, kwargs

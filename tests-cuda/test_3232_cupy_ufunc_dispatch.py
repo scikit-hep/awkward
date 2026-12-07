@@ -100,3 +100,46 @@ def test_cupy_ufunc_cpu_backend():
     array = ak.Array([[1.1, -2.2], [-3.3]])
     with pytest.raises(TypeError, match=r"ak\.to_backend"):
         cp.abs(array)
+
+
+def test_cupy_ufunc_maps_to_numpy_ufunc():
+    from awkward._connect.numpy import _numpy_equivalent_of_cupy_ufunc
+
+    assert _numpy_equivalent_of_cupy_ufunc(cp.add) is np.add
+    assert _numpy_equivalent_of_cupy_ufunc(cp.abs) is np.absolute
+    assert _numpy_equivalent_of_cupy_ufunc(cp.equal) is np.equal
+    kernel = cp.ElementwiseKernel("T x", "T y", "y = x", "identity")
+    assert _numpy_equivalent_of_cupy_ufunc(kernel) is None
+
+
+def test_cupy_ufunc_strings_like_numpy():
+    strings = ak.to_backend(ak.Array(["one", "two", "three"]), "cuda")
+    assert to_list(cp.equal(strings, "two")) == to_list(np.equal(strings, "two"))
+    assert to_list(cp.not_equal(strings, "two")) == [True, False, True]
+
+
+def test_cupy_ufunc_uses_numpy_behavior_overloads():
+    behavior = {}
+
+    def point_add(left, right):
+        return ak.zip({"x": left.x + right.x, "y": left.y + right.y}, with_name="point")
+
+    behavior[np.add, "point", "point"] = point_add
+    points = ak.to_backend(
+        ak.Array([{"x": 1, "y": 2}], with_name="point", behavior=behavior), "cuda"
+    )
+    assert to_list(cp.add(points, points)) == [{"x": 2, "y": 4}]
+
+
+def test_custom_kernel_behavior_overloads_by_kernel():
+    double = cp.ElementwiseKernel("T x", "T y", "y = x + x", "double")
+    behavior = {}
+
+    def point_double(point):
+        return ak.zip({"x": double(point.x), "y": double(point.y)}, with_name="point")
+
+    behavior[double, "point"] = point_double
+    points = ak.to_backend(
+        ak.Array([{"x": 1, "y": 2}], with_name="point", behavior=behavior), "cuda"
+    )
+    assert to_list(double(points)) == [{"x": 2, "y": 4}]
