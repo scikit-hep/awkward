@@ -40,7 +40,9 @@ def to_packed(
     If `drop_unused_options=True`, every option-type node (#ak.contents.IndexedOptionArray,
     #ak.contents.ByteMaskedArray, #ak.contents.BitMaskedArray, #ak.contents.UnmaskedArray)
     that has no missing values is replaced by its content, so its #ak.types.OptionType
-    is removed from the type. Option-type nodes that do contain missing values are kept.
+    is removed from the type. Parameters of a removed option node, such as
+    `__array__: "categorical"`, are kept. Option-type nodes that do contain missing
+    values are kept. The removal happens before packing, so the output is packed.
     Because the result then depends on the values in the array, not only on its type,
     this option is off by default and cannot be used on arrays whose data are not known
     (such as typetracer-backed arrays). To remove missing values and their option type
@@ -112,7 +114,15 @@ def _drop_unused_options(layout):
                     "known (such as a typetracer-backed array)"
                 )
             if not nplike.any(layout.mask_as_bool(valid_when=False)):
-                return ak._do.recursively_apply(layout.project(), action)
+                # An IndexedArray keeps the option node's parameters (such as
+                # categorical) and is projected later by to_packed.
+                option = layout.to_IndexedOptionArray64()
+                out = ak.contents.IndexedArray(
+                    ak.index.Index64(option.index.data),
+                    option.content,
+                    parameters=option._parameters,
+                )
+                return ak._do.recursively_apply(out, action)
 
     return ak._do.recursively_apply(layout, action)
 
@@ -120,7 +130,10 @@ def _drop_unused_options(layout):
 def _impl(array, highlevel, behavior, attrs, drop_unused_options=False):
     with HighLevelContext(behavior=behavior, attrs=attrs) as ctx:
         layout = ctx.unwrap(array, allow_record=True, primitive_policy="error")
-    out = layout.to_packed()
     if drop_unused_options:
-        out = _drop_unused_options(out)
+        if isinstance(layout, ak.record.Record):
+            # only check the fields of this record, not the whole array
+            layout = layout.to_packed()
+        layout = _drop_unused_options(layout)
+    out = layout.to_packed()
     return ctx.wrap(out, highlevel=highlevel)

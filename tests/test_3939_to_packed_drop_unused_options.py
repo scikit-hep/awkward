@@ -104,5 +104,44 @@ def test_record():
 def test_typetracer_raises():
     array = ak.Array([[1, None], [2, 3]], backend="typetracer")
     assert ak.to_packed(array).type == array.type
-    with pytest.raises(TypeError, match="drop_unused_options"):
+    with pytest.raises(TypeError, match="depends on the values"):
         ak.to_packed(array, drop_unused_options=True)
+
+
+def _assert_packed(layout):
+    def check(node, **kwargs):
+        assert not isinstance(node, (ak.contents.ListArray, ak.contents.IndexedArray))
+        if isinstance(node, ak.contents.ListOffsetArray):
+            assert node.offsets[0] == 0
+
+    ak._do.recursively_apply(layout, check, return_array=False)
+
+
+@pytest.mark.parametrize(
+    "array",
+    [
+        ak.Array([[1, 2], [3], None])[:2],
+        ak.Array([{"x": [1, 2, 3]}, {"x": [4]}, None])[:2],
+        ak.Array([[[1, 2], [3]], [None]])[:1],
+        ak.Array(["a", "b", None])[:2],
+        ak.Array([[1, 2, 3]] * 10 + [None])[3:10],
+    ],
+)
+def test_output_is_packed(array):
+    packed = ak.to_packed(array, drop_unused_options=True, highlevel=False)
+    _assert_packed(packed)
+    assert not ak.Array(packed).layout.is_option
+    assert packed.to_list() == array.to_list()
+
+
+def test_categorical_parameters_kept():
+    categorical = ak.contents.IndexedOptionArray(
+        ak.index.Index64(np.array([0, 1, 0])),
+        ak.to_layout(["a", "b"]),
+        parameters={"__array__": "categorical"},
+    )
+    assert str(ak.Array(categorical).type) == "3 * ?categorical[type=string]"
+
+    packed = ak.to_packed(categorical, drop_unused_options=True)
+    assert str(packed.type) == "3 * categorical[type=string]"
+    assert packed.to_list() == ["a", "b", "a"]
