@@ -38,7 +38,7 @@ def test_concise_cuda_summary_preserves_nested_selectors_and_record_metadata():
     record = array[0]
     with OperationErrorContext("consumer", ([array, record],), {"axis": 1}):
         snapshot = ErrorContext.cuda_primary(concise=True)
-    assert "Array length=1 layout=RecordArray" in snapshot.note
-    assert "Record layout=Record" in snapshot.note
+    assert "Array layout=RecordArray length=1" in snapshot.note
+    assert "Record layout=RecordArray" in snapshot.note
     assert "axis = 1" in snapshot.note
     assert "type=" not in snapshot.note

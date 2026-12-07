@@ -55,6 +55,7 @@ CUDA_COMPUTE_KERNELS = {
     "awkward_ListArray_getitem_next_array_advanced",
     "awkward_ListArray_getitem_jagged_expand",
     "awkward_ListArray_getitem_jagged_apply",
+    "awkward_RegularArray_getitem_next_array_regularize",
 }
 
 
@@ -71,6 +72,7 @@ CUDA_RETURN_ERROR_KERNELS = {
     "awkward_ListArray_getitem_next_array_advanced",
     "awkward_ListArray_getitem_jagged_expand",
     "awkward_ListArray_getitem_jagged_apply",
+    "awkward_RegularArray_getitem_next_array_regularize",
 }
 
 # Of those, the kernels whose KernelError carries a "(cuda.compute: name)"

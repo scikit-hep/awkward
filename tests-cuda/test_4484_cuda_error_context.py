@@ -47,13 +47,13 @@ def test_invalid_field_projection_uses_metadata_note(
             else:
                 ak.to_backend(result, "cpu")
         assert (caught.value.id, caught.value.attempt) == (length // 2, 2)
-        assert any("type='" in note for note in caught.value.__notes__)
+        assert any("layout=" in note for note in caught.value.__notes__)
         # Draining or catching the first error must not make partial output readable.
         for _ in range(2):
             with pytest.raises(ValueError, match="index out of range") as repeated:
                 ak.to_backend(result, "cpu")
             assert (repeated.value.id, repeated.value.attempt) == (length // 2, 2)
             assert len(repeated.value.__notes__) == 2
-            assert "type='" in repeated.value.__notes__[0]
+            assert "layout=" in repeated.value.__notes__[0]
             assert "ak.to_backend" in repeated.value.__notes__[1]
         cuda.synchronize_cuda(stream)
