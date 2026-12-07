@@ -525,3 +525,79 @@ def action_for_matmul(inputs):
 def convert_to_array(layout, dtype=None, copy=None):
     out = ak.operations.to_numpy(layout, allow_missing=False)
     return numpy.asarray(out, dtype=dtype, copy=copy)
+
+
+def _histogram_data(arg, backend: Backend):
+    # NumPy's histogram functions flatten their data arguments, so do the same
+    # for Awkward Arrays: this also lets ragged arrays be histogrammed.
+    arg_backend = backend_of_obj(arg, default=None)
+    if arg_backend is None or arg_backend.nplike.is_own_array(arg):
+        return _to_rectilinear(arg, backend)
+    layout = ak.operations.ak_ravel._impl(
+        arg, highlevel=False, behavior=None, attrs=None
+    )
+    return layout.to_backend(backend).to_backend_array(allow_missing=False)
+
+
+def _histogram_backend(*args) -> Backend:
+    return common_backend(frozenset(_find_backends(args)))
+
+
+# The outputs of the histogram functions are counts and bin edges, which are
+# always rectilinear. They are returned as plain NumPy (or CuPy) arrays rather
+# than ak.Array, so that libraries such as Matplotlib can use them directly
+# (https://github.com/scikit-hep/awkward/issues/3703).
+
+
+@implements("histogram")
+def _histogram(a, bins=10, range=None, density=None, weights=None):
+    backend = _histogram_backend(a, bins, range, weights)
+    return numpy.histogram(
+        _histogram_data(a, backend),
+        bins=_to_rectilinear(bins, backend),
+        range=_to_rectilinear(range, backend),
+        density=density,
+        weights=_histogram_data(weights, backend),
+    )
+
+
+@implements("histogram_bin_edges")
+def _histogram_bin_edges(a, bins=10, range=None, weights=None):
+    backend = _histogram_backend(a, bins, range, weights)
+    return numpy.histogram_bin_edges(
+        _histogram_data(a, backend),
+        bins=_to_rectilinear(bins, backend),
+        range=_to_rectilinear(range, backend),
+        weights=_histogram_data(weights, backend),
+    )
+
+
+@implements("histogram2d")
+def _histogram2d(x, y, bins=10, range=None, density=None, weights=None):
+    backend = _histogram_backend(x, y, bins, range, weights)
+    return numpy.histogram2d(
+        _histogram_data(x, backend),
+        _histogram_data(y, backend),
+        bins=_to_rectilinear(bins, backend),
+        range=_to_rectilinear(range, backend),
+        density=density,
+        weights=_histogram_data(weights, backend),
+    )
+
+
+@implements("histogramdd")
+def _histogramdd(sample, bins=10, range=None, density=None, weights=None):
+    backend = _histogram_backend(sample, bins, range, weights)
+    if isinstance(sample, (tuple, list)):
+        # a sequence of D coordinate arrays, each of which is flattened
+        sample = [_histogram_data(x, backend) for x in sample]
+    else:
+        # an (N, D) array, which must be rectilinear
+        sample = _to_rectilinear(sample, backend)
+    return numpy.histogramdd(
+        sample,
+        bins=_to_rectilinear(bins, backend),
+        range=_to_rectilinear(range, backend),
+        density=density,
+        weights=_histogram_data(weights, backend),
+    )
