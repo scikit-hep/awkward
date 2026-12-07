@@ -3,6 +3,7 @@
 import importlib.util
 import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
@@ -27,7 +28,7 @@ def diagnostics(monkeypatch):
 
 def test_trace_summary_excludes_work_outside_capture(diagnostics, tmp_path):
     path = tmp_path / "trace.sqlite"
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         db.executescript("""
             CREATE TABLE StringIds(id INTEGER, value TEXT);
             INSERT INTO StringIds VALUES(1,'measure'),(2,'kernel'),(3,'cudaStreamSynchronize');
