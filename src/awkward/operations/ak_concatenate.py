@@ -483,106 +483,120 @@ def enforce_concatenated_form(layout, form):
         return form.length_zero_array().to_backend(layout.backend)
 
     ############## Unions #####################################################
-    # Merge invariant (drop union)
-    elif layout.is_union and not form.is_union:
-        raise AssertionError("merge result should be a union if layout is a union")
-    # Add a union
-    elif not layout.is_union and form.is_union:
-        # Merge invariant (unions are i8-i64)
+    # Coalesce union contents into the target variants, preserving element order.
+    elif layout.is_union:
+        if form.is_union:
+            if not (form.tags == "i8" and form.index == "i64"):
+                raise AssertionError(
+                    "merge result that forms a union should have i8 tags and i64 index"
+                )
+            target_forms = form.contents
+        else:
+            target_forms = [form]
+
+        groups = [[] for _ in target_forms]
+        destinations = []
+        index_nplike = layout.backend.nplike
+        offsets = index_nplike.empty(len(layout.contents), dtype=np.int64)
+        for source_tag, content in enumerate(layout.contents):
+            matches = [
+                i
+                for i, target in enumerate(target_forms)
+                if _form_has_type(target, content.form.type)
+            ]
+            # Do not convert a numeric variant into bool while a numeric
+            # target is available. Boolean promotion is a last resort.
+            for mergebool in (False, True):
+                if matches:
+                    break
+                matches = [
+                    i
+                    for i, target in enumerate(target_forms)
+                    if mergeable(content, target, mergebool=mergebool)
+                ]
+            if not matches:
+                raise AssertionError(
+                    "merge result should be mergeable against some permutation or coalescing of the layout"
+                )
+            destination = matches[0]
+            group = groups[destination]
+            offset = sum(c.length for c in group)
+            offsets[source_tag] = index_nplike.shape_item_as_index(offset)
+            group.append(enforce_concatenated_form(content, target_forms[destination]))
+            destinations.append(destination)
+
+        next_contents = []
+        for target, group in zip(target_forms, groups, strict=True):
+            if not group:
+                content = target.length_zero_array().to_backend(layout.backend)
+            elif len(group) == 1:
+                content = group[0]
+            else:
+                content = enforce_concatenated_form(ak._do.mergemany(group), target)
+            next_contents.append(content)
+        tags = layout.tags.data
+        next_index = ak.index.Index64(
+            layout.index.to64().data + offsets[tags], nplike=index_nplike
+        )
+        if not form.is_union:
+            return next_contents[0]._carry(next_index, False)
+        return ak.contents.UnionArray(
+            ak.index.Index8(
+                index_nplike.asarray(destinations, dtype=np.int8)[tags],
+                nplike=index_nplike,
+            ),
+            next_index,
+            next_contents,
+            parameters=form._parameters,
+        )
+    # Add a union, placing the content at its actual target tag.
+    elif form.is_union:
         if not (form.tags == "i8" and form.index == "i64"):
             raise AssertionError(
                 "merge result that forms a union should have i8 tags and i64 index"
             )
-
-        # Non-categoricals can be merged into union
         if (
             layout.is_indexed
             and not layout.is_option
             and layout.parameter("__array__") != "categorical"
         ):
             index = layout.index.to64()
-            # Take the content and drop the parameters (we're taking parameters from form!)
             layout_to_merge = layout.content
-        # Otherwise, we move into the contents
         else:
             index = ak.index.Index64(
                 layout.backend.nplike.arange(layout.length, dtype=np.int64)
             )
             layout_to_merge = layout
-
-        type_ = layout_to_merge.form.type
-
-        # First assume this type is exactly represented in the union.
-        # This won't hold true if any (and not all) of the contents are an option
-        # Or if there were mergeable (but non-equal type) pairs in the original
-        # concatenation that formed this union
         matches = [
-            _form_has_type(content_form, type_) for content_form in form.contents
+            i
+            for i, target in enumerate(form.contents)
+            if _form_has_type(target, layout_to_merge.form.type)
         ]
-        if not any(matches):
+        for mergebool in (False, True):
+            if matches:
+                break
             matches = [
-                mergeable(content_form, layout_to_merge)
-                for content_form in form.contents
+                i
+                for i, target in enumerate(form.contents)
+                if mergeable(target, layout_to_merge, mergebool=mergebool)
             ]
-        if not any(matches):
+        if not matches:
             raise AssertionError(
                 "merge result should have a union content mergeable with the layout"
             )
-
-        contents = []
-        for content_form, matches_layout in zip(form.contents, matches, strict=True):
-            if matches_layout:
-                contents.insert(
-                    0, enforce_concatenated_form(layout_to_merge, content_form)
-                )
-            else:
-                contents.append(
-                    content_form.length_zero_array().to_backend(layout.backend)
-                )
-
+        destination = matches[0]
+        contents = [
+            enforce_concatenated_form(layout_to_merge, target)
+            if i == destination
+            else target.length_zero_array().to_backend(layout.backend)
+            for i, target in enumerate(form.contents)
+        ]
         return ak.contents.UnionArray(
-            ak.index.Index8(layout.backend.nplike.zeros(layout.length, dtype=np.int8)),
+            ak.index.Index8(
+                layout.backend.nplike.full(layout.length, destination, dtype=np.int8)
+            ),
             index,
             contents,
-            parameters=form._parameters,
-        )
-    # Preserve union
-    elif layout.is_union and form.is_union:
-        # Merge invariant (unions are i8-i64)
-        if not (form.tags == "i8" and form.index == "i64"):
-            raise AssertionError(
-                "merge result that forms a union should have i8 tags and i64 index"
-            )
-        if len(form.contents) < len(layout.contents):
-            raise AssertionError(
-                "merge result should only grow or preserve a union's cardinality"
-            )
-        form_indices = range(len(form.contents))
-        for form_projection_indices in permutations(form_indices, len(layout.contents)):
-            if all(
-                mergeable(c, form.contents[i])
-                for c, i in zip(layout.contents, form_projection_indices, strict=True)
-            ):
-                break
-        else:
-            raise AssertionError(
-                "merge result should be mergeable against some permutation of the layout"
-            )
-
-        next_contents = [
-            enforce_concatenated_form(c, form.contents[i])
-            for c, i in zip(layout.contents, form_projection_indices, strict=True)
-        ]
-        next_contents.extend(
-            [
-                form.contents[i].length_zero_array().to_backend(layout.backend)
-                for i in (set(form_indices) - set(form_projection_indices))
-            ]
-        )
-        return ak.contents.UnionArray(
-            ak.index.Index8(layout.backend.nplike.astype(layout.tags.data, np.int8)),
-            layout.index.to64(),
-            next_contents,
             parameters=form._parameters,
         )
 
