@@ -114,8 +114,20 @@ def test_cupy_ufunc_maps_to_numpy_ufunc():
 
 def test_cupy_ufunc_strings_like_numpy():
     strings = ak.to_backend(ak.Array(["one", "two", "three"]), "cuda")
-    assert to_list(cp.equal(strings, "two")) == to_list(np.equal(strings, "two"))
-    assert to_list(cp.not_equal(strings, "two")) == [True, False, True]
+    others = ak.to_backend(ak.Array(["one", "six", "four"]), "cuda")
+    assert to_list(cp.equal(strings, others)) == to_list(np.equal(strings, others))
+    assert to_list(cp.equal(strings, others)) == [True, False, False]
+    assert to_list(cp.not_equal(strings, others)) == [False, True, True]
+
+
+def test_cupy_ufunc_string_scalar_like_numpy():
+    # comparing a "cuda" string array with a Python str fails for np.equal on
+    # main too (the str becomes a "cpu" array); cp.equal behaves the same
+    strings = ak.to_backend(ak.Array(["one", "two", "three"]), "cuda")
+    with pytest.raises(ValueError, match="incompatible backends"):
+        np.equal(strings, "two")
+    with pytest.raises(ValueError, match="incompatible backends"):
+        cp.equal(strings, "two")
 
 
 def test_cupy_ufunc_uses_numpy_behavior_overloads():
@@ -132,7 +144,8 @@ def test_cupy_ufunc_uses_numpy_behavior_overloads():
 
 
 def test_custom_kernel_behavior_overloads_by_kernel():
-    double = cp.ElementwiseKernel("T x", "T y", "y = x + x", "double")
+    # the kernel name becomes a CUDA function name, so it must not be a C keyword
+    double = cp.ElementwiseKernel("T x", "T y", "y = x + x", "double_it")
     behavior = {}
 
     def point_double(point):
