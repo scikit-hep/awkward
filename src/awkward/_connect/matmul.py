@@ -51,15 +51,13 @@ def _is_plain_numeric(form) -> bool:
             return numpy.dtype(form.primitive).kind in "biufc"
         elif form.is_option or form.is_record or form.is_union:
             return False
-        elif form.is_list or form.is_regular or form.is_indexed:
+        else:  # list, regular, or (non-option) indexed
             form = form.content
-        else:
-            return False
 
 
 def _is_regular(form) -> bool:
     while True:
-        if form.is_numpy:
+        if form.is_numpy or form.is_unknown:
             return True
         elif form.is_regular or (form.is_indexed and not form.is_option):
             form = form.content
@@ -72,8 +70,6 @@ def handles(inputs) -> bool:
     True if :func:`matmul` should handle these ``np.matmul`` inputs, which have
     already been passed through ``_array_ufunc_custom_cast``.
     """
-    if len(inputs) != 2:
-        return False
     has_content = False
     for x in inputs:
         if isinstance(x, ak.contents.Content):
@@ -86,13 +82,8 @@ def handles(inputs) -> bool:
 
 
 def _ndim(layout: ak.contents.Content) -> int:
-    lo, hi = layout.minmax_depth
-    if lo != hi:
-        raise ValueError(
-            "matrix multiplication (`@` or `np.matmul`) needs operands with a "
-            f"uniform number of dimensions, not {lo} to {hi}"
-        )
-    return lo
+    # without unions (see handles), every element has the same depth
+    return layout.purelist_depth
 
 
 def matmul(
@@ -112,20 +103,14 @@ def matmul(
             "support the {} argument(s)".format(", ".join(map(repr, sorted(kwargs))))
         )
 
-    layouts = []
-    for x in inputs:
-        if not isinstance(x, ak.contents.Content):
-            x = ak.operations.to_layout(
-                x, allow_record=False, primitive_policy="pass-through"
-            )
-            if not isinstance(x, ak.contents.Content):
-                raise ValueError(
-                    "matmul: Input operand does not have enough dimensions "
-                    "(a scalar cannot be matrix-multiplied)"
-                )
-            x = x.to_backend(backend)
-        layouts.append(x)
-    left, right = layouts
+    # array-likes are already layouts (see _array_ufunc_custom_cast), so
+    # anything else is a scalar
+    if not all(isinstance(x, ak.contents.Content) for x in inputs):
+        raise ValueError(
+            "matmul: Input operand does not have enough dimensions "
+            "(a scalar cannot be matrix-multiplied)"
+        )
+    left, right = inputs
     left_ndim, right_ndim = _ndim(left), _ndim(right)
 
     # The output's dimensions are not the inputs' dimensions (one is contracted
@@ -174,17 +159,7 @@ def matmul(
     a = ak.highlevel.Array(left)
     b = ak.highlevel.Array(right)
 
-    if left_ndim == 1 and right_ndim == 1:
-        try:
-            product = a * b
-        except ValueError as err:
-            raise ValueError(
-                "matmul: vectors of different lengths cannot be multiplied"
-            ) from err
-        out = ak.operations.sum(product, axis=-1)
-        if _is_bool(left.form) and _is_bool(right.form):
-            out = out != 0
-        return out
+    # (two vectors are always regular, so at least one operand is a matrix)
 
     # A vector on the left is a row; on the right, it is a column.
     if left_ndim == 1:
@@ -269,10 +244,7 @@ def _matmul_broadcast(a, b, left, right):
     array has ``i * j * k`` entries per matrix, so it is only used where
     :func:`_matmul_grouped` cannot be.
     """
-    try:
-        product = a[..., :, :, numpy.newaxis] * b[..., numpy.newaxis, :, :]
-    except ValueError as err:
-        raise ValueError(_MISMATCH) from err
+    product = a[..., :, :, numpy.newaxis] * b[..., numpy.newaxis, :, :]
     out = ak.operations.sum(product, axis=-2)
     if _is_bool(left.form) and _is_bool(right.form):
         out = out != 0
@@ -284,16 +256,10 @@ def _as_list_of_lists(layout):
     Return ``(outer offsets, inner offsets, flat data)`` of a packed
     ``N * var * var * dtype`` layout (regular dimensions become offsets).
     """
+    # packing turns multidimensional NumpyArrays into RegularArrays
     layout = ak.operations.to_packed(layout, highlevel=False)
-    if layout.is_numpy:
-        layout = layout.to_RegularArray()
-    if layout.is_list or layout.is_regular:
-        layout = layout.to_ListOffsetArray64(True)
-    inner = layout.content
-    if inner.is_numpy:
-        inner = inner.to_RegularArray()
-    if inner.is_list or inner.is_regular:
-        inner = inner.to_ListOffsetArray64(True)
+    layout = layout.to_ListOffsetArray64(True)
+    inner = layout.content.to_ListOffsetArray64(True)
     leaf = inner.content
     if leaf.is_unknown:
         leaf = leaf.to_NumpyArray(numpy.dtype(numpy.float64), leaf.backend)

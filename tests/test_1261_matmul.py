@@ -312,3 +312,75 @@ def test_variable_length_batch_of_length_one_does_not_stretch():
         right.tolist()
     )
     assert stretched.to_list() == (left @ right).tolist()
+
+
+def test_record_operand_is_not_handled():
+    record = ak.Record({"x": 1.0})
+    with pytest.raises((NotImplementedError, TypeError)):
+        np.matmul(record, ak.Array([1.0]))
+
+
+def test_empty_vectors():
+    assert ak.Array([]) @ ak.Array([]) == 0
+    with pytest.raises(ValueError):
+        ak.Array([]) @ ak.Array([1.0])
+
+
+def test_typetracer_unknown_lengths():
+    a = ak.Array(ak.Array(np.ones((5, 2, 3))).layout.to_typetracer(forget_length=True))
+    b = ak.Array(np.ones((3, 4)), backend="typetracer")
+    result = a @ b
+    assert result.layout.length is ak._nplikes.shape.unknown_length
+    assert result.layout.data.shape[1:] == (2, 4)
+    # a length-1 batch dimension on both sides stays 1
+    c = ak.Array(np.ones((1, 2, 3)), backend="typetracer")
+    d = ak.Array(np.ones((1, 3, 4)), backend="typetracer")
+    assert (c @ d).layout.data.shape == (1, 2, 4)
+
+
+def test_ragged_with_multidimensional_numpy_parts():
+    # a NumPy batch of matrices against a ragged batch, and ragged lists of
+    # NumPy rows: both reach the grouped path as NumpyArrays
+    regular = ak.Array(np.ones((2, 2, 2)))
+    ragged = ak.Array([[[1, 2], [3, 4]], [[5, 6]]])
+    assert (ragged @ regular).to_list() == [[[3, 3], [7, 7]], [[11, 11]]]
+    rows = ak.unflatten(np.arange(10.0).reshape(5, 2), [2, 3])
+    assert (rows @ regular).to_list() == [
+        [[1, 1], [5, 5]],
+        [[9, 9], [13, 13], [17, 17]],
+    ]
+
+
+def test_batch_of_empty_matrices():
+    # two matrices with no rows: nothing to compute
+    no_rows = ak.unflatten(ak.Array([[1.0]])[:0], [0, 0])
+    assert str(no_rows.type) == "2 * var * var * float64"
+    result = no_rows @ ak.Array([[[1.0]], [[2.0]]])
+    assert result.to_list() == [[], []]
+
+
+def test_elementwise_with_no_output():
+    from awkward._connect import matmul
+
+    empty = np.zeros(0, dtype=np.int64)
+    out = np.zeros(0)
+    matmul._matmul_elementwise(
+        np.zeros(0),
+        empty,
+        np.zeros(0),
+        empty,
+        empty,
+        empty,
+        empty,
+        empty,
+        out,
+        np,
+        _run_on_host,
+    )
+    assert len(out) == 0
+
+
+def test_cuda_compute_not_available_without_cupy():
+    from awkward._connect import matmul
+
+    assert isinstance(matmul._cuda_compute_available(), bool)
