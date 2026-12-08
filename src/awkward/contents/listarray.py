@@ -1523,9 +1523,21 @@ class ListArray(ListMeta[Content], Content):
                     self._content,
                     parameters=self._parameters,
                 )
-        return layout.to_ListOffsetArray64(False)._to_arrow(
-            pyarrow, mask_node, validbytes, length, options
-        )
+        next = layout.to_ListOffsetArray64(False)
+        # `to_ListOffsetArray64` always widens the starts/stops of this `ListArray`
+        # to 64-bit offsets, but `ListOffsetArray._to_arrow` picks the Arrow type
+        # from the offset width. Widening here would turn `list`, `string` and
+        # `binary` into their `large_` counterparts for a layout that only has
+        # 32-bit indices, so restore the original width when it still fits.
+        if layout._starts.dtype in (np.dtype(np.int32), np.dtype(np.uint32)):
+            offsets = next._offsets.data
+            if len(offsets) == 0 or offsets[-1] <= np.iinfo(np.int32).max:
+                next = ak.contents.ListOffsetArray(
+                    ak.index.Index(self._backend.nplike.astype(offsets, np.int32)),
+                    next._content,
+                    parameters=next._parameters,
+                )
+        return next._to_arrow(pyarrow, mask_node, validbytes, length, options)
 
     def _to_cudf(self, cudf: Any, mask: Content | None, length: int):
         return self.to_ListOffsetArray64(False)._to_cudf(cudf, mask, length)
