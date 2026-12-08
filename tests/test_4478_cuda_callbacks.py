@@ -30,7 +30,7 @@ def load_callbacks(monkeypatch):
         n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names
     ]
 
-    def merge_sort(*, d_in_keys, d_out_keys, num_items, op):
+    def merge_sort(*, d_in_keys, d_out_keys, num_items, op, stream=None):
         def compare(a, b):
             return -1 if op(a, b) else 1 if op(b, a) else 0
 
@@ -57,6 +57,7 @@ def load_callbacks(monkeypatch):
         "__name__": "awkward._connect.cuda._compute",
         "np": np,
         "cp": np,
+        "_current_stream": lambda: None,
         "OpKind": SimpleNamespace(PLUS="sum", MAXIMUM="max"),
         "CountingIterator": lambda start: start,
         "DiscardIterator": lambda: None,
