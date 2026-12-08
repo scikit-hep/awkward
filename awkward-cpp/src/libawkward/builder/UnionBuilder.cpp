@@ -9,6 +9,7 @@
 #include "awkward/builder/DatetimeBuilder.h"
 #include "awkward/builder/Int64Builder.h"
 #include "awkward/builder/Float64Builder.h"
+#include "awkward/builder/NumberBuilder.h"
 #include "awkward/builder/StringBuilder.h"
 #include "awkward/builder/ListBuilder.h"
 #include "awkward/builder/TupleBuilder.h"
@@ -216,6 +217,32 @@ namespace awkward {
     }
     else {
       contents_[(size_t)current_].get()->complex(x);
+    }
+    return shared_from_this();
+  }
+
+  const BuilderPtr
+  UnionBuilder::number(const NumberValue& x) {
+    if (current_ == -1) {
+      // one numeric content holds all numbers, promoted as NumPy would
+      auto tofill = std::find_if(contents_.begin(), contents_.end(), [&](BuilderPtr const& p) {
+        return is_number_builder(p.get());
+      });
+      if (tofill == contents_.end()) {
+        contents_.emplace_back(number_builder_fromempty(options_, x.type));
+        tofill = --contents_.end();
+      }
+      int8_t i = (int8_t)std::distance(contents_.begin(), tofill);
+      int64_t length = tofill->get()->length();
+      BuilderPtr out = tofill->get()->number(x);
+      if (out.get() != nullptr) {
+        *tofill = std::move(out);
+      }
+      tags_.append(i);
+      index_.append(length);
+    }
+    else {
+      contents_[(size_t)current_].get()->number(x);
     }
     return shared_from_this();
   }
