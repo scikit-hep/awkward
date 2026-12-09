@@ -614,39 +614,64 @@ def _unique_ranges(toptr, fromoffsets, offsetslength, tooffsets, is_bool):
     source = toptr.copy()
     is_float = toptr.dtype.kind == "f"
     offsets = fromoffsets[:offsetslength]
-    # Empty ranges and first-element NaNs have stateful legacy semantics.
-    # Keep this decision on the device and preserve the CPU write order there.
+    # Current spec: NaN != NaN (IEEE), and the legacy scan revisits the first
+    # element of each range, so a range starting with NaN duplicates it and the
+    # write cursor can overtake the read cursor (stateful).  Under the proposed
+    # fixed spec (scan from fromoffsets[i] + 1, NaN == NaN) set this to True:
+    # NaN-leading ranges then take the parallel path as well.
+    nan_equal = False
+    # Empty ranges (and, with nan_equal False, first-element NaNs) have stateful
+    # legacy semantics. Keep this decision on the device and preserve the CPU
+    # write order there.
     exceptional = offsets[1:] <= offsets[:-1]
-    if toptr.dtype.kind == "f":
+    if is_float and not nan_equal:
         exceptional = exceptional | cp.isnan(source[offsets[:-1]])
     legacy = cp.any(exceptional).astype(cp.uint8).reshape(1)
     keep = cp.zeros(source.size, dtype=cp.int64)
 
-    def classify(row):
-        if legacy[0]:
-            return np.int8(0)
-        start = offsets[row]
-        stop = offsets[row + 1]
-        keep[start] = 1
-        j = start + 1
-        while j < stop:
-            if is_bool:
-                changed = np.int8(source[j]) != np.int8(source[j - 1])
-            else:
-                changed = source[j] != source[j - 1]
-                if is_float:
-                    # Spell out unordered inequality for CUDA MLIR lowering.
-                    changed = changed or np.isnan(source[j]) or np.isnan(source[j - 1])
-            keep[j] = np.int64(changed)
-            j += 1
+    def mark_heads(row):
+        # Without exceptional ranges every range is nonempty, so its first
+        # element is always kept.
+        if not legacy[0]:
+            keep[offsets[row]] = 1
         return np.int8(0)
 
     unary_transform(
         d_in=CountingIterator(np.int64(0)),
         d_out=DiscardIterator(),
-        op=classify,
+        op=mark_heads,
         num_items=offsetslength - 1,
     )
+
+    def classify(j):
+        # One element per work item: keep j if it differs from j - 1 within its
+        # range (range heads were marked above).
+        if legacy[0] or keep[j] != 0:
+            return np.int8(0)
+        if j <= offsets[0] or j >= offsets[offsets.size - 1]:
+            return np.int8(0)
+        if is_bool:
+            changed = np.int8(source[j]) != np.int8(source[j - 1])
+        else:
+            changed = source[j] != source[j - 1]
+            if is_float:
+                # Spell out unordered inequality for CUDA MLIR lowering.
+                either_nan = np.isnan(source[j]) or np.isnan(source[j - 1])
+                both_nan = np.isnan(source[j]) and np.isnan(source[j - 1])
+                if nan_equal:
+                    changed = changed and not both_nan
+                else:
+                    changed = changed or either_nan
+        keep[j] = np.int64(changed)
+        return np.int8(0)
+
+    if source.size != 0:
+        unary_transform(
+            d_in=CountingIterator(np.int64(0)),
+            d_out=DiscardIterator(),
+            op=classify,
+            num_items=source.size,
+        )
     positions = cp.zeros(source.size + 1, dtype=cp.int64)
     if source.size != 0:
         inclusive_scan(
@@ -697,9 +722,16 @@ def _unique_ranges(toptr, fromoffsets, offsetslength, tooffsets, is_bool):
                     else:
                         changed = toptr[m - 1] != toptr[j]
                         if is_float:
-                            changed = (
-                                changed or np.isnan(toptr[m - 1]) or np.isnan(toptr[j])
-                            )
+                            if nan_equal:
+                                changed = changed and not (
+                                    np.isnan(toptr[m - 1]) and np.isnan(toptr[j])
+                                )
+                            else:
+                                changed = (
+                                    changed
+                                    or np.isnan(toptr[m - 1])
+                                    or np.isnan(toptr[j])
+                                )
                     if changed:
                         toptr[m] = toptr[j]
                         m += 1
@@ -725,76 +757,160 @@ def awkward_unique_ranges_bool(toptr, fromoffsets, offsetslength, tooffsets):
 
 
 def awkward_unique_offsets(tooffsets, length, fromoffsets, starts, startslength):
-    # This legacy recurrence can write beyond the logical offsets prefix.
-    # One device work item preserves that order without a host metadata read.
+    # Parallel form of the legacy recurrence. Split starts into maximal runs of
+    # equal consecutive values; position p < startslength in run r receives
+    # fromoffsets[r] (if r < length). Compact offsets left over after the last
+    # run spill past startslength in order, and finally
+    # tooffsets[startslength] = fromoffsets[length - 1] overwrites that slot.
+    # Only arrays are captured (sizes are read from them on the device).
     compact = fromoffsets[:length]
-    rows = starts[:startslength]
+    runs = cp.empty(startslength, dtype=cp.int64)
+    if startslength != 0:
+        rows = starts[:startslength]
+        heads = cp.empty(startslength, dtype=cp.int64)
 
-    def expand(_):
-        j = 0
-        i = 0
-        while i < compact.size:
-            tooffsets[j] = compact[i]
-            k = j
-            while k < rows.size - 1:
-                if rows[j] == rows[j + 1]:
-                    tooffsets[j + 1] = compact[i]
-                    j += 1
-                k += 1
-            j += 1
-            i += 1
-        tooffsets[rows.size] = compact[compact.size - 1]
+        def head(p):
+            if p == 0:
+                return np.int64(1)
+            return np.int64(rows[p] != rows[p - 1])
+
+        unary_transform(
+            d_in=CountingIterator(np.int64(0)),
+            d_out=heads,
+            op=head,
+            num_items=startslength,
+        )
+        inclusive_scan(
+            d_in=heads,
+            d_out=runs,
+            op=OpKind.PLUS,
+            init_value=np.asarray(0, dtype=np.int64),
+            num_items=startslength,
+        )
+
+    def expand(p):
+        n = runs.size
+        if p < n:
+            r = runs[p] - 1
+            if r < compact.size:
+                tooffsets[p] = compact[r]
+        elif p == n:
+            if compact.size > 0:
+                tooffsets[p] = compact[compact.size - 1]
+        else:
+            nruns = np.int64(0)
+            if n > 0:
+                nruns = runs[n - 1]
+            i = nruns + (p - n)
+            if i < compact.size:
+                tooffsets[p] = compact[i]
         return np.int8(0)
 
     unary_transform(
         d_in=CountingIterator(np.int64(0)),
         d_out=DiscardIterator(),
         op=expand,
-        num_items=1,
+        num_items=startslength + max(length, 1),
     )
 
 
 def awkward_IndexedArray_unique_next_index_and_offsets_64(
     toindex, tooffsets, fromoffsets, fromnulls, startslength
 ):
-    # The null marker is indexed by the evolving output position, so its
-    # recurrence must not be replaced by an independent per-row null count.
+    # The null marker is indexed by the evolving output position, so whether
+    # row i gets a null depends on all earlier rows: that recurrence (one
+    # dependent load per row) stays on one device work item. Everything else
+    # (per-row value counts, their prefix sums, and every write) is parallel.
     offsets = fromoffsets[: startslength + 1]
+    counts = cp.empty(startslength, dtype=cp.int64)
+    ends = cp.empty(startslength, dtype=cp.int64)  # values written after row i
+    shifts = cp.empty(startslength, dtype=cp.int64)  # nulls written after row i
 
-    def build(_):
-        k = 0
-        value = 0
-        shift = 0
+    if startslength != 0:
+
+        def count(i):
+            c = offsets[i + 1] - offsets[i]
+            if c < 0:
+                c = np.int64(0)
+            return c
+
+        unary_transform(
+            d_in=CountingIterator(np.int64(0)),
+            d_out=counts,
+            op=count,
+            num_items=startslength,
+        )
+        inclusive_scan(
+            d_in=counts,
+            d_out=ends,
+            op=OpKind.PLUS,
+            init_value=np.asarray(0, dtype=np.int64),
+            num_items=startslength,
+        )
+
+    def recurrence(_):
         toindex[0] = 0
         tooffsets[0] = offsets[0]
+        shift = np.int64(0)
         i = 0
-        while i < offsets.size - 1:
-            j = offsets[i]
-            while j < offsets[i + 1]:
-                toindex[k] = value
-                k += 1
-                value += 1
-                j += 1
-            if fromnulls[k] == 1:
-                toindex[k] = -1
-                k += 1
+        while i < ends.size:
+            if fromnulls[ends[i] + shift] == 1:
                 shift += 1
-            tooffsets[i + 1] = offsets[i + 1] + shift
+            shifts[i] = shift
             i += 1
         return np.int8(0)
 
     unary_transform(
         d_in=CountingIterator(np.int64(0)),
         d_out=DiscardIterator(),
-        op=build,
+        op=recurrence,
         num_items=1,
     )
+    if startslength == 0:
+        return
 
+    def row_writes(i):
+        before = np.int64(0)
+        if i > 0:
+            before = shifts[i - 1]
+        if shifts[i] != before:
+            toindex[ends[i] + before] = -1
+        tooffsets[i + 1] = offsets[i + 1] + shifts[i]
+        return np.int8(0)
 
+    unary_transform(
+        d_in=CountingIterator(np.int64(0)),
+        d_out=DiscardIterator(),
+        op=row_writes,
+        num_items=startslength,
+    )
 
+    def value_writes(v):
+        # Row of value v: first i with ends[i] > v (binary search).
+        if v >= ends[ends.size - 1]:
+            return np.int8(0)
+        lo = np.int64(0)
+        hi = ends.size
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if ends[mid] > v:
+                hi = mid
+            else:
+                lo = mid + 1
+        before = np.int64(0)
+        if lo > 0:
+            before = shifts[lo - 1]
+        toindex[v + before] = v
+        return np.int8(0)
 
-
-
+    # An upper bound on the number of values that needs no host read: toindex
+    # holds every value and null, so its size bounds the value count.
+    unary_transform(
+        d_in=CountingIterator(np.int64(0)),
+        d_out=DiscardIterator(),
+        op=value_writes,
+        num_items=toindex.size,
+    )
 
 
 def segmented_sort(
@@ -2199,16 +2315,15 @@ def awkward_ListArray_combinations(
     #      convert from a within-list index to an absolute content index.
     #      For replacement, subtract pos to undo the stars-and-bars shift.
     # -------------------------------------------------------------------------
-    # Coerce `length` to a numpy scalar so the fill_pos closure below is
-    # cache-stable: cuda.compute keys plain Python ints by id() (fresh every
-    # call -> JIT rebuild each call), but numpy scalars by dtype+value.
-    length = np.int64(length)
-
     def make_pass(k, carry_k):
         def fill_pos(g):
-            # a) Find source list i via binary search on offsets
+            # a) Find source list i via binary search on offsets. The list
+            # count is read from the captured array's length (len(offsets) - 1)
+            # rather than captured as a scalar: cuda.compute keys captured
+            # scalars by value, so that would JIT a new kernel for every
+            # distinct number of lists.
             lo = 0
-            hi = length - 1
+            hi = len(offsets) - 2
             while lo < hi:
                 mid = (lo + hi) >> 1
                 if offsets[mid + 1] <= g:
@@ -2852,11 +2967,12 @@ _kSliceNone = 9223372036854775807
 
 
 # an analogy of what is used in raw cuda kernels (awkward_regularize_rangeslice() inside cuda_common.cu)
-def _make_count_row(fromstarts, fromstops, start, stop, step, dtype):
+def _make_count_row(fromstarts, fromstops, slice_params, dtype):
     def count_row(i):
         length = np.int64(fromstops[i]) - np.int64(fromstarts[i])
-        rs = start
-        re = stop
+        rs = slice_params[0]
+        re = slice_params[1]
+        step = slice_params[2]
         if step > 0:
             if rs == _kSliceNone:
                 rs = 0
@@ -2928,7 +3044,9 @@ def awkward_ListArray_getitem_next_range_carrylength(
     unary_transform(
         d_in=CountingIterator(fromstarts.dtype.type(0)),
         d_out=counts,
-        op=_make_count_row(fromstarts, fromstops, start, stop, step, cp.int64),
+        op=_make_count_row(
+            fromstarts, fromstops, _int64_device_params(start, stop, step), cp.int64
+        ),
         num_items=lenstarts,
         stream=stream,
     )
@@ -4300,16 +4418,28 @@ def awkward_IndexedArray_simplify(
 def awkward_IndexedArray_flatten_nextcarry(
     tocarry: cp.ndarray, fromindex: cp.ndarray, lenindex: int, lencontent: int
 ) -> None:
+    import awkward._connect.cuda as ak_cuda
+
+    kernel_name = "awkward_IndexedArray_flatten_nextcarry"
     fromindex = fromindex[:lenindex]
     index_dtype = fromindex.dtype
 
-    has_error = cp.zeros(1, index_dtype)
+    # lencontent rides in a device array: capturing the Python int would make
+    # cuda.compute JIT a new kernel for every distinct content length.
+    bound = cp.full(1, lencontent, dtype=cp.int64)
     num_selected = cp.empty(1, index_dtype)
+    error_word, error_value = _async_error_slot(kernel_name, ["index out of range"])
+    synchronous = error_word is None
+    if synchronous:
+        error_word = cp.full(1, ak_cuda.NO_ERROR, dtype=cp.uint64)
+        error_value = cp.zeros(1, dtype=cp.uint64)
 
     def cond(j):
-        if j >= lencontent:
-            # set has_error flag to True
-            has_error[0] = np.int64(1)
+        if j >= bound[0]:
+            # Reported at the next synchronize_cuda(), like raw CUDA kernels.
+            # Out-of-range entries are not selected (as before), so tocarry is
+            # never written past the number of in-range entries.
+            _atomic_umin_u64(error_word, error_value[0])
             return False
         # keep index in tocarry if True
         return j >= 0
@@ -4322,10 +4452,8 @@ def awkward_IndexedArray_flatten_nextcarry(
         num_items=lenindex,
     )
 
-    if int(has_error[0]) != 0:
-        raise ValueError(
-            "index out of range in compiled CUDA code (awkward_IndexedArray_flatten_nextcarry)"
-        )
+    if synchronous and int(error_word[0]) != ak_cuda.NO_ERROR:
+        raise ValueError(f"index out of range in compiled CUDA code ({kernel_name})")
 
 
 # Copies `length` values from fromindex into toindex starting at toindexoffset,
@@ -4526,12 +4654,17 @@ def awkward_UnionArray_simplify(
     if length == 0:
         return
 
+    # (towhich, innerwhich, outerwhich, base) ride in a device array: `base` is
+    # a content length, so capturing these as ints would JIT a new kernel per
+    # distinct value.
+    params = _int64_device_params(towhich, innerwhich, outerwhich, base)
+
     def transform(i):
-        if outertags[i] == outertags.dtype.type(outerwhich):
+        if outertags[i] == outertags.dtype.type(params[2]):
             j = outerindex.dtype.type(outerindex[i])
-            if innertags[j] == innertags.dtype.type(innerwhich):
-                totags[i] = towhich
-                toindex[i] = innerindex[j] + base
+            if innertags[j] == innertags.dtype.type(params[1]):
+                totags[i] = totags.dtype.type(params[0])
+                toindex[i] = toindex.dtype.type(innerindex[j] + params[3])
         return outerindex.dtype.type(0)
 
     unary_transform(
@@ -4933,3 +5066,49 @@ def awkward_matmul_ragged(
         op=dot,
         num_items=outlength,
     )
+
+
+@numba_cuda.jit(device=True)
+def _atomic_umin_u64(word, value):
+    # Unsigned 64-bit atomic min via CAS: numba-cuda-mlir's atomic.min on
+    # uint64 compares as signed, which would never replace NO_ERROR (2**64-1).
+    old = word[0]
+    while value < old:
+        prev = numba_cuda.atomic.cas(word, 0, old, value)
+        if prev == old:
+            break
+        old = prev
+
+
+def _async_error_slot(kernel_name, messages):
+    """Return (error_word, error_value) for reporting a kernel error
+    asynchronously through the per-stream error word, like the raw CUDA
+    kernels do (``atomicMin(err_code, invocation_index << ERROR_BITS | code)``).
+
+    ``error_value`` is a 1-element device array (captured arrays don't trigger
+    a cuda.compute rebuild; captured ints are keyed by value). Returns
+    ``(None, None)`` when the kernel wasn't launched through the
+    CudaComputeKernel dispatcher (no pending Invocation to blame), so the
+    caller can fall back to a synchronous check.
+    """
+    import awkward._connect.cuda as ak_cuda
+
+    ak_cuda.kernel_errors.setdefault(kernel_name, list(messages))
+    context = ak_cuda.cuda_streamptr_to_contexts.get(cp.cuda.get_current_stream().ptr)
+    if context is None or len(context[1]) == 0 or context[1][-1].name != kernel_name:
+        return None, None
+    # This compute kernel writes the shared error word; include it in draining.
+    context[1][-1].legacy = True
+    invocation_index = len(context[1]) - 1
+    error_value = cp.full(
+        1, invocation_index * (1 << ak_cuda.ERROR_BITS), dtype=cp.uint64
+    )
+    return context[0].reshape(1), error_value
+
+
+def _int64_device_params(*values):
+    # Small int64 device array of per-call scalars for ops to read at run time
+    # (captured device arrays are cache-keyed by dtype/ndim, captured ints by
+    # value). A small pageable host->device copy is staged without waiting for
+    # the stream (measured: ~10 us, does not block behind queued GPU work).
+    return cp.asarray(np.array([int(v) for v in values], dtype=np.int64))

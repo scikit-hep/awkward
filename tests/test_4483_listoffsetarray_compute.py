@@ -565,8 +565,7 @@ def test_prepared_offset_transforms_reuse_setup_without_retaining_buffers():
             starts.dtype.str,
             source.dtype.str,
             stops.dtype.str,
-            width,
-            groups if width > 64 else 0,
+            width > 64,
         )
         assert range_setup.outer.data_ptr() == range_setup.inner.data_ptr() == 0
         if width > 64:
@@ -574,7 +573,10 @@ def test_prepared_offset_transforms_reuse_setup_without_retaining_buffers():
         del source, starts, stops
         gc.collect()
         assert all(reference() is None for reference in references)
-    assert len(builds) - initial_builds == 7
+    # Setups are keyed on dtypes and the serial/parallel choice, never on the
+    # width or group count: one serial transform plus one parallel
+    # transform and segmented reduction.
+    assert len(builds) - initial_builds == 3
 
     def concurrent_ranges(value):
         source = np.full(3 * 65, value, dtype=np.int64).view(Buffer)
@@ -587,7 +589,7 @@ def test_prepared_offset_transforms_reuse_setup_without_retaining_buffers():
 
     with ThreadPoolExecutor(max_workers=4) as executor:
         list(executor.map(concurrent_ranges, [-1, -2, 0, 7] * 3))
-    assert len(builds) - initial_builds == 7
+    assert len(builds) - initial_builds == 3
 
     initial_builds = len(builds)
     for dtype in (np.int32, np.uint32, np.int64):
@@ -609,7 +611,7 @@ def test_prepared_offset_transforms_reuse_setup_without_retaining_buffers():
             del offsets, size, status
             gc.collect()
             assert all(reference() is None for reference in references)
-    assert len(builds) - initial_builds == 9
+    assert len(builds) - initial_builds == 3
 
     for values, expected_code, expected_size in (
         ([5, 7, 9], 0, 2),
@@ -666,9 +668,11 @@ def test_prepared_offset_transforms_reuse_setup_without_retaining_buffers():
             )
             assert (int(status[0]) < 0) == bool(error.str)
             np.testing.assert_array_equal(output, expected)
-            # Each variant compiles its count/scan/write only on first use.
-            key = (np.dtype(dtype).str, len(values), declared_length)
-            factories = 4 if declared_length > 1024 * max(len(values) - 1, 1) else 3
+            # Each variant compiles its count/scan/write only on first use;
+            # variants are keyed on dtype and counter choice, never on lengths.
+            tiled = declared_length > 1024 * max(len(values) - 1, 1)
+            key = (np.dtype(dtype).str, tiled)
+            factories = 4 if tiled else 3
             assert len(builds) - before == (0 if key in seen_drop_setups else factories)
             seen_drop_setups.add(key)
             del offsets, indexes, output, status

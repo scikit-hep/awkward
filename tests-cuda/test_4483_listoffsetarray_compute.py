@@ -276,13 +276,11 @@ def test_tiled_drop_none_decreasing_offsets_and_dispatch(
         )
         contract.assert_error(actual, error)
         np.testing.assert_array_equal(cp.asnumpy(output), expected)
+        tiled = declared_length > 1024 * max(len(offsets) - 1, 1)
         setup = _drop_setup(
             cp.cuda.runtime.getDevice(),
             cp.cuda.driver.ctxGetCurrent(),
             np.dtype(dtype).str,
-            len(offsets),
-            declared_length,
+            tiled,
         )
-        assert isinstance(setup.count, _DropCountTiled) == (
-            declared_length > 1024 * max(len(offsets) - 1, 1)
-        )
+        assert isinstance(setup.count, _DropCountTiled) == tiled

@@ -204,8 +204,11 @@ def host_implementation():
         namespace,
     )
     state = namespace["_ArrayState"]
-    state.bind = lambda self, array: setattr(self, "array", array)
+    state.bind = lambda self, array, length=None: setattr(
+        self, "array", array if length is None else array[:length]
+    )
     state.clear = lambda self: setattr(self, "array", None)
+    state.__len__ = lambda self: len(self.array)
     state.__getitem__ = lambda self, index: self.array[index]
     state.__setitem__ = lambda self, index, value: self.array.__setitem__(index, value)
     return namespace
@@ -371,11 +374,10 @@ def test_prepared_regularize_prefix_and_rebinding(implementation, length, bad):
         result = regularize(actual, source, length, 8)
         np.testing.assert_array_equal(actual, expected)
         assert_error(result, error)
-    setup = implementation["_regularize_setup"](0, 1, actual.dtype.str, length, 8)
+    # The setup is keyed on dtype only, so every length shares one setup.
+    setup = implementation["_regularize_setup"](0, 1, actual.dtype.str)
     assert setup.source.array is None and setup.output.array is None
     assert setup.status.array is None
-    if length > 64:
-        assert setup.storage_bytes == 16
 
 
 def test_real_array_state_metadata_and_release():

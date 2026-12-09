@@ -50,14 +50,14 @@ def test_regular_metadata_or_device_fallback(hint, known):
                 == "result"
             )
     assert [call["max_segment_size"] for call in calls] == [
-        4 if hint is None else hint
+        (4 if known else None) if hint is None else hint
     ] * 5
-    assert start.reads == stop.reads == (5 if hint is None and not known else 0)
+    assert start.reads == stop.reads == 0
     assert known_segment_size(start, stop, 3) is None
 
 
 def test_fallback_uses_only_declared_bins_and_observes_mutation():
-    offsets = DeviceOffsets([0, 1, 3, 100])
+    offsets = DeviceOffsets([0, 1, *([3] * 4096), 100])
     start, stop = offsets[:-1], offsets[1:]
     for expected in [2, 3]:
         assert (
@@ -65,11 +65,11 @@ def test_fallback_uses_only_declared_bins_and_observes_mutation():
                 lambda **kw: kw["max_segment_size"],
                 start_offsets_in=start,
                 end_offsets_in=stop,
-                num_segments=2,
+                num_segments=4097,
             )
             == expected
         )
-        offsets.values[2] = 4
+        offsets.values[1] = 0
 
 
 def test_hint_does_not_escape_nested_scope_or_failed_invocation():

@@ -87,10 +87,15 @@ class _ArrayState:
         self.dtype = np.dtype(dtype)
         self.clear()
 
-    def bind(self, array):
+    def bind(self, array, length=None):
+        # ``length`` narrows the visible shape to a declared prefix, so that
+        # ``len(state)`` inside an operator is the kernel's length argument.
         interface = array.__cuda_array_interface__
+        shape = tuple(interface["shape"])
+        if length is not None:
+            shape = (length, *shape[1:])
         self.__cuda_array_interface__ = {
-            "shape": tuple(interface["shape"]),
+            "shape": shape,
             "strides": interface.get("strides"),
             "typestr": interface["typestr"],
             "data": (interface["data"][0], False),
@@ -114,14 +119,19 @@ class _ArrayState:
 
 
 class _Regularize:
-    def __init__(self, dtype, length, size):
+    # Keyed on dtype only. cuda.compute keys captured Python ints by value, so
+    # capturing ``length`` or ``size`` would rebuild these operators for every
+    # new input size. Instead ``source``/``output`` are bound to ``length``
+    # entries (read with ``len``) and ``size`` travels in ``status[2]``.
+    def __init__(self, dtype):
         self.source = source = _ArrayState(dtype)
         self.output = output = _ArrayState(dtype)
         self.status = status = _ArrayState(np.int64)
-        self.length = length
 
         def small(_):
             # pylint: disable=unsupported-assignment-operation
+            length = len(source)
+            size = status[2]
             status[0], status[1] = length, np.int64(_SLICE_NONE)
             for row in range(length):
                 value = source[row]
@@ -134,6 +144,8 @@ class _Regularize:
             return np.int8(0)
 
         def combine(left, right):
+            length = len(source)
+            size = status[2]
             a = np.int64(length)
             if left < length:
                 value = source[left]
@@ -153,6 +165,8 @@ class _Regularize:
         def write(row):
             # The normalized failing entry is written; the suffix is untouched.
             # pylint: disable=unsupported-assignment-operation
+            length = len(source)
+            size = status[2]
             first = status[0]
             if row <= first:
                 value = source[row]
@@ -168,8 +182,6 @@ class _Regularize:
         self.discard = DiscardIterator()
         self.transforms = {}
         self.reducer = None
-        self.storage_bytes = None
-        self.initial = np.asarray(length, dtype=np.int64)
 
     def transform(self, name, operation, length, stream):
         if name not in self.transforms:
@@ -189,37 +201,39 @@ class _Regularize:
             stream=stream,
         )
 
-    def __call__(self, output, source):
-        status = cp.empty(2, dtype=cp.int64)
+    def __call__(self, output, source, length, size):
+        # status = [first failing row, failing value, size]; the first two are
+        # written on device, the size is an input read by every operator.
+        status = cp.asarray(np.array([0, 0, size], dtype=np.int64))
         stream = _Stream()
         states = (self.output, self.source, self.status)
         for state, array in zip(states, (output, source, status), strict=True):
-            state.bind(array)
+            state.bind(array, length if state is not self.status else None)
         try:
-            if self.length <= 64:
+            if length <= 64:
                 self.transform("small", self.small, 1, stream)
             else:
+                initial = np.asarray(length, dtype=np.int64)
                 if self.reducer is None:
                     self.adapter = make_op_adapter(self.combine)
                     self.reducer = make_reduce_into(
                         d_in=self.iterator,
                         d_out=status[:1],
                         op=self.adapter,
-                        h_init=self.initial,
+                        h_init=initial,
                     )
                 arguments = {
                     "d_in": self.iterator,
                     "d_out": status[:1],
                     "op": self.adapter,
-                    "h_init": self.initial,
-                    "num_items": self.length,
+                    "h_init": initial,
+                    "num_items": length,
                     "stream": stream,
                 }
-                if self.storage_bytes is None:
-                    self.storage_bytes = self.reducer(temp_storage=None, **arguments)
-                storage = cp.empty(self.storage_bytes, dtype=cp.uint8)
+                storage_bytes = self.reducer(temp_storage=None, **arguments)
+                storage = cp.empty(storage_bytes, dtype=cp.uint8)
                 self.reducer(temp_storage=storage, **arguments)
-                self.transform("write", self.write, self.length, stream)
+                self.transform("write", self.write, length, stream)
         finally:
             for state in states:
                 state.clear()
@@ -227,8 +241,8 @@ class _Regularize:
 
 
 @lru_cache(maxsize=32)
-def _regularize_setup(device, context, dtype, length, size):
-    return _Regularize(dtype, length, size)
+def _regularize_setup(device, context, dtype):
+    return _Regularize(dtype)
 
 
 _regularize_lock = RLock()
@@ -242,11 +256,9 @@ def regularize(toarray, fromarray, lenarray, size):
             cp.cuda.runtime.getDevice(),
             cp.cuda.driver.ctxGetCurrent(),
             toarray.dtype.str,
-            lenarray,
-            size,
         )
-        status = setup(toarray, fromarray)
-    row, attempt = status.get().tolist()
+        status = setup(toarray, fromarray, lenarray, size)
+    row, attempt = status[:2].get().tolist()
     if row < lenarray:
         return _Error(
             b"index out of range",

@@ -47,7 +47,6 @@ CUDA_COMPUTE_KERNELS = {
     "awkward_IndexedArray_flatten_none2empty",
     "awkward_ListArray_getitem_jagged_descend",
     "awkward_ListArray_getitem_jagged_numvalid",
-    "awkward_IndexedArray_flatten_nextcarry",
     "awkward_UnionArray_validity",
     "awkward_ListArray_validity",
     "awkward_ListArray_getitem_next_at",
