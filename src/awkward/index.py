@@ -265,7 +265,7 @@ class Index:
             self._data[where] = what
 
     def to64(self) -> Index:
-        return Index(self._nplike.astype(self._data, dtype=np.int64))
+        return Index(self._nplike.astype(self._data, dtype=np.int64, copy=False))
 
     def __copy__(self) -> Self:
         return type(self)(self._data, metadata=self._metadata, nplike=self._nplike)
