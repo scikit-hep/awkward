@@ -52,13 +52,15 @@ def test_promotion_matches_numpy(first, second):
 
 @pytest.mark.parametrize("dtype", NUMBER_DTYPES, ids=str)
 def test_python_numbers_are_64_bit(dtype):
-    for python_number in (2, 2.5):
+    # Python int and float count as int64 and float64 on every platform (NumPy's
+    # default integer is 32-bit on some, such as 32-bit Windows and pyodide)
+    for python_number, python_dtype in ((2, np.int64), (2.5, np.float64)):
         for values in (
             [dtype.type(1), python_number],
             [python_number, dtype.type(1)],
         ):
             array = ak.from_iter(values)
-            expected = np.result_type(dtype, type(python_number))
+            expected = np.result_type(dtype, python_dtype)
             assert layout_dtype(array) == expected
             assert array.to_list() == pytest.approx(values)
 
