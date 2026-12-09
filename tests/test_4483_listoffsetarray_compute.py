@@ -162,7 +162,7 @@ def host_implementation():
             d_out[row] = max([int(h_init), *values])
 
     tree = ast.parse(
-        (ROOT / "src/awkward/_connect/cuda/_listoffsetarray.py").read_text()
+        (Path(ak.__file__).parent / "_connect/cuda/_listoffsetarray.py").read_text()
     )
     body = [
         node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.ClassDef))
@@ -184,7 +184,7 @@ def host_implementation():
     exec(
         compile(
             ast.Module(body=body, type_ignores=[]),
-            str(ROOT / "src/awkward/_connect/cuda/_listoffsetarray.py"),
+            str(Path(ak.__file__).parent / "_connect/cuda/_listoffsetarray.py"),
             "exec",
         ),
         namespace,
@@ -311,7 +311,7 @@ def test_pad_none_offset_widths(dtype, offsets, target):
 @pytest.mark.parametrize("dtype", [np.int32, np.uint32, np.int64])
 @pytest.mark.parametrize("rows", [0, 3])
 def test_padding_length_scan_uses_current_stream(dtype, rows):
-    source = ROOT / "src/awkward/_connect/cuda/_compute.py"
+    source = Path(ak.__file__).parent / "_connect/cuda/_compute.py"
     node = next(
         x
         for x in ast.parse(source.read_text()).body
@@ -468,7 +468,7 @@ def test_prepared_offset_transforms_reuse_setup_without_retaining_buffers():
         "lru_cache": lru_cache,
         "_lock": RLock(),
     }
-    path = ROOT / "src/awkward/_connect/cuda/_prepared_gather.py"
+    path = Path(ak.__file__).parent / "_connect/cuda/_prepared_gather.py"
     tree = ast.parse(path.read_text())
     exec(
         compile(
@@ -565,8 +565,7 @@ def test_prepared_offset_transforms_reuse_setup_without_retaining_buffers():
             starts.dtype.str,
             source.dtype.str,
             stops.dtype.str,
-            width,
-            groups if width > 64 else 0,
+            width > 64,
         )
         assert range_setup.outer.data_ptr() == range_setup.inner.data_ptr() == 0
         if width > 64:
@@ -574,7 +573,10 @@ def test_prepared_offset_transforms_reuse_setup_without_retaining_buffers():
         del source, starts, stops
         gc.collect()
         assert all(reference() is None for reference in references)
-    assert len(builds) - initial_builds == 7
+    # Setups are keyed on dtypes and the serial/parallel choice, never on the
+    # width or group count: one serial transform plus one parallel
+    # transform and segmented reduction.
+    assert len(builds) - initial_builds == 3
 
     def concurrent_ranges(value):
         source = np.full(3 * 65, value, dtype=np.int64).view(Buffer)
@@ -587,7 +589,7 @@ def test_prepared_offset_transforms_reuse_setup_without_retaining_buffers():
 
     with ThreadPoolExecutor(max_workers=4) as executor:
         list(executor.map(concurrent_ranges, [-1, -2, 0, 7] * 3))
-    assert len(builds) - initial_builds == 7
+    assert len(builds) - initial_builds == 3
 
     initial_builds = len(builds)
     for dtype in (np.int32, np.uint32, np.int64):
@@ -609,7 +611,24 @@ def test_prepared_offset_transforms_reuse_setup_without_retaining_buffers():
             del offsets, size, status
             gc.collect()
             assert all(reference() is None for reference in references)
-    assert len(builds) - initial_builds == 9
+    # One check transform per offsets dtype, independent of the row count.
+    assert len(builds) - initial_builds == 3
+
+    # More than the cache capacity of distinct sizes must reuse the same
+    # prepared operators. Ignore trailing capacity when binding the offsets.
+    before = len(builds)
+    for rows in [*range(70, 95), 1001, 1003, 2000, 70]:
+        offsets = (
+            np.concatenate((np.arange(rows + 1) * 2, [-99, -99]))
+            .astype(np.int64)
+            .view(Buffer)
+        )
+        size = np.full(3, 123, dtype=np.int64).view(Buffer)
+        status = namespace["regular_status"](size, offsets, rows + 1, None)
+        assert int(status[0]) == 0
+        np.testing.assert_array_equal(size, [2, 123, 123])
+        # Only the first multi-chunk call adds the final status reducer.
+        assert len(builds) == before + 1
 
     seen_drop_setups = set()
     for dtype in (np.int32, np.int64):
@@ -642,9 +661,11 @@ def test_prepared_offset_transforms_reuse_setup_without_retaining_buffers():
             )
             assert (int(status[0]) < 0) == bool(error.str)
             np.testing.assert_array_equal(output, expected)
-            # Each variant compiles its count/scan/write only on first use.
-            key = (np.dtype(dtype).str, len(values), declared_length)
-            factories = 4 if declared_length > 1024 * max(len(values) - 1, 1) else 3
+            # Each variant compiles its count/scan/write only on first use;
+            # variants are keyed on dtype and counter choice, never on lengths.
+            tiled = declared_length > 1024 * max(len(values) - 1, 1)
+            key = (np.dtype(dtype).str, tiled)
+            factories = 4 if tiled else 3
             assert len(builds) - before == (0 if key in seen_drop_setups else factories)
             seen_drop_setups.add(key)
             del offsets, indexes, output, status

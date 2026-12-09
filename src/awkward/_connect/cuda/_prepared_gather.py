@@ -1,6 +1,12 @@
 # BSD 3-Clause License; see https://github.com/scikit-hep/awkward/blob/main/LICENSE
 
-"""Reusable CCCL offset transforms, without owning caller buffers."""
+"""Reusable CCCL offset transforms, without owning caller buffers.
+
+Setups are keyed on dtypes (and host-side algorithm choices) only, never on
+lengths: cuda.compute keys captured Python ints by value, so capturing a length
+would rebuild the kernel for every new input size. Operators read lengths from
+the shapes of their bound arrays instead, which are passed at launch time.
+"""
 
 from functools import lru_cache
 from threading import RLock
@@ -33,10 +39,15 @@ class _ArrayState:
         self.dtype = np.dtype(dtype)
         self.clear()
 
-    def bind(self, array):
+    def bind(self, array, length=None):
+        # ``length`` narrows the visible shape to a declared prefix, so that
+        # ``len(state)`` inside an operator is the kernel's length argument.
         interface = array.__cuda_array_interface__
+        shape = tuple(interface["shape"])
+        if length is not None:
+            shape = (length, *shape[1:])
         self.__cuda_array_interface__ = {
-            "shape": tuple(interface["shape"]),
+            "shape": shape,
             "strides": interface.get("strides"),
             "typestr": interface["typestr"],
             "data": (interface["data"][0], False),
@@ -119,13 +130,15 @@ def gather_offsets(output, outer, inner, length, stream):
 
 
 class _Ranges(_Gather):
-    # Width is host metadata and part of the setup key. The backward search
-    # avoids materializing one position per element or launching a reduction.
-    def __init__(self, starts_dtype, source_dtype, width):
+    # The backward search avoids materializing one position per element or
+    # launching a reduction. ``starts`` is bound to ``groups`` entries and
+    # ``source`` to ``groups * width``, so the width is read from their shapes.
+    def __init__(self, starts_dtype, source_dtype):
         self.outer = starts = _ArrayState(starts_dtype)
         self.inner = source = _ArrayState(source_dtype)
 
         def find_stop(i):
+            width = len(source) // len(starts)
             start = i * width
             stop = start + width
             while stop > start and source[stop - 1] == -1:
@@ -138,16 +151,23 @@ class _Ranges(_Gather):
         self.iterator = CountingIterator(np.int64(0))
         self.prepared = None
 
+    def __call__(self, stops, starts, source, groups, width, stream):
+        self.outer.bind(starts, groups)
+        self.inner.bind(source, groups * width)
+        try:
+            self._launch(stops, groups, stream)
+        finally:
+            self.outer.clear()
+            self.inner.clear()
+
 
 @lru_cache(maxsize=16)
-def _ranges_setup(
-    device, context, starts_dtype, source_dtype, stops_dtype, width, groups
-):
+def _ranges_setup(device, context, starts_dtype, source_dtype, stops_dtype, parallel):
     # Bound serial scanning to short groups. Long groups need parallel work
     # even when their count is too small to fill the device with one thread each.
-    if width > 64:
-        return _ParallelRanges(starts_dtype, source_dtype, width, groups)
-    return _Ranges(starts_dtype, source_dtype, width)
+    if parallel:
+        return _ParallelRanges(starts_dtype, source_dtype)
+    return _Ranges(starts_dtype, source_dtype)
 
 
 def nonlocal_offsets(starts, stops, source, length, groups, stream):
@@ -159,10 +179,9 @@ def nonlocal_offsets(starts, stops, source, length, groups, stream):
             starts.dtype.str,
             source.dtype.str,
             stops.dtype.str,
-            width,
-            groups if width > 64 else 0,
+            width > 64,
         )
-        setup(stops, starts, source, groups, stream)
+        setup(stops, starts, source, groups, width, stream)
 
 
 def _first_error(left, right):
@@ -176,11 +195,14 @@ def _first_error(left, right):
 
 
 class _Regular(_Gather):
-    def __init__(self, offsets_dtype, rows, chunk_size):
+    # ``offsets`` is bound to ``offsetslength`` entries, so ``rows`` is read
+    # from its shape. ``chunk_size`` is a tuning constant, not an input size.
+    def __init__(self, offsets_dtype, chunk_size):
         self.outer = size = _ArrayState(np.int64)
         self.inner = offsets = _ArrayState(offsets_dtype)
 
         def check(i):
+            rows = len(offsets) - 1
             first = np.int64(offsets[1]) - np.int64(offsets[0])
             start = i * chunk_size
             stop = start + 1 if chunk_size == 1 else min(start + chunk_size, rows)
@@ -196,7 +218,6 @@ class _Regular(_Gather):
                     return row + 1
             return np.int64(0)
 
-        self.chunks = (rows + chunk_size - 1) // chunk_size
         self.chunk_size = chunk_size
         self.operation = None
         self.gather = check
@@ -206,14 +227,23 @@ class _Regular(_Gather):
         self.reduce_operation = None
         self.initial = np.asarray(0, dtype=np.int64)
 
+    def __call__(self, output, size, offsets, length, chunks, stream):
+        self.outer.bind(size)
+        self.inner.bind(offsets, length)
+        try:
+            self._launch(output, chunks, stream)
+        finally:
+            self.outer.clear()
+            self.inner.clear()
+
     def validate(self, size, offsets, length, stream):
-        chunks = length - 1 if self.chunk_size == 1 else self.chunks
+        chunks = (length - 1 + self.chunk_size - 1) // self.chunk_size
         status = cp.empty(1, dtype=cp.int64)
         if chunks == 1:
-            self(status, size, offsets, 1, stream)
+            self(status, size, offsets, length, 1, stream)
             return status
         errors = cp.empty(chunks, dtype=cp.int64)
-        self(errors, size, offsets, chunks, stream)
+        self(errors, size, offsets, length, chunks, stream)
         if self.reducer is None:
             self.reduce_operation = make_op_adapter(_first_error)
             self.reducer = make_reduce_into(
@@ -237,8 +267,8 @@ class _Regular(_Gather):
 
 
 @lru_cache(maxsize=16)
-def _regular_setup(device, context, offsets_dtype, rows, chunk_size):
-    return _Regular(offsets_dtype, rows, chunk_size)
+def _regular_setup(device, context, offsets_dtype, chunk_size):
+    return _Regular(offsets_dtype, chunk_size)
 
 
 def regular_status(size, offsets, length, stream, *, chunk_size=64):
@@ -251,19 +281,22 @@ def regular_status(size, offsets, length, stream, *, chunk_size=64):
             cp.cuda.runtime.getDevice(),
             cp.cuda.driver.ctxGetCurrent(),
             offsets.dtype.str,
-            0 if chunk_size == 1 else length - 1,
             chunk_size,
         )
         return setup.validate(size, offsets, length, stream)
 
 
 class _ParallelRanges(_Gather):
-    def __init__(self, starts_dtype, source_dtype, width, groups):
+    # ``starts`` is bound to ``groups`` entries and ``source`` to
+    # ``groups * width``; both sizes are read from those shapes.
+    def __init__(self, starts_dtype, source_dtype):
         self.outer = starts = _ArrayState(starts_dtype)
         self.inner = source = _ArrayState(source_dtype)
         self.boundaries = boundaries = _ArrayState(np.int64)
 
         def positions(i):
+            groups = len(starts)
+            width = len(source) // groups
             if i < groups:
                 # pylint: disable-next=unsupported-assignment-operation
                 starts[i] = i * width
@@ -280,14 +313,13 @@ class _ParallelRanges(_Gather):
         self.reducer = None
         self.reduce_operation = None
         self.initial = np.asarray(0, dtype=np.int64)
-        self.width = width
 
-    def __call__(self, stops, starts, source, groups, stream):
-        length = groups * self.width
+    def __call__(self, stops, starts, source, groups, width, stream):
+        length = groups * width
         positions = cp.empty(length, dtype=cp.int64)
         boundaries = cp.empty(groups + 1, dtype=cp.int64)
-        self.outer.bind(starts)
-        self.inner.bind(source)
+        self.outer.bind(starts, groups)
+        self.inner.bind(source, length)
         self.boundaries.bind(boundaries)
         try:
             self._launch(positions, length, stream)
@@ -315,7 +347,7 @@ class _ParallelRanges(_Gather):
             "end_offsets_in": last,
             "op": self.reduce_operation,
             "h_init": self.initial,
-            "max_segment_size": self.width,
+            "max_segment_size": width,
             "stream": stream,
         }
         storage_bytes = self.reducer(temp_storage=None, **arguments)
@@ -324,12 +356,14 @@ class _ParallelRanges(_Gather):
 
 
 class _DropCount(_Gather):
-    def __init__(self, dtype, length_offsets, length_indexes):
+    # ``offsets`` is bound to ``length_offsets`` entries and ``indexes`` to
+    # ``length_indexes``; both lengths are read from those shapes.
+    def __init__(self, dtype):
         self.outer = offsets = _ArrayState(dtype)
         self.inner = indexes = _ArrayState(dtype)
 
         def count(i):
-            if offsets[length_offsets - 1] > length_indexes:
+            if offsets[len(offsets) - 1] > len(indexes):
                 return np.int64(-1) if i == 0 else np.int64(0)
             total = np.int64(0)
             j = np.int64(0) if i == 0 else np.int64(offsets[i - 1])
@@ -344,19 +378,30 @@ class _DropCount(_Gather):
         self.iterator = CountingIterator(np.int64(0))
         self.prepared = None
 
+    def __call__(self, counts, offsets, indexes, length, length_indexes, stream):
+        self.outer.bind(offsets, length)
+        self.inner.bind(indexes, length_indexes)
+        try:
+            self._launch(counts, length, stream)
+        finally:
+            self.outer.clear()
+            self.inner.clear()
+
 
 class _DropCountTiled(_Gather):
-    def __init__(self, dtype, length_offsets, length_indexes):
+    # Lengths are read from the bound shapes, as in _DropCount.
+    def __init__(self, dtype):
         self.outer = offsets = _ArrayState(dtype)
         self.inner = indexes = _ArrayState(dtype)
         self.boundaries = boundaries = _ArrayState(np.int64)
         lanes = 32
 
         def count(i):
+            length_offsets = len(offsets)
             if i <= length_offsets:
                 # pylint: disable-next=unsupported-assignment-operation
                 boundaries[i] = i * lanes
-            if offsets[length_offsets - 1] > length_indexes:
+            if offsets[length_offsets - 1] > len(indexes):
                 return np.int64(-1) if i == 0 else np.int64(0)
             row = i // lanes
             lane = i % lanes
@@ -385,11 +430,11 @@ class _DropCountTiled(_Gather):
         self.initial = np.asarray(0, dtype=np.int64)
         self.lanes = lanes
 
-    def __call__(self, counts, offsets, indexes, length, stream):
+    def __call__(self, counts, offsets, indexes, length, length_indexes, stream):
         partials = cp.empty(length * self.lanes, dtype=cp.int64)
         boundaries = cp.empty(length + 1, dtype=cp.int64)
-        self.outer.bind(offsets)
-        self.inner.bind(indexes)
+        self.outer.bind(offsets, length)
+        self.inner.bind(indexes, length_indexes)
         self.boundaries.bind(boundaries)
         try:
             self._launch(partials, length * self.lanes, stream)
@@ -456,24 +501,17 @@ class _DropWrite(_Gather):
 
 
 class _Drop:
-    def __init__(self, dtype, length_offsets, length_indexes):
-        # Select from host metadata; a content-size hint can overestimate work
-        # for sliced layouts, so the crossover must also be checked on a GPU.
-        counter = (
-            _DropCountTiled
-            if length_indexes > 1024 * max(length_offsets - 1, 1)
-            else _DropCount
-        )
-        self.count = counter(dtype, length_offsets, length_indexes)
+    def __init__(self, dtype, tiled):
+        self.count = (_DropCountTiled if tiled else _DropCount)(dtype)
         self.write = _DropWrite(dtype)
         self.scanner = None
         self.operation = None
         self.initial = np.asarray(0, dtype=np.int64)
 
-    def __call__(self, output, indexes, offsets, length, stream):
+    def __call__(self, output, indexes, offsets, length, length_indexes, stream):
         counts = cp.empty(length, dtype=cp.int64)
         prefix = cp.empty(length, dtype=cp.int64)
-        self.count(counts, offsets, indexes, length, stream)
+        self.count(counts, offsets, indexes, length, length_indexes, stream)
         if self.scanner is None:
             self.operation = make_op_adapter(OpKind.PLUS)
             self.scanner = make_inclusive_scan(
@@ -496,17 +534,19 @@ class _Drop:
 
 
 @lru_cache(maxsize=16)
-def _drop_setup(device, context, dtype, length_offsets, length_indexes):
-    return _Drop(dtype, length_offsets, length_indexes)
+def _drop_setup(device, context, dtype, tiled):
+    return _Drop(dtype, tiled)
 
 
 def drop_status(output, indexes, offsets, length_offsets, length_indexes, stream):
+    # Select from host metadata; a content-size hint can overestimate work
+    # for sliced layouts, so the crossover must also be checked on a GPU.
+    tiled = length_indexes > 1024 * max(length_offsets - 1, 1)
     with _lock:
         setup = _drop_setup(
             cp.cuda.runtime.getDevice(),
             cp.cuda.driver.ctxGetCurrent(),
             offsets.dtype.str,
-            length_offsets,
-            length_indexes,
+            tiled,
         )
-        return setup(output, indexes, offsets, length_offsets, stream)
+        return setup(output, indexes, offsets, length_offsets, length_indexes, stream)

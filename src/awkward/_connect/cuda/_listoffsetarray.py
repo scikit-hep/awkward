@@ -134,7 +134,7 @@ def to_regular(size, fromoffsets, offsetslength):
             message.encode(),
             row,
             _SLICE_NONE,
-            b"cuda.compute (awkward_ListOffsetArray_toRegularArray)",
+            b"cuda.compute (awkward_ListOffsetArray_toRegularArray))",
         )
     return None
 
@@ -222,7 +222,7 @@ def drop_none(tooffsets, noneindexes, fromoffsets, length_offsets, length_indexe
             b"offsets[i] > len(content)",
             length_offsets - 1,
             _SLICE_NONE,
-            b"cuda.compute (awkward_ListOffsetArray_drop_none_indexes)",
+            b"cuda.compute (awkward_ListOffsetArray_drop_none_indexes))",
         )
     return None
 
