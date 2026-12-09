@@ -68,10 +68,21 @@ def test_to_arrow_unit_multiplier(dtype, extensionarray):
     assert str(returned.type).endswith(f"?{base}")
 
 
-def test_to_arrow_unit_multiplier_overflow():
+@pytest.mark.parametrize("value", [2**62, -(2**62)])
+def test_to_arrow_unit_multiplier_overflow(value):
     pytest.importorskip("pyarrow")
 
     # does not fit in int64 in the base unit; raise rather than export wrong values
-    array = ak.Array(np.array([2**62], dtype="M8[1000ns]"))
-    with pytest.raises(OverflowError):
+    array = ak.Array(np.array([value, "NaT"], dtype="M8[1000ns]"))
+    with pytest.raises(OverflowError, match="do not fit in int64"):
         ak.to_arrow(array)
+
+    # the largest values that fit, and NaT, are kept
+    limit = np.iinfo(np.int64).max // 1000
+    array = ak.Array(np.array([limit, -limit, "NaT"], dtype="M8[1000ns]"))
+    returned = ak.from_arrow(ak.to_arrow(array))
+    assert returned.to_numpy().view(np.int64).tolist() == [
+        limit * 1000,
+        -limit * 1000,
+        np.iinfo(np.int64).min,
+    ]
