@@ -15,8 +15,9 @@ def test_time_dtypes_with_equal_hashes():
 
 
 def test_time_dtype_with_zero_multiplier():
-    try:
-        dtype = np.dtype("M8[0s]")
-    except TypeError:
-        pytest.skip("NumPy 2.6 and later reject a zero unit multiplier")
-    assert dtype_to_primitive(dtype) == "datetime64[0s]"
+    # NumPy 2.6 rejects a zero unit multiplier (".dev0" includes pre-releases)
+    if np.lib.NumpyVersion(np.__version__) >= "2.6.0.dev0":
+        with pytest.raises(TypeError, match="Invalid datetime metadata"):
+            np.dtype("M8[0s]")
+    else:
+        assert dtype_to_primitive(np.dtype("M8[0s]")) == "datetime64[0s]"
