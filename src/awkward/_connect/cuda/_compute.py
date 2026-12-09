@@ -500,6 +500,387 @@ def awkward_NumpyArray_sort_asstrings_uint8(
     )
 
 
+def awkward_NumpyArray_unique_strings(
+    toptr, offsets, offsetslength, outoffsets, tolength
+):
+    length = max(0, offsetslength - 1)
+    outoffsets[0] = offsets[0]
+    tolength[0] = 1
+    if length == 0:
+        return
+    # Snapshot before scattering: an earlier output may overlap a later input.
+    source = toptr.copy()
+    keep = cp.empty(length, dtype=cp.int64)
+
+    def different(i):
+        if i == 0:
+            return np.int64(1)
+        start = offsets[i]
+        previous = offsets[i - 1]
+        size = offsets[i + 1] - start
+        if size != start - previous:
+            return np.int64(1)
+        j = 0
+        while j < size:
+            if source[start + j] != source[previous + j]:
+                return np.int64(1)
+            j += 1
+        return np.int64(0)
+
+    unary_transform(
+        d_in=CountingIterator(np.int64(0)), d_out=keep, op=different, num_items=length
+    )
+    ranks = cp.empty(length, dtype=cp.int64)
+    inclusive_scan(
+        d_in=keep,
+        d_out=ranks,
+        op=OpKind.PLUS,
+        init_value=np.asarray(0, dtype=np.int64),
+        num_items=length,
+    )
+    lengths = cp.where(
+        keep != 0, offsets[1:offsetslength] - offsets[:length], np.int64(0)
+    )
+    positions = cp.zeros(length + 1, dtype=cp.int64)
+    inclusive_scan(
+        d_in=lengths,
+        d_out=positions[1:],
+        op=OpKind.PLUS,
+        init_value=np.asarray(0, dtype=np.int64),
+        num_items=length,
+    )
+    tolength[0] = ranks[-1] + 1
+
+    def copy_unique(i):
+        if keep[i] != 0:
+            start = offsets[i]
+            stop = offsets[i + 1]
+            destination = positions[i]
+            j = start
+            while j < stop:
+                toptr[destination + j - start] = source[j]
+                j += 1
+            outoffsets[ranks[i]] = positions[i + 1]
+        return np.int8(0)
+
+    unary_transform(
+        d_in=CountingIterator(np.int64(0)),
+        d_out=DiscardIterator(),
+        op=copy_unique,
+        num_items=length,
+    )
+
+
+def _unique_ranges(toptr, fromoffsets, offsetslength, tooffsets, is_bool):
+    if offsetslength == 1:
+        tooffsets[0] = 0
+        return
+    # Avoid the i1*/i8* mismatch when CCCL reconstructs captured bool arrays.
+    # Keep boolean data byte-addressed without copying or changing the kernel ABI.
+    if is_bool:
+        toptr = toptr.view(cp.uint8)
+    source = toptr.copy()
+    is_float = toptr.dtype.kind == "f"
+    offsets = fromoffsets[:offsetslength]
+    # Current spec: NaN != NaN (IEEE), and the legacy scan revisits the first
+    # element of each range, so a range starting with NaN duplicates it and the
+    # write cursor can overtake the read cursor (stateful).  Under the proposed
+    # fixed spec (scan from fromoffsets[i] + 1, NaN == NaN) set this to True:
+    # NaN-leading ranges then take the parallel path as well.
+    nan_equal = False
+    # Empty ranges (and, with nan_equal False, first-element NaNs) have stateful
+    # legacy semantics. Keep this decision on the device and preserve the CPU
+    # write order there.
+    exceptional = offsets[1:] <= offsets[:-1]
+    if is_float and not nan_equal:
+        exceptional = exceptional | cp.isnan(source[offsets[:-1]])
+    legacy = cp.any(exceptional).astype(cp.uint8).reshape(1)
+    keep = cp.zeros(source.size, dtype=cp.int64)
+
+    def mark_heads(row):
+        # Without exceptional ranges every range is nonempty, so its first
+        # element is always kept.
+        if not legacy[0]:
+            keep[offsets[row]] = 1
+        return np.int8(0)
+
+    unary_transform(
+        d_in=CountingIterator(np.int64(0)),
+        d_out=DiscardIterator(),
+        op=mark_heads,
+        num_items=offsetslength - 1,
+    )
+
+    def classify(j):
+        # One element per work item: keep j if it differs from j - 1 within its
+        # range (range heads were marked above).
+        if legacy[0] or keep[j] != 0:
+            return np.int8(0)
+        if j <= offsets[0] or j >= offsets[offsets.size - 1]:
+            return np.int8(0)
+        if is_bool:
+            changed = np.int8(source[j]) != np.int8(source[j - 1])
+        else:
+            changed = source[j] != source[j - 1]
+            if is_float:
+                # Spell out unordered inequality for CUDA MLIR lowering.
+                either_nan = np.isnan(source[j]) or np.isnan(source[j - 1])
+                both_nan = np.isnan(source[j]) and np.isnan(source[j - 1])
+                if nan_equal:
+                    changed = changed and not both_nan
+                else:
+                    changed = changed or either_nan
+        keep[j] = np.int64(changed)
+        return np.int8(0)
+
+    if source.size != 0:
+        unary_transform(
+            d_in=CountingIterator(np.int64(0)),
+            d_out=DiscardIterator(),
+            op=classify,
+            num_items=source.size,
+        )
+    positions = cp.zeros(source.size + 1, dtype=cp.int64)
+    if source.size != 0:
+        inclusive_scan(
+            d_in=keep,
+            d_out=positions[1:],
+            op=OpKind.PLUS,
+            init_value=np.asarray(0, dtype=np.int64),
+            num_items=source.size,
+        )
+
+    def scatter(i):
+        if keep[i] != 0:
+            toptr[positions[i]] = source[i]
+        return np.int8(0)
+
+    if source.size != 0:
+        unary_transform(
+            d_in=CountingIterator(np.int64(0)),
+            d_out=DiscardIterator(),
+            op=scatter,
+            num_items=source.size,
+        )
+
+    def finish(i):
+        if not legacy[0]:
+            tooffsets[i] = positions[offsets[i]]
+        return np.int8(0)
+
+    unary_transform(
+        d_in=CountingIterator(np.int64(0)),
+        d_out=DiscardIterator(),
+        op=finish,
+        num_items=offsetslength,
+    )
+
+    def legacy_compact(_):
+        if legacy[0]:
+            m = 0
+            row = 0
+            while row < offsets.size - 1:
+                tooffsets[row] = m
+                toptr[m] = toptr[offsets[row]]
+                m += 1
+                j = offsets[row]
+                while j < offsets[row + 1]:
+                    if is_bool:
+                        changed = np.int8(toptr[m - 1]) != np.int8(toptr[j])
+                    else:
+                        changed = toptr[m - 1] != toptr[j]
+                        if is_float:
+                            if nan_equal:
+                                changed = changed and not (
+                                    np.isnan(toptr[m - 1]) and np.isnan(toptr[j])
+                                )
+                            else:
+                                changed = (
+                                    changed
+                                    or np.isnan(toptr[m - 1])
+                                    or np.isnan(toptr[j])
+                                )
+                    if changed:
+                        toptr[m] = toptr[j]
+                        m += 1
+                    j += 1
+                row += 1
+            tooffsets[offsets.size - 1] = m
+        return np.int8(0)
+
+    unary_transform(
+        d_in=CountingIterator(np.int64(0)),
+        d_out=DiscardIterator(),
+        op=legacy_compact,
+        num_items=1,
+    )
+
+
+def awkward_unique_ranges(toptr, fromoffsets, offsetslength, tooffsets):
+    _unique_ranges(toptr, fromoffsets, offsetslength, tooffsets, False)
+
+
+def awkward_unique_ranges_bool(toptr, fromoffsets, offsetslength, tooffsets):
+    _unique_ranges(toptr, fromoffsets, offsetslength, tooffsets, True)
+
+
+def awkward_unique_offsets(tooffsets, length, fromoffsets, starts, startslength):
+    # Parallel form of the legacy recurrence. Split starts into maximal runs of
+    # equal consecutive values; position p < startslength in run r receives
+    # fromoffsets[r] (if r < length). Compact offsets left over after the last
+    # run spill past startslength in order, and finally
+    # tooffsets[startslength] = fromoffsets[length - 1] overwrites that slot.
+    # Only arrays are captured (sizes are read from them on the device).
+    compact = fromoffsets[:length]
+    runs = cp.empty(startslength, dtype=cp.int64)
+    if startslength != 0:
+        rows = starts[:startslength]
+        heads = cp.empty(startslength, dtype=cp.int64)
+
+        def head(p):
+            if p == 0:
+                return np.int64(1)
+            return np.int64(rows[p] != rows[p - 1])
+
+        unary_transform(
+            d_in=CountingIterator(np.int64(0)),
+            d_out=heads,
+            op=head,
+            num_items=startslength,
+        )
+        inclusive_scan(
+            d_in=heads,
+            d_out=runs,
+            op=OpKind.PLUS,
+            init_value=np.asarray(0, dtype=np.int64),
+            num_items=startslength,
+        )
+
+    def expand(p):
+        n = runs.size
+        if p < n:
+            r = runs[p] - 1
+            if r < compact.size:
+                tooffsets[p] = compact[r]
+        elif p == n:
+            if compact.size > 0:
+                tooffsets[p] = compact[compact.size - 1]
+        else:
+            nruns = np.int64(0)
+            if n > 0:
+                nruns = runs[n - 1]
+            i = nruns + (p - n)
+            if i < compact.size:
+                tooffsets[p] = compact[i]
+        return np.int8(0)
+
+    unary_transform(
+        d_in=CountingIterator(np.int64(0)),
+        d_out=DiscardIterator(),
+        op=expand,
+        num_items=startslength + max(length, 1),
+    )
+
+
+def awkward_IndexedArray_unique_next_index_and_offsets_64(
+    toindex, tooffsets, fromoffsets, fromnulls, startslength
+):
+    # The null marker is indexed by the evolving output position, so whether
+    # row i gets a null depends on all earlier rows: that recurrence (one
+    # dependent load per row) stays on one device work item. Everything else
+    # (per-row value counts, their prefix sums, and every write) is parallel.
+    offsets = fromoffsets[: startslength + 1]
+    counts = cp.empty(startslength, dtype=cp.int64)
+    ends = cp.empty(startslength, dtype=cp.int64)  # values written after row i
+    shifts = cp.empty(startslength, dtype=cp.int64)  # nulls written after row i
+
+    if startslength != 0:
+
+        def count(i):
+            c = offsets[i + 1] - offsets[i]
+            if c < 0:
+                c = np.int64(0)
+            return c
+
+        unary_transform(
+            d_in=CountingIterator(np.int64(0)),
+            d_out=counts,
+            op=count,
+            num_items=startslength,
+        )
+        inclusive_scan(
+            d_in=counts,
+            d_out=ends,
+            op=OpKind.PLUS,
+            init_value=np.asarray(0, dtype=np.int64),
+            num_items=startslength,
+        )
+
+    def recurrence(_):
+        toindex[0] = 0
+        tooffsets[0] = offsets[0]
+        shift = np.int64(0)
+        i = 0
+        while i < ends.size:
+            if fromnulls[ends[i] + shift] == 1:
+                shift += 1
+            shifts[i] = shift
+            i += 1
+        return np.int8(0)
+
+    unary_transform(
+        d_in=CountingIterator(np.int64(0)),
+        d_out=DiscardIterator(),
+        op=recurrence,
+        num_items=1,
+    )
+    if startslength == 0:
+        return
+
+    def row_writes(i):
+        before = np.int64(0)
+        if i > 0:
+            before = shifts[i - 1]
+        if shifts[i] != before:
+            toindex[ends[i] + before] = -1
+        tooffsets[i + 1] = offsets[i + 1] + shifts[i]
+        return np.int8(0)
+
+    unary_transform(
+        d_in=CountingIterator(np.int64(0)),
+        d_out=DiscardIterator(),
+        op=row_writes,
+        num_items=startslength,
+    )
+
+    def value_writes(v):
+        # Row of value v: first i with ends[i] > v (binary search).
+        if v >= ends[ends.size - 1]:
+            return np.int8(0)
+        lo = np.int64(0)
+        hi = ends.size
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if ends[mid] > v:
+                hi = mid
+            else:
+                lo = mid + 1
+        before = np.int64(0)
+        if lo > 0:
+            before = shifts[lo - 1]
+        toindex[v + before] = v
+        return np.int8(0)
+
+    # An upper bound on the number of values that needs no host read: toindex
+    # holds every value and null, so its size bounds the value count.
+    unary_transform(
+        d_in=CountingIterator(np.int64(0)),
+        d_out=DiscardIterator(),
+        op=value_writes,
+        num_items=toindex.size,
+    )
+
+
 def segmented_sort(
     toptr,
     fromptr,
