@@ -227,7 +227,7 @@ def _impl(
         )
     elif ak._util.in_module(obj, "pyarrow"):
         return ak.operations.from_arrow(obj, highlevel=False)
-    # Typed scalars (before DLPack, which NumPy scalars support since NumPy 2.6)
+    # Typed scalars
     elif isinstance(obj, np.generic):
         promoted_layout = ak.operations.from_numpy(
             numpy.asarray(obj),
