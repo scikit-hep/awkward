@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import io
 import math
 import re
@@ -282,6 +283,14 @@ def valuestr_horiz(
         return len(out), [out]
 
 
+def _format_complex(data: complex, precision: int) -> str:
+    return f"{data.real:.{precision}g}+{data.imag:.{precision}g}j"
+
+
+def _format_real(data: float, precision: int) -> str:
+    return f"{data:.{precision}g}"
+
+
 class Formatter:
     def __init__(self, formatters: FormatterOptions | None = None, precision: int = 3):
         self._formatters: FormatterOptions = formatters or {}
@@ -296,12 +305,8 @@ class Formatter:
             self._cache[type(obj)] = impl
         return impl(obj)
 
-    def _format_complex(self, data: complex) -> str:
-        return f"{data.real:.{self._precision}g}+{data.imag:.{self._precision}g}j"
-
-    def _format_real(self, data: float) -> str:
-        return f"{data:.{self._precision}g}"
-
+    # The implementations end up in self._cache, so the defaults are partials of
+    # module-level functions: bound methods would make a reference cycle
     def _find_formatter_impl(self, cls: type) -> FormatterType:
         if issubclass(cls, np.bool_):
             try:
@@ -318,7 +323,10 @@ class Formatter:
             try:
                 return self._formatters[key]
             except KeyError:
-                return self._formatters.get("float_kind", self._format_real)
+                return self._formatters.get(
+                    "float_kind",
+                    functools.partial(_format_real, precision=self._precision),
+                )
         elif issubclass(cls, np.complexfloating):
             key = (
                 "longcomplexfloat"
@@ -328,7 +336,10 @@ class Formatter:
             try:
                 return self._formatters[key]
             except KeyError:
-                return self._formatters.get("complex_kind", self._format_complex)
+                return self._formatters.get(
+                    "complex_kind",
+                    functools.partial(_format_complex, precision=self._precision),
+                )
         elif issubclass(cls, np.datetime64):
             try:
                 return self._formatters["datetime"]
