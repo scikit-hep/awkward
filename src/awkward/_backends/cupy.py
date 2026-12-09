@@ -63,6 +63,17 @@ class CupyBackend(Backend):
     def _supports_cuda_compute(self, kernel_name: str) -> bool:
         return kernel_name in (
             "awkward_IndexedArray_simplify",
+            # ListArray
+            "awkward_ListArray_validity",
+            "awkward_ListArray_getitem_next_at",
+            "awkward_ListArray_getitem_next_array",
+            "awkward_ListArray_getitem_next_array_advanced",
+            "awkward_ListArray_getitem_jagged_expand",
+            "awkward_ListArray_getitem_jagged_apply",
+            "awkward_ListArray_getitem_jagged_shrink",
+            "awkward_ListArray_rpad_axis1",
+            "awkward_ListArray_getitem_next_range_spreadadvanced",
+            "awkward_ListArray_getitem_next_range",
             "awkward_ListOffsetArray_flatten_offsets",
             "awkward_ListOffsetArray_toRegularArray",
             "awkward_ListOffsetArray_rpad_axis1",
@@ -201,6 +212,16 @@ class CupyBackend(Backend):
 
         return {
             "awkward_IndexedArray_simplify": cuda_compute.awkward_IndexedArray_simplify,
+            "awkward_ListArray_validity": cuda_compute.awkward_ListArray_validity,
+            "awkward_ListArray_getitem_next_at": cuda_compute.awkward_ListArray_getitem_next_at,
+            "awkward_ListArray_getitem_next_array": cuda_compute.awkward_ListArray_getitem_next_array,
+            "awkward_ListArray_getitem_next_array_advanced": cuda_compute.awkward_ListArray_getitem_next_array_advanced,
+            "awkward_ListArray_getitem_jagged_expand": cuda_compute.awkward_ListArray_getitem_jagged_expand,
+            "awkward_ListArray_getitem_jagged_apply": cuda_compute.awkward_ListArray_getitem_jagged_apply,
+            "awkward_ListArray_getitem_jagged_shrink": cuda_compute.awkward_ListArray_getitem_jagged_shrink,
+            "awkward_ListArray_rpad_axis1": cuda_compute.awkward_ListArray_rpad_axis1,
+            "awkward_ListArray_getitem_next_range_spreadadvanced": cuda_compute.awkward_ListArray_getitem_next_range_spreadadvanced,
+            "awkward_ListArray_getitem_next_range": cuda_compute.awkward_ListArray_getitem_next_range,
             "awkward_ListOffsetArray_flatten_offsets": cuda_compute.awkward_ListOffsetArray_flatten_offsets,
             "awkward_ListOffsetArray_toRegularArray": cuda_compute.awkward_ListOffsetArray_toRegularArray,
             "awkward_ListOffsetArray_rpad_axis1": cuda_compute.awkward_ListOffsetArray_rpad_axis1,
