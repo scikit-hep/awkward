@@ -44,6 +44,8 @@ jobs:
           target="(#|${REPO}#|https://github\\.com/${REPO}/issues/)"
 
           # Open PRs from authors who are not owners, members, collaborators or bots.
+          # HTML comments are dropped from bodies so hidden guidance (such as the PR
+          # template's "Fixes #1234" example) is never read as an issue link.
           prs=$(mktemp)
           page=1
           while :; do
@@ -51,7 +53,7 @@ jobs:
             jq -c '.[]
               | select(.user.type != "Bot")
               | select(.author_association | IN("OWNER", "MEMBER", "COLLABORATOR") | not)
-              | {number, author: .user.login, body: (.body // "")}' <<< "$batch" >> "$prs"
+              | {number, author: .user.login, body: ((.body // "") | gsub("<!--[\\s\\S]*?-->"; ""))}' <<< "$batch" >> "$prs"
             [ "$(jq length <<< "$batch")" -eq 100 ] || break
             page=$((page + 1))
           done
@@ -98,6 +100,9 @@ jobs:
           MSG
             )
 
-            gh api -X POST "repos/${REPO}/issues/${number}/comments" -f body="$body" > /dev/null
-            gh api -X PATCH "repos/${REPO}/pulls/${number}" -f state=closed > /dev/null
+            # A failure on one PR must not stop the sweep; the next run retries it.
+            if ! gh api -X POST "repos/${REPO}/issues/${number}/comments" -f body="$body" > /dev/null \
+              || ! gh api -X PATCH "repos/${REPO}/pulls/${number}" -f state=closed > /dev/null; then
+              echo "::warning::Could not comment on or close PR #${number}; will retry on the next run."
+            fi
           done < "$prs"

@@ -26,9 +26,13 @@ reproducer. Remove this section for PRs that are not bug fixes.
 
 <!-- How did you test this? Name the new or changed test file(s). -->
 
+## AI assistance
+
+<!-- If AI tools wrote a substantial part of this PR, say which and for what. Otherwise write "None". -->
+
 ## Checklist
 
 - [ ] For an issue labeled `good first issue` or `help wanted`, a maintainer assigned it to me before I opened this PR.
 - [ ] For a bug fix, I explained the root cause above in my own words.
 - [ ] I added a regression test that fails without this change and passes with it (`tests/test_XXXX-description.py`).
-- [ ] I understand and can explain every line of code in this PR, and I disclosed significant AI assistance above.
+- [ ] I understand and can explain every line of code in this PR, and I disclosed significant AI assistance in the section above.
