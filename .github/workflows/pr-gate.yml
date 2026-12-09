@@ -98,13 +98,13 @@ jobs:
             # PR on purpose (leave it alone) or an earlier close failed (retry
             # the close without a second comment). If this lookup fails, skip
             # the PR; the next run retries it.
-            if ! comments=$(gh api "repos/${REPO}/issues/${number}/comments?per_page=100" \
+            if ! comments=$(gh api --paginate "repos/${REPO}/issues/${number}/comments?per_page=100" \
               --jq '.[] | select(.user.login == "github-actions[bot]") | .body'); then
               echo "::warning::Could not read comments on PR #${number}; will retry on the next run."
               continue
             fi
             if grep -qF "$marker" <<< "$comments"; then
-              if ! events=$(gh api "repos/${REPO}/issues/${number}/events?per_page=100" \
+              if ! events=$(gh api --paginate "repos/${REPO}/issues/${number}/events?per_page=100" \
                 --jq '.[] | select(.event == "reopened") | .actor.login'); then
                 echo "::warning::Could not read events on PR #${number}; will retry on the next run."
                 continue
