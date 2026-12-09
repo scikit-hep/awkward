@@ -2,8 +2,8 @@
 
 """The type-string grammar and predicates for its test modules.
 
-The grammar is `studies/type-parser-2/awkward_datashape_grammar.g`,
-the source of `awkward/types/_awkward_datashape_parser.py`.
+The grammar is `awkward/types/_awkward_datashape_grammar.g`, the
+source of `awkward/types/_awkward_datashape_parser.py`.
 
 A predicate for a cause in reading a string takes the parse tree from
 `GRAMMAR`. A predicate for a cause in printing or comparing a type
@@ -13,16 +13,14 @@ takes the type that `ak.types.from_datashape` returns.
 import math
 import re
 from collections.abc import Iterator
-from pathlib import Path
+from importlib.resources import files
 
 import lark
 
 import awkward as ak
 from awkward.types.numpytype import is_primitive
 
-GRAMMAR_PATH = (
-    Path(__file__).parents[3] / "studies/type-parser-2/awkward_datashape_grammar.g"
-)
+GRAMMAR_PATH = files("awkward.types") / "_awkward_datashape_grammar.g"
 
 # Without placeholders, an empty `json_object` has no children.
 GRAMMAR = lark.Lark(
