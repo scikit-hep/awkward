@@ -1,0 +1,102 @@
+name: PR Assignment Gate
+
+# Enforces the "assignment required" gate from CONTRIBUTING.md ("Before
+# opening a pull request"): a PR that links an issue labeled `good first
+# issue` or `help wanted` with a closing keyword (e.g. "Fixes #1234") must be
+# authored by someone assigned to that issue. Otherwise, the PR is commented
+# on and closed. Owners, members, and collaborators are exempt.
+#
+# SECURITY: pull_request_target grants a write token, so this workflow must
+# never check out or execute code from the PR. It only reads the PR body from
+# the event payload (through an environment variable, never interpolated into
+# the script) and calls the GitHub REST API.
+on: # zizmor: ignore[dangerous-triggers] This privileged workflow never checks out or runs PR code; it only reads the PR body and comments on/closes the PR via the REST API.
+  pull_request_target:
+    types:
+      - opened
+      - edited
+      - reopened
+
+permissions: {}
+
+concurrency:
+  group: pr-gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  check-assignment:
+    name: Check assignment on gated issues
+    runs-on: ubuntu-slim
+    # Skip maintainers/collaborators and bots, and on edits only re-check when
+    # the body changed (a title-only edit cannot add an issue link).
+    if: >-
+      github.event.pull_request.state == 'open' &&
+      github.event.pull_request.user.type != 'Bot' &&
+      !contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.pull_request.author_association) &&
+      (github.event.action != 'edited' || github.event.changes.body.from != null)
+    permissions:
+      issues: read # Required to read labels and assignees of linked issues.
+      pull-requests: write # Required to comment on and close the PR.
+    steps:
+      - name: Close PRs on gated issues from non-assigned authors
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          set -euo pipefail
+
+          # Issues in this repository linked with a GitHub closing keyword:
+          # "Fixes #N", "closes owner/repo#N", "resolves https://github.com/owner/repo/issues/N".
+          keyword='(close[sd]?|fix(e[sd])?|resolve[sd]?)'
+          target="(#|${REPO}#|https://github\\.com/${REPO}/issues/)"
+          issues=$(printf '%s' "${PR_BODY:-}" \
+            | grep -oiE "\\b${keyword}:?[[:space:]]+${target}[0-9]+" \
+            | grep -oE '[0-9]+$' | sort -un || true)
+
+          if [ -z "$issues" ]; then
+            echo "PR #${PR_NUMBER} links no issue with a closing keyword; nothing to check."
+            exit 0
+          fi
+
+          blocking=''
+          for issue in $issues; do
+            info=$(gh api "repos/${REPO}/issues/${issue}" 2>/dev/null) || {
+              echo "Could not read #${issue}; skipping."
+              continue
+            }
+            # Skip pull requests that were referenced as if they were issues.
+            if [ "$(jq -r 'has("pull_request")' <<< "$info")" = "true" ]; then
+              continue
+            fi
+            gated=$(jq -r '[.labels[].name | ascii_downcase] | any(. == "good first issue" or . == "help wanted")' <<< "$info")
+            assigned=$(jq -r --arg a "$PR_AUTHOR" '[.assignees[].login | ascii_downcase] | any(. == ($a | ascii_downcase))' <<< "$info")
+            echo "#${issue}: gated=${gated} author_assigned=${assigned}"
+            if [ "$gated" = "true" ] && [ "$assigned" != "true" ]; then
+              blocking="${blocking} #${issue}"
+            fi
+          done
+
+          if [ -z "$blocking" ]; then
+            echo "PR #${PR_NUMBER} passes the assignment gate."
+            exit 0
+          fi
+
+          blocking=${blocking# }
+          echo "Closing PR #${PR_NUMBER}: @${PR_AUTHOR} is not assigned to ${blocking}."
+
+          body=$(cat <<MSG
+          Thank you for your interest in contributing to Awkward Array, @${PR_AUTHOR}!
+
+          This pull request links ${blocking}, which is labeled \`good first issue\` or \`help wanted\`. Issues with these labels require **prior assignment** before a pull request is opened, so we are closing this one automatically.
+
+          To work on it, please comment on the issue with your diagnosis of the root cause and your planned approach, and wait for a maintainer to assign the issue to you. Each contributor may hold at most one active assigned issue at a time. Once you are assigned, comment here and we will reopen this pull request, or open a new one.
+
+          See [Before opening a pull request](https://github.com/${REPO}/blob/main/CONTRIBUTING.md#before-opening-a-pull-request) in CONTRIBUTING.md for the full policy.
+          MSG
+          )
+
+          gh api -X POST "repos/${REPO}/issues/${PR_NUMBER}/comments" -f body="$body" > /dev/null
+          gh api -X PATCH "repos/${REPO}/pulls/${PR_NUMBER}" -f state=closed > /dev/null
