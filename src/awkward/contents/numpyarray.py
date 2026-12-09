@@ -1447,6 +1447,13 @@ class NumpyArray(NumpyMeta, Content):
             )
         (nparray,) = maybe_materialize(self._raw(numpy))
 
+        if nparray.dtype.kind in "mM":
+            unit, count = np.datetime_data(nparray.dtype)
+            if count != 1:
+                # Arrow units have no multiplier (e.g. "2us"): convert to
+                # the base unit, which keeps the values
+                nparray = nparray.astype(np.dtype(f"{nparray.dtype.kind}8[{unit}]"))
+
         if (
             np.issubdtype(nparray.dtype, np.datetime64)
             and nparray.dtype.name == "datetime64[D]"
