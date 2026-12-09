@@ -126,6 +126,8 @@ class CupyBackend(Backend):
             "awkward_RegularArray_getitem_next_array",
             "awkward_index_rpad_and_clip_axis1",
             # sort
+            "awkward_ListOffsetArray_argsort_strings",
+            "awkward_NumpyArray_sort_asstrings_uint8",
             "awkward_sort",
             "awkward_argsort",
             # other kernels
@@ -209,6 +211,8 @@ class CupyBackend(Backend):
             "awkward_ListArray_getitem_next_range_spreadadvanced": cuda_compute.awkward_ListArray_getitem_next_range_spreadadvanced,
             "awkward_ListArray_getitem_next_range": cuda_compute.awkward_ListArray_getitem_next_range,
             "awkward_ListOffsetArray_reduce_nonlocal_outstartsstops_64": cuda_compute.awkward_ListOffsetArray_reduce_nonlocal_outstartsstops_64,
+            "awkward_ListOffsetArray_argsort_strings": cuda_compute.awkward_ListOffsetArray_argsort_strings,
+            "awkward_NumpyArray_sort_asstrings_uint8": cuda_compute.awkward_NumpyArray_sort_asstrings_uint8,
             "awkward_sort": cuda_compute.segmented_sort,
             "awkward_argsort": cuda_compute.segmented_argsort,
             "awkward_reduce_sum": cuda_compute.awkward_reduce_sum,
