@@ -1529,9 +1529,17 @@ class ListArray(ListMeta[Content], Content):
         # from the offset width. Widening here would turn `list`, `string` and
         # `binary` into their `large_` counterparts for a layout that only has
         # 32-bit indices, so restore the original width when it still fits.
-        if layout._starts.dtype in (np.dtype(np.int32), np.dtype(np.uint32)):
+        starts_dtype = layout._starts.dtype
+        if starts_dtype in (np.dtype(np.int32), np.dtype(np.uint32)):
             offsets = next._offsets.data
-            if len(offsets) == 0 or offsets[-1] <= np.iinfo(np.int32).max:
+            # int32 starts can still need more than 32 bits after compaction (lists
+            # may overlap), so only narrow when the offsets fit. uint32 follows
+            # `ListOffsetArray._to_arrow`, which narrows only below int32 max.
+            if starts_dtype == np.dtype(np.int32):
+                fits = offsets[-1] <= np.iinfo(np.int32).max
+            else:
+                fits = offsets[-1] < np.iinfo(np.int32).max
+            if fits:
                 next = ak.contents.ListOffsetArray(
                     ak.index.Index(self._backend.nplike.astype(offsets, np.int32)),
                     next._content,
