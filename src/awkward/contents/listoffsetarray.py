@@ -1956,17 +1956,18 @@ class ListOffsetArray(ListOffsetMeta[Content], Content):
                 self._backend, new_offsets, self._offsets, none_indexes
             )
         else:
+            offsets = self._offsets.to64()
             self._backend.maybe_kernel_error(
                 self._backend[
                     "awkward_ListOffsetArray_drop_none_indexes",
                     new_offsets.dtype.type,
                     none_indexes.dtype.type,
-                    self._offsets.dtype.type,
+                    offsets.dtype.type,
                 ](
                     new_offsets.data,
                     none_indexes.data,
-                    self._offsets.data,
-                    self._offsets.length,
+                    offsets.data,
+                    offsets.length,
                     none_indexes.length,
                 )
             )
