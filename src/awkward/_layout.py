@@ -82,11 +82,12 @@ def promote_integral_to_float64(array):
 def merge_mappings(
     mappings: Sequence[Mapping[K, V]], default: Mapping[K, V] | None = None
 ) -> Mapping[K, V]:
-    # TODO: add zero-copy optimisation
     if len(mappings) == 0:
         return default
-    elif len(mappings) == 1:
-        return mappings[0]
+    first = mappings[0]
+    if all(mapping is first for mapping in mappings):
+        # the common case: all inputs carry the same behavior or attrs object
+        return first
     else:
         return {k: v for mapping in mappings for k, v in mapping.items()}
 
