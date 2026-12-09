@@ -22,6 +22,9 @@ def test_nullcount_forwards_current_stream(dtype, length):
         and node.name == "awkward_IndexedArray_numnull"
     ]
     assert len(body) == 1
+    # _Stream wraps the current CuPy stream; it comes from a cuda.compute
+    # module, so substitute it rather than import it on CPU.
+    body[0].body = [x for x in body[0].body if not isinstance(x, ast.ImportFrom)]
     stream = SimpleNamespace(ptr=12345)
     calls = []
 
@@ -34,8 +37,7 @@ def test_nullcount_forwards_current_stream(dtype, length):
     namespace = {
         "__name__": "awkward._connect.cuda._compute",
         "np": np,
-        "cp": SimpleNamespace(cuda=SimpleNamespace(get_current_stream=lambda: stream)),
-        "SimpleNamespace": SimpleNamespace,
+        "_Stream": lambda: SimpleNamespace(__cuda_stream__=lambda: (0, stream.ptr)),
         "OpKind": SimpleNamespace(PLUS="plus"),
         "TransformIterator": lambda values, op: [op(x) for x in values],
         "reduce_into": reduce,
