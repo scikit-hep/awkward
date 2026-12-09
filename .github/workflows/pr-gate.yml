@@ -38,6 +38,10 @@ jobs:
         run: |
           set -euo pipefail
 
+          # Marks the gate's own comment, so a PR that a maintainer reopened
+          # after a gate closure is left alone and is never commented on twice.
+          marker='<!-- pr-gate: assignment -->'
+
           # Issues in this repository linked with a GitHub closing keyword:
           # "Fixes #N", "closes owner/repo#N", "resolves https://github.com/owner/repo/issues/N".
           keyword='(close[sd]?|fix(e[sd])?|resolve[sd]?)'
@@ -87,9 +91,38 @@ jobs:
             [ -n "$blocking" ] || continue
 
             blocking=${blocking# }
-            echo "Closing PR #${number}: @${author} is not assigned to ${blocking}."
 
+            # Only the bot's own comments count, so an author cannot copy the
+            # marker to dodge the gate.
+            # If the gate already commented, either a maintainer reopened the
+            # PR on purpose (leave it alone) or an earlier close failed (retry
+            # the close without a second comment). If this lookup fails, skip
+            # the PR; the next run retries it.
+            if ! comments=$(gh api "repos/${REPO}/issues/${number}/comments?per_page=100" \
+              --jq '.[] | select(.user.login == "github-actions[bot]") | .body'); then
+              echo "::warning::Could not read comments on PR #${number}; will retry on the next run."
+              continue
+            fi
+            if grep -qF "$marker" <<< "$comments"; then
+              if ! events=$(gh api "repos/${REPO}/issues/${number}/events?per_page=100" \
+                --jq '.[] | select(.event == "reopened") | .actor.login'); then
+                echo "::warning::Could not read events on PR #${number}; will retry on the next run."
+                continue
+              fi
+              # Only a reopen by someone other than the author counts as a maintainer's decision.
+              if [ "$(grep -vxF -e "$author" <<< "$events" | grep -c . || true)" -gt 0 ]; then
+                echo "PR #${number}: reopened after a gate closure; leaving it to maintainers."
+              else
+                echo "PR #${number}: gate comment present but PR still open; retrying the close."
+                gh api -X PATCH "repos/${REPO}/pulls/${number}" -f state=closed > /dev/null \
+                  || echo "::warning::Could not close PR #${number}; will retry on the next run."
+              fi
+              continue
+            fi
+
+            echo "Closing PR #${number}: @${author} is not assigned to ${blocking}."
             body=$(cat <<MSG
+          ${marker}
           Thank you for your interest in contributing to Awkward Array, @${author}!
 
           This pull request links ${blocking}, which is labeled \`good first issue\` or \`help wanted\`. Issues with these labels require **prior assignment** before a pull request is opened, so we are closing this one automatically.
@@ -99,7 +132,6 @@ jobs:
           See [Before opening a pull request](https://github.com/${REPO}/blob/main/CONTRIBUTING.md#before-opening-a-pull-request) in CONTRIBUTING.md for the full policy.
           MSG
             )
-
             # A failure on one PR must not stop the sweep; the next run retries it.
             if ! gh api -X POST "repos/${REPO}/issues/${number}/comments" -f body="$body" > /dev/null \
               || ! gh api -X PATCH "repos/${REPO}/pulls/${number}" -f state=closed > /dev/null; then
