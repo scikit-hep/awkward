@@ -1,0 +1,494 @@
+{
+  "run": 18755036,
+  "sha": "a752b2792b2a1f2cf7f697e647979e00d09f2598",
+  "reference": "e26bb410c676c17eb24e028d8d88196c72800d74",
+  "provenance": "Transcribed author-supplied medians, not raw samples",
+  "cases": [
+    {
+      "case": "kernel:carry:32:8:constant",
+      "eager_host_us": 116.721,
+      "prepared_host_us": 39.707,
+      "eager_completed_us": 125.051,
+      "prepared_completed_us": 47.223,
+      "eager_stream_us": 119.808,
+      "prepared_stream_us": 41.984
+    },
+    {
+      "case": "kernel:carry:32:8:changing",
+      "eager_host_us": 117.518,
+      "prepared_host_us": 39.537,
+      "eager_completed_us": 125.857,
+      "prepared_completed_us": 47.091,
+      "eager_stream_us": 120.832,
+      "prepared_stream_us": 41.984
+    },
+    {
+      "case": "kernel:array:32:8:constant",
+      "eager_host_us": 118.644,
+      "prepared_host_us": 49.728,
+      "eager_completed_us": 127.181,
+      "prepared_completed_us": 57.427,
+      "eager_stream_us": 121.856,
+      "prepared_stream_us": 52.224
+    },
+    {
+      "case": "kernel:array:32:8:changing",
+      "eager_host_us": 117.876,
+      "prepared_host_us": 60.27,
+      "eager_completed_us": 126.4,
+      "prepared_completed_us": 67.998,
+      "eager_stream_us": 120.832,
+      "prepared_stream_us": 62.464
+    },
+    {
+      "case": "kernel:range:32:8:constant",
+      "eager_host_us": 89.826,
+      "prepared_host_us": 44.734,
+      "eager_completed_us": 97.971,
+      "prepared_completed_us": 52.436,
+      "eager_stream_us": 92.16,
+      "prepared_stream_us": 47.104
+    },
+    {
+      "case": "kernel:range:32:8:changing",
+      "eager_host_us": 89.732,
+      "prepared_host_us": 68.128,
+      "eager_completed_us": 97.922,
+      "prepared_completed_us": 75.681,
+      "eager_stream_us": 92.16,
+      "prepared_stream_us": 70.656
+    },
+    {
+      "case": "public:range:32:8:slice",
+      "eager_host_us": 664.553,
+      "prepared_host_us": 579.681,
+      "eager_completed_us": 728.773,
+      "prepared_completed_us": 643.328,
+      "eager_stream_us": 668.992,
+      "prepared_stream_us": 584.0
+    },
+    {
+      "case": "public:range:32:8:to_cpu",
+      "eager_host_us": 730.99,
+      "prepared_host_us": 641.122,
+      "eager_completed_us": 788.868,
+      "prepared_completed_us": 698.562,
+      "eager_stream_us": 733.744,
+      "prepared_stream_us": 643.328
+    },
+    {
+      "case": "public:reverse:32:8:slice",
+      "eager_host_us": 663.51,
+      "prepared_host_us": 577.011,
+      "eager_completed_us": 727.08,
+      "prepared_completed_us": 640.491,
+      "eager_stream_us": 668.0,
+      "prepared_stream_us": 581.104
+    },
+    {
+      "case": "public:reverse:32:8:to_cpu",
+      "eager_host_us": 734.206,
+      "prepared_host_us": 644.957,
+      "eager_completed_us": 793.727,
+      "prepared_completed_us": 704.25,
+      "eager_stream_us": 736.624,
+      "prepared_stream_us": 647.584
+    },
+    {
+      "case": "public:advanced:32:8:slice",
+      "eager_host_us": 864.084,
+      "prepared_host_us": 661.178,
+      "eager_completed_us": 931.841,
+      "prepared_completed_us": 725.795,
+      "eager_stream_us": 868.816,
+      "prepared_stream_us": 665.36
+    },
+    {
+      "case": "public:advanced:32:8:to_cpu",
+      "eager_host_us": 927.168,
+      "prepared_host_us": 719.136,
+      "eager_completed_us": 988.015,
+      "prepared_completed_us": 779.878,
+      "eager_stream_us": 929.632,
+      "prepared_stream_us": 721.616
+    },
+    {
+      "case": "public:advanced_long:32:8:slice",
+      "eager_host_us": 924.013,
+      "prepared_host_us": 715.918,
+      "eager_completed_us": 992.005,
+      "prepared_completed_us": 781.235,
+      "eager_stream_us": 928.144,
+      "prepared_stream_us": 720.112
+    },
+    {
+      "case": "public:advanced_long:32:8:to_cpu",
+      "eager_host_us": 991.453,
+      "prepared_host_us": 784.756,
+      "eager_completed_us": 1054.077,
+      "prepared_completed_us": 846.827,
+      "eager_stream_us": 994.688,
+      "prepared_stream_us": 787.424
+    },
+    {
+      "case": "public:bounds:32:8:slice",
+      "eager_host_us": 750.245,
+      "prepared_host_us": 615.281,
+      "eager_completed_us": 813.012,
+      "prepared_completed_us": 679.222,
+      "eager_stream_us": 752.8,
+      "prepared_stream_us": 617.744
+    },
+    {
+      "case": "public:bounds:32:8:to_cpu",
+      "eager_host_us": 745.846,
+      "prepared_host_us": 614.909,
+      "eager_completed_us": 810.591,
+      "prepared_completed_us": 679.063,
+      "eager_stream_us": 748.64,
+      "prepared_stream_us": 617.472
+    },
+    {
+      "case": "public:bounds_long:32:8:slice",
+      "eager_host_us": 872.926,
+      "prepared_host_us": 729.812,
+      "eager_completed_us": 937.311,
+      "prepared_completed_us": 795.414,
+      "eager_stream_us": 875.536,
+      "prepared_stream_us": 732.464
+    },
+    {
+      "case": "public:bounds_long:32:8:to_cpu",
+      "eager_host_us": 872.562,
+      "prepared_host_us": 728.545,
+      "eager_completed_us": 938.01,
+      "prepared_completed_us": 793.635,
+      "eager_stream_us": 875.232,
+      "prepared_stream_us": 731.088
+    },
+    {
+      "case": "kernel:carry:4096:8:constant",
+      "eager_host_us": 134.037,
+      "prepared_host_us": 52.79,
+      "eager_completed_us": 142.717,
+      "prepared_completed_us": 60.319,
+      "eager_stream_us": 137.216,
+      "prepared_stream_us": 55.296
+    },
+    {
+      "case": "kernel:carry:4096:8:changing",
+      "eager_host_us": 134.024,
+      "prepared_host_us": 52.908,
+      "eager_completed_us": 142.659,
+      "prepared_completed_us": 60.439,
+      "eager_stream_us": 138.24,
+      "prepared_stream_us": 55.296
+    },
+    {
+      "case": "kernel:array:4096:8:constant",
+      "eager_host_us": 131.76,
+      "prepared_host_us": 60.688,
+      "eager_completed_us": 140.406,
+      "prepared_completed_us": 68.328,
+      "eager_stream_us": 135.168,
+      "prepared_stream_us": 63.488
+    },
+    {
+      "case": "kernel:array:4096:8:changing",
+      "eager_host_us": 131.898,
+      "prepared_host_us": 71.13,
+      "eager_completed_us": 140.503,
+      "prepared_completed_us": 78.908,
+      "eager_stream_us": 135.168,
+      "prepared_stream_us": 73.728
+    },
+    {
+      "case": "kernel:range:4096:8:constant",
+      "eager_host_us": 104.576,
+      "prepared_host_us": 58.335,
+      "eager_completed_us": 112.901,
+      "prepared_completed_us": 66.07,
+      "eager_stream_us": 107.52,
+      "prepared_stream_us": 61.44
+    },
+    {
+      "case": "kernel:range:4096:8:changing",
+      "eager_host_us": 104.669,
+      "prepared_host_us": 82.468,
+      "eager_completed_us": 113.006,
+      "prepared_completed_us": 90.212,
+      "eager_stream_us": 107.52,
+      "prepared_stream_us": 84.992
+    },
+    {
+      "case": "public:range:4096:8:slice",
+      "eager_host_us": 748.25,
+      "prepared_host_us": 649.553,
+      "eager_completed_us": 814.288,
+      "prepared_completed_us": 713.622,
+      "eager_stream_us": 753.664,
+      "prepared_stream_us": 654.736
+    },
+    {
+      "case": "public:range:4096:8:to_cpu",
+      "eager_host_us": 833.696,
+      "prepared_host_us": 728.121,
+      "eager_completed_us": 898.486,
+      "prepared_completed_us": 789.751,
+      "eager_stream_us": 837.056,
+      "prepared_stream_us": 731.168
+    },
+    {
+      "case": "public:reverse:4096:8:slice",
+      "eager_host_us": 742.041,
+      "prepared_host_us": 653.976,
+      "eager_completed_us": 808.552,
+      "prepared_completed_us": 718.742,
+      "eager_stream_us": 747.456,
+      "prepared_stream_us": 658.816
+    },
+    {
+      "case": "public:reverse:4096:8:to_cpu",
+      "eager_host_us": 845.375,
+      "prepared_host_us": 755.12,
+      "eager_completed_us": 910.58,
+      "prepared_completed_us": 820.35,
+      "eager_stream_us": 848.48,
+      "prepared_stream_us": 758.272
+    },
+    {
+      "case": "public:advanced:4096:8:slice",
+      "eager_host_us": 937.945,
+      "prepared_host_us": 721.465,
+      "eager_completed_us": 1004.951,
+      "prepared_completed_us": 785.133,
+      "eager_stream_us": 942.912,
+      "prepared_stream_us": 725.776
+    },
+    {
+      "case": "public:advanced:4096:8:to_cpu",
+      "eager_host_us": 1020.236,
+      "prepared_host_us": 802.347,
+      "eager_completed_us": 1084.068,
+      "prepared_completed_us": 864.293,
+      "eager_stream_us": 1023.68,
+      "prepared_stream_us": 805.6
+    },
+    {
+      "case": "public:advanced_long:4096:8:slice",
+      "eager_host_us": 1054.414,
+      "prepared_host_us": 847.737,
+      "eager_completed_us": 1125.739,
+      "prepared_completed_us": 917.782,
+      "eager_stream_us": 1060.16,
+      "prepared_stream_us": 853.968
+    },
+    {
+      "case": "public:advanced_long:4096:8:to_cpu",
+      "eager_host_us": 1360.682,
+      "prepared_host_us": 1113.174,
+      "eager_completed_us": 1443.512,
+      "prepared_completed_us": 1193.907,
+      "eager_stream_us": 1365.104,
+      "prepared_stream_us": 1117.728
+    },
+    {
+      "case": "public:bounds:4096:8:slice",
+      "eager_host_us": 781.071,
+      "prepared_host_us": 650.056,
+      "eager_completed_us": 844.701,
+      "prepared_completed_us": 713.914,
+      "eager_stream_us": 783.888,
+      "prepared_stream_us": 652.352
+    },
+    {
+      "case": "public:bounds:4096:8:to_cpu",
+      "eager_host_us": 783.54,
+      "prepared_host_us": 648.097,
+      "eager_completed_us": 848.172,
+      "prepared_completed_us": 711.812,
+      "eager_stream_us": 785.536,
+      "prepared_stream_us": 650.528
+    },
+    {
+      "case": "public:bounds_long:4096:8:slice",
+      "eager_host_us": 910.573,
+      "prepared_host_us": 763.438,
+      "eager_completed_us": 976.537,
+      "prepared_completed_us": 831.213,
+      "eager_stream_us": 913.04,
+      "prepared_stream_us": 766.656
+    },
+    {
+      "case": "public:bounds_long:4096:8:to_cpu",
+      "eager_host_us": 912.038,
+      "prepared_host_us": 762.684,
+      "eager_completed_us": 979.13,
+      "prepared_completed_us": 828.62,
+      "eager_stream_us": 915.04,
+      "prepared_stream_us": 765.424
+    },
+    {
+      "case": "kernel:carry:32:4096:constant",
+      "eager_host_us": 136.122,
+      "prepared_host_us": 54.401,
+      "eager_completed_us": 144.855,
+      "prepared_completed_us": 62.513,
+      "eager_stream_us": 140.288,
+      "prepared_stream_us": 57.344
+    },
+    {
+      "case": "kernel:carry:32:4096:changing",
+      "eager_host_us": 138.161,
+      "prepared_host_us": 54.231,
+      "eager_completed_us": 146.847,
+      "prepared_completed_us": 62.26,
+      "eager_stream_us": 142.336,
+      "prepared_stream_us": 57.344
+    },
+    {
+      "case": "kernel:array:32:4096:constant",
+      "eager_host_us": 135.065,
+      "prepared_host_us": 62.511,
+      "eager_completed_us": 143.692,
+      "prepared_completed_us": 70.101,
+      "eager_stream_us": 138.24,
+      "prepared_stream_us": 65.536
+    },
+    {
+      "case": "kernel:array:32:4096:changing",
+      "eager_host_us": 134.173,
+      "prepared_host_us": 73.055,
+      "eager_completed_us": 142.865,
+      "prepared_completed_us": 80.792,
+      "eager_stream_us": 137.216,
+      "prepared_stream_us": 75.776
+    },
+    {
+      "case": "kernel:range:32:4096:constant",
+      "eager_host_us": 105.632,
+      "prepared_host_us": 59.312,
+      "eager_completed_us": 114.115,
+      "prepared_completed_us": 67.448,
+      "eager_stream_us": 109.568,
+      "prepared_stream_us": 62.464
+    },
+    {
+      "case": "kernel:range:32:4096:changing",
+      "eager_host_us": 105.196,
+      "prepared_host_us": 83.363,
+      "eager_completed_us": 113.552,
+      "prepared_completed_us": 91.695,
+      "eager_stream_us": 108.544,
+      "prepared_stream_us": 87.04
+    },
+    {
+      "case": "public:range:32:4096:slice",
+      "eager_host_us": 721.326,
+      "prepared_host_us": 629.567,
+      "eager_completed_us": 787.166,
+      "prepared_completed_us": 693.438,
+      "eager_stream_us": 726.016,
+      "prepared_stream_us": 634.64
+    },
+    {
+      "case": "public:range:32:4096:to_cpu",
+      "eager_host_us": 853.178,
+      "prepared_host_us": 756.115,
+      "eager_completed_us": 923.712,
+      "prepared_completed_us": 823.662,
+      "eager_stream_us": 856.832,
+      "prepared_stream_us": 759.488
+    },
+    {
+      "case": "public:reverse:32:4096:slice",
+      "eager_host_us": 719.985,
+      "prepared_host_us": 628.801,
+      "eager_completed_us": 787.366,
+      "prepared_completed_us": 693.311,
+      "eager_stream_us": 724.704,
+      "prepared_stream_us": 633.888
+    },
+    {
+      "case": "public:reverse:32:4096:to_cpu",
+      "eager_host_us": 936.293,
+      "prepared_host_us": 827.653,
+      "eager_completed_us": 1015.125,
+      "prepared_completed_us": 901.631,
+      "eager_stream_us": 940.368,
+      "prepared_stream_us": 831.296
+    },
+    {
+      "case": "public:advanced:32:4096:slice",
+      "eager_host_us": 877.502,
+      "prepared_host_us": 669.006,
+      "eager_completed_us": 942.014,
+      "prepared_completed_us": 732.904,
+      "eager_stream_us": 881.92,
+      "prepared_stream_us": 673.152
+    },
+    {
+      "case": "public:advanced:32:4096:to_cpu",
+      "eager_host_us": 937.029,
+      "prepared_host_us": 731.978,
+      "eager_completed_us": 997.47,
+      "prepared_completed_us": 791.891,
+      "eager_stream_us": 940.032,
+      "prepared_stream_us": 734.352
+    },
+    {
+      "case": "public:advanced_long:32:4096:slice",
+      "eager_host_us": 936.428,
+      "prepared_host_us": 731.757,
+      "eager_completed_us": 1003.115,
+      "prepared_completed_us": 798.815,
+      "eager_stream_us": 941.088,
+      "prepared_stream_us": 736.048
+    },
+    {
+      "case": "public:advanced_long:32:4096:to_cpu",
+      "eager_host_us": 1011.151,
+      "prepared_host_us": 790.657,
+      "eager_completed_us": 1073.153,
+      "prepared_completed_us": 853.255,
+      "eager_stream_us": 1013.568,
+      "prepared_stream_us": 793.344
+    },
+    {
+      "case": "public:bounds:32:4096:slice",
+      "eager_host_us": 774.517,
+      "prepared_host_us": 631.331,
+      "eager_completed_us": 837.958,
+      "prepared_completed_us": 695.266,
+      "eager_stream_us": 776.944,
+      "prepared_stream_us": 634.032
+    },
+    {
+      "case": "public:bounds:32:4096:to_cpu",
+      "eager_host_us": 755.799,
+      "prepared_host_us": 620.941,
+      "eager_completed_us": 820.3,
+      "prepared_completed_us": 684.639,
+      "eager_stream_us": 758.32,
+      "prepared_stream_us": 623.952
+    },
+    {
+      "case": "public:bounds_long:32:4096:slice",
+      "eager_host_us": 885.88,
+      "prepared_host_us": 742.317,
+      "eager_completed_us": 953.802,
+      "prepared_completed_us": 807.897,
+      "eager_stream_us": 889.072,
+      "prepared_stream_us": 745.248
+    },
+    {
+      "case": "public:bounds_long:32:4096:to_cpu",
+      "eager_host_us": 878.234,
+      "prepared_host_us": 741.795,
+      "eager_completed_us": 945.614,
+      "prepared_completed_us": 807.382,
+      "eager_stream_us": 881.04,
+      "prepared_stream_us": 745.52
+    }
+  ]
+}
