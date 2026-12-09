@@ -366,7 +366,9 @@ def broadcast_to_offsets_avoiding_carry(
         return list_content._broadcast_tooffsets64(offsets).content
 
     elif isinstance(list_content, ListOffsetArray):
-        if nplike.array_equal(offsets.data, list_content.offsets.data):
+        if offsets.data is list_content.offsets.data or nplike.array_equal(
+            offsets.data, list_content.offsets.data
+        ):
             next_length = nplike.index_as_shape_item(offsets[-1])
             return list_content.content[:next_length]
         else:
