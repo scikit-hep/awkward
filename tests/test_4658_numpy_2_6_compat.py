@@ -7,9 +7,6 @@ import pytest
 
 import awkward as ak
 
-pytest.importorskip("pyarrow")
-
-
 # NumPy 2.6 gave NumPy scalars `__dlpack__`: they must still be treated as
 # scalars, not as 0-d arrays (or, for datetimes, fail DLPack export)
 
@@ -79,6 +76,8 @@ def test_linear_fit_numpy_scalar_weight():
 )
 @pytest.mark.parametrize("extensionarray", [True, False])
 def test_to_arrow_unit_multiplier(dtype, base, extensionarray):
+    pytest.importorskip("pyarrow")
+
     # NaT in day units does not survive the date32 conversion, which is a
     # separate issue from the multiplier
     nat = [] if base == "M8[D]" else ["NaT"]
@@ -103,6 +102,8 @@ def test_to_arrow_unit_multiplier(dtype, base, extensionarray):
 
 
 def test_to_arrow_unit_multiplier_storage():
+    pytest.importorskip("pyarrow")
+
     array = ak.Array(np.array([1, 2], dtype="M8[2us]"))
     storage = ak.to_arrow(array, extensionarray=False)
     assert str(storage.type) == "timestamp[us]"
