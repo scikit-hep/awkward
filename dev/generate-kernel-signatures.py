@@ -35,14 +35,10 @@ def write_if_changed(path):
 # Only registered raw kernels need CUDA sources; other supported kernels
 # dispatch through the canonical signature table to cuda.compute.
 cuda_kernels_impl = [
-    "awkward_ListOffsetArray_flatten_offsets",
     "awkward_IndexedArray_simplify",
     "awkward_RegularArray_getitem_next_array_regularize",
     "awkward_RegularArray_reduce_local_nextparents_64",
     "awkward_RegularArray_combinations_64",
-    "awkward_ListOffsetArray_toRegularArray",
-    "awkward_ListOffsetArray_rpad_axis1",
-    "awkward_ListOffsetArray_drop_none_indexes",
     "awkward_ListOffsetArray_reduce_local_nextparents_64",
     "awkward_UnionArray_flatten_length",
     "awkward_UnionArray_flatten_combine",

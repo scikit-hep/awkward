@@ -33,8 +33,15 @@ CUDA_COMPUTE_KERNELS = {
     "awkward_sort",
     "awkward_argsort",
     "awkward_ListOffsetArray_reduce_nonlocal_outstartsstops_64",
+    "awkward_IndexedArray_unique_next_index_and_offsets_64",
+    "awkward_NumpyArray_unique_strings",
+    "awkward_unique_offsets",
+    "awkward_unique_ranges",
+    "awkward_unique_ranges_bool",
     "awkward_ListOffsetArray_argsort_strings",
     "awkward_NumpyArray_sort_asstrings_uint8",
+    "awkward_ListOffsetArray_toRegularArray",
+    "awkward_ListOffsetArray_drop_none_indexes",
     "awkward_ListArray_compact_offsets",
     "awkward_ListArray_broadcast_tooffsets",
     "awkward_RegularArray_getitem_next_at",
@@ -44,7 +51,6 @@ CUDA_COMPUTE_KERNELS = {
     "awkward_IndexedArray_flatten_none2empty",
     "awkward_ListArray_getitem_jagged_descend",
     "awkward_ListArray_getitem_jagged_numvalid",
-    "awkward_IndexedArray_flatten_nextcarry",
     "awkward_UnionArray_validity",
 }
 
@@ -52,6 +58,8 @@ CUDA_COMPUTE_KERNELS = {
 # These compute kernels return the CPU KernelError protocol. High-level callers
 # consume that record; standalone generated tests turn it into an exception.
 CUDA_RETURN_ERROR_KERNELS = {
+    "awkward_ListOffsetArray_drop_none_indexes",
+    "awkward_ListOffsetArray_toRegularArray",
     "awkward_ListArray_validity",
     "awkward_ListArray_getitem_next_at",
     "awkward_ListArray_getitem_next_array",
@@ -60,18 +68,31 @@ CUDA_RETURN_ERROR_KERNELS = {
     "awkward_ListArray_getitem_jagged_apply",
 }
 
-CUDA_CHECK_ERROR_HELPER = """def _checked_kernel(kernel):
+# Of those, the kernels whose KernelError carries a "(cuda.compute: name)"
+# filename and an attempt index, formatted like CPU errors by the backend.
+CUDA_FORMATTED_ERROR_KERNELS = {
+    "awkward_ListArray_validity",
+    "awkward_ListArray_getitem_next_at",
+    "awkward_ListArray_getitem_next_array",
+    "awkward_ListArray_getitem_next_array_advanced",
+    "awkward_ListArray_getitem_jagged_expand",
+    "awkward_ListArray_getitem_jagged_apply",
+}
+
+CUDA_CHECK_ERROR_HELPER = f"""def _checked_kernel(kernel):
     def checked(*args):
         error = kernel(*args)
         if error is not None and error.str is not None:
-            raise ValueError(cupy_backend.format_kernel_error(error))
+            if (error.filename or b"").startswith(b"(cuda.compute:"):
+                raise ValueError(cupy_backend.format_kernel_error(error))
+            message = error.str.decode(errors="surrogateescape")
+            raise ValueError(f"{{message}} in compiled CUDA code ({{kernel.key[0]}})")
         return error
     return checked
 
 
-"""
-CUDA_CHECK_ERROR_HELPER += f"""def _cuda_error_pattern(message, name):
-    if name in {tuple(sorted(CUDA_RETURN_ERROR_KERNELS))!r}:
+def _cuda_error_pattern(message, name):
+    if name in {tuple(sorted(CUDA_FORMATTED_ERROR_KERNELS))!r}:
         return ("^" + re.escape(message)
                 + r"(?: while attempting to get index -?[0-9]+)?"
                 + re.escape(f" (in compiled code: cuda.compute: {{name}})") + "$")
@@ -934,6 +955,11 @@ def gencpuunittests(specdict):
 cuda_kernels_tests = [
     "awkward_sort",
     "awkward_argsort",
+    "awkward_IndexedArray_unique_next_index_and_offsets_64",
+    "awkward_NumpyArray_unique_strings",
+    "awkward_unique_offsets",
+    "awkward_unique_ranges",
+    "awkward_unique_ranges_bool",
     "awkward_ListOffsetArray_argsort_strings",
     "awkward_NumpyArray_sort_asstrings_uint8",
     "awkward_Index_nones_as_index",
