@@ -2,6 +2,7 @@
 
 
 import functools
+from types import SimpleNamespace
 
 from cuda.compute import (
     CountingIterator,
@@ -2794,6 +2795,22 @@ def awkward_ListOffsetArray_local_preparenext_64(tocarry, fromindex, length):
     tocarry[:length] = cp.argsort(fromindex[:length])
 
 
+def awkward_ListArray_validity(starts, stops, length, lencontent):
+    from awkward._connect.cuda import _listarray
+
+    return _listarray.validity(starts, stops, length, lencontent)
+
+
+def awkward_ListArray_rpad_axis1(
+    toindex, fromstarts, fromstops, tostarts, tostops, target, length
+):
+    from awkward._connect.cuda import _listarray
+
+    return _listarray.rpad(
+        toindex, fromstarts, fromstops, tostarts, tostops, target, length
+    )
+
+
 def awkward_ListOffsetArray_flatten_offsets(
     tooffsets, outeroffsets, outeroffsetslen, inneroffsets
 ):
@@ -2825,7 +2842,9 @@ def awkward_ListArray_rpad_and_clip_length_axis1(
     if lenstarts == 0:
         tomin[:1] = 0
         return
-    counts = fromstops[:lenstarts] - fromstarts[:lenstarts]
+    counts = fromstops[:lenstarts].astype(cp.int64) - fromstarts[:lenstarts].astype(
+        cp.int64
+    )
     tomin[:1] = cp.sum(cp.maximum(counts, target)).astype(tomin.dtype, copy=False)
 
 
@@ -2867,6 +2886,14 @@ def awkward_ListArray_min_range(tomin, fromstarts, fromstops, lenstarts):
         tomin[:1] = result.astype(tomin.dtype, copy=False)
 
 
+def awkward_ListArray_getitem_next_range_spreadadvanced(
+    toadvanced, fromadvanced, fromoffsets, lenstarts
+):
+    from awkward._connect.cuda import _listarray
+
+    return _listarray.spreadadvanced(toadvanced, fromadvanced, fromoffsets, lenstarts)
+
+
 # Computes the total number of elements across all rows: fromoffsets[lenstarts] - fromoffsets[0].
 #
 # Example: fromoffsets=[0,3,3,5]  →  total=[5]
@@ -2877,6 +2904,12 @@ def awkward_ListArray_getitem_next_range_counts(total, fromoffsets, lenstarts):
     total[:1] = fromoffsets[lenstarts].astype(total.dtype, copy=False) - fromoffsets[
         0
     ].astype(total.dtype, copy=False)
+
+
+def awkward_ListArray_getitem_next_at(tocarry, fromstarts, fromstops, lenstarts, at):
+    from awkward._connect.cuda import _listarray
+
+    return _listarray.next_at(tocarry, fromstarts, fromstops, lenstarts, at)
 
 
 # kSliceNone sentinel value (matches C++ kMaxInt64 + 1 = 2**63 - 1)
@@ -2898,7 +2931,7 @@ def _make_count_row(fromstarts, fromstops, slice_params, dtype):
     # slice is read at run time so each distinct slice reuses the same build
     # (capturing them as Python ints would JIT a new kernel per slice).
     def count_row(i):
-        length = fromstops[i] - fromstarts[i]
+        length = np.int64(fromstops[i]) - np.int64(fromstarts[i])
         rs = slice_params[0]
         re = slice_params[1]
         step = slice_params[2]
@@ -2967,6 +3000,8 @@ def awkward_ListArray_getitem_next_range_carrylength(
         return
 
     # create an int64 type specifically, so that _make_count_row() doesn't break
+    current_stream = cp.cuda.get_current_stream()
+    stream = SimpleNamespace(__cuda_stream__=lambda: (0, current_stream.ptr))
     counts = cp.empty(lenstarts, dtype=cp.int64)
     unary_transform(
         d_in=CountingIterator(fromstarts.dtype.type(0)),
@@ -2975,13 +3010,97 @@ def awkward_ListArray_getitem_next_range_carrylength(
             fromstarts, fromstops, _int64_device_params(start, stop, step), cp.int64
         ),
         num_items=lenstarts,
+        stream=stream,
     )
     reduce_into(
         d_in=counts,
         d_out=carrylength[:1],
         op=OpKind.PLUS,
         num_items=lenstarts,
+        stream=stream,
         h_init=np.array([0], dtype=counts.dtype),
+    )
+
+
+def awkward_ListArray_getitem_next_range(
+    tooffsets, tocarry, fromstarts, fromstops, lenstarts, start, stop, step
+):
+    from awkward._connect.cuda import _listarray
+
+    return _listarray.next_range(
+        tooffsets, tocarry, fromstarts, fromstops, lenstarts, start, stop, step
+    )
+
+
+def awkward_ListArray_getitem_next_array_advanced(
+    tocarry,
+    toadvanced,
+    fromstarts,
+    fromstops,
+    fromarray,
+    fromadvanced,
+    lenstarts,
+    lencontent,
+):
+    from awkward._connect.cuda import _listarray
+
+    return _listarray.next_array_advanced(
+        tocarry,
+        toadvanced,
+        fromstarts,
+        fromstops,
+        fromarray,
+        fromadvanced,
+        lenstarts,
+        lencontent,
+    )
+
+
+def awkward_ListArray_getitem_next_array(
+    tocarry,
+    toadvanced,
+    fromstarts,
+    fromstops,
+    fromarray,
+    lenstarts,
+    lenarray,
+    lencontent,
+):
+    from awkward._connect.cuda import _listarray
+
+    return _listarray.next_array(
+        tocarry,
+        toadvanced,
+        fromstarts,
+        fromstops,
+        fromarray,
+        lenstarts,
+        lenarray,
+        lencontent,
+    )
+
+
+def awkward_ListArray_getitem_jagged_expand(
+    multistarts,
+    multistops,
+    singleoffsets,
+    tocarry,
+    fromstarts,
+    fromstops,
+    jaggedsize,
+    length,
+):
+    from awkward._connect.cuda import _listarray
+
+    return _listarray.jagged_expand(
+        multistarts,
+        multistops,
+        singleoffsets,
+        tocarry,
+        fromstarts,
+        fromstops,
+        jaggedsize,
+        length,
     )
 
 
@@ -4567,6 +4686,52 @@ def awkward_UnionArray_validity(tags, index, length, numcontents, lencontents):
         )
     raise ValueError(
         "index[i] >= len(content[tags[i]]) in compiled CUDA code (awkward_UnionArray_validity)"
+    )
+
+
+# CPU-compatible ListArray kernel; see kernel-specification.yml.
+def awkward_ListArray_getitem_jagged_apply(
+    tooffsets,
+    tocarry,
+    slicestarts,
+    slicestops,
+    sliceouterlen,
+    sliceindex,
+    sliceinnerlen,
+    fromstarts,
+    fromstops,
+    contentlen,
+):
+    from awkward._connect.cuda import _listarray
+
+    return _listarray.jagged_apply(
+        tooffsets,
+        tocarry,
+        slicestarts,
+        slicestops,
+        sliceouterlen,
+        sliceindex,
+        sliceinnerlen,
+        fromstarts,
+        fromstops,
+        contentlen,
+    )
+
+
+# CPU-compatible ListArray kernel; see kernel-specification.yml.
+def awkward_ListArray_getitem_jagged_shrink(
+    tocarry, tosmalloffsets, tolargeoffsets, slicestarts, slicestops, length, missing
+):
+    from awkward._connect.cuda import _listarray
+
+    return _listarray.jagged_shrink(
+        tocarry,
+        tosmalloffsets,
+        tolargeoffsets,
+        slicestarts,
+        slicestops,
+        length,
+        missing,
     )
 
 

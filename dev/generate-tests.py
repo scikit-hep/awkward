@@ -24,6 +24,12 @@ CURRENT_DIR = os.path.dirname(os.path.realpath(__file__))
 # this set must be updated to match, or the generated CUDA unit tests will
 # wrap `pytest.raises` around the wrong statement.
 CUDA_COMPUTE_KERNELS = {
+    "awkward_ListArray_validity",
+    "awkward_ListArray_getitem_next_at",
+    "awkward_ListArray_getitem_next_array",
+    "awkward_ListArray_getitem_next_array_advanced",
+    "awkward_ListArray_getitem_jagged_expand",
+    "awkward_ListArray_getitem_jagged_apply",
     "awkward_sort",
     "awkward_argsort",
     "awkward_ListOffsetArray_reduce_nonlocal_outstartsstops_64",
@@ -54,16 +60,43 @@ CUDA_COMPUTE_KERNELS = {
 CUDA_RETURN_ERROR_KERNELS = {
     "awkward_ListOffsetArray_drop_none_indexes",
     "awkward_ListOffsetArray_toRegularArray",
+    "awkward_ListArray_validity",
+    "awkward_ListArray_getitem_next_at",
+    "awkward_ListArray_getitem_next_array",
+    "awkward_ListArray_getitem_next_array_advanced",
+    "awkward_ListArray_getitem_jagged_expand",
+    "awkward_ListArray_getitem_jagged_apply",
 }
 
-CUDA_CHECK_ERROR_HELPER = """def _checked_kernel(kernel):
+# Of those, the kernels whose KernelError carries a "(cuda.compute: name)"
+# filename and an attempt index, formatted like CPU errors by the backend.
+CUDA_FORMATTED_ERROR_KERNELS = {
+    "awkward_ListArray_validity",
+    "awkward_ListArray_getitem_next_at",
+    "awkward_ListArray_getitem_next_array",
+    "awkward_ListArray_getitem_next_array_advanced",
+    "awkward_ListArray_getitem_jagged_expand",
+    "awkward_ListArray_getitem_jagged_apply",
+}
+
+CUDA_CHECK_ERROR_HELPER = f"""def _checked_kernel(kernel):
     def checked(*args):
         error = kernel(*args)
         if error is not None and error.str is not None:
+            if (error.filename or b"").startswith(b"(cuda.compute:"):
+                raise ValueError(cupy_backend.format_kernel_error(error))
             message = error.str.decode(errors="surrogateescape")
-            raise ValueError(f"{message} in compiled CUDA code ({kernel.key[0]})")
+            raise ValueError(f"{{message}} in compiled CUDA code ({{kernel.key[0]}})")
         return error
     return checked
+
+
+def _cuda_error_pattern(message, name):
+    if name in {tuple(sorted(CUDA_FORMATTED_ERROR_KERNELS))!r}:
+        return ("^" + re.escape(message)
+                + r"(?: while attempting to get index -?[0-9]+)?"
+                + re.escape(f" (in compiled code: cuda.compute: {{name}})") + "$")
+    return "^" + re.escape(f"{{message}} in compiled CUDA code ({{name}})") + "$"
 
 
 """
@@ -1419,6 +1452,11 @@ def gencudaunittests_new(specdict):
             args_str = ", ".join(arg.name for arg in spec.args)
             if spec.templatized_kernel_name in CUDA_COMPUTE_KERNELS:
                 f.write(
+                    "\n    if case['error']:\n"
+                    f"        error_message = _cuda_error_pattern(case['message'], {spec.templatized_kernel_name!r})\n"
+                    "        with pytest.raises(ValueError, match=error_message):\n"
+                    f"            funcC_{spec.name}({args_str})\n"
+                    "        return\n"
                     f"""
     if case['error']:
         error_message = re.escape(
@@ -1656,7 +1694,7 @@ def gencudaunittests(specdict):
                         )
 
                         if test["error"]:
-                            error_message_line = f'    error_message = re.escape("{test["message"]} in compiled CUDA code ({spec.templatized_kernel_name})")\n'
+                            error_message_line = f"    error_message = _cuda_error_pattern({test['message']!r}, {spec.templatized_kernel_name!r})\n"
                             if raises_error_eagerly:
                                 # call a kernel directly inside `pytest.raises()`
                                 f.write(
