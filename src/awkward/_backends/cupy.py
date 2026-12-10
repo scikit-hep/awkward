@@ -62,6 +62,7 @@ class CupyBackend(Backend):
     # ---------------------------------------------------------
     def _supports_cuda_compute(self, kernel_name: str) -> bool:
         return kernel_name in (
+            "awkward_IndexedArray_simplify",
             # ListArray
             "awkward_ListArray_validity",
             "awkward_ListArray_getitem_next_at",
@@ -210,6 +211,7 @@ class CupyBackend(Backend):
         from awkward._connect.cuda import _compute as cuda_compute
 
         return {
+            "awkward_IndexedArray_simplify": cuda_compute.awkward_IndexedArray_simplify,
             "awkward_ListArray_validity": cuda_compute.awkward_ListArray_validity,
             "awkward_ListArray_getitem_next_at": cuda_compute.awkward_ListArray_getitem_next_at,
             "awkward_ListArray_getitem_next_array": cuda_compute.awkward_ListArray_getitem_next_array,

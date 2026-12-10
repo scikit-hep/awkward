@@ -24,6 +24,7 @@ CURRENT_DIR = os.path.dirname(os.path.realpath(__file__))
 # this set must be updated to match, or the generated CUDA unit tests will
 # wrap `pytest.raises` around the wrong statement.
 CUDA_COMPUTE_KERNELS = {
+    "awkward_IndexedArray_simplify",
     "awkward_ListArray_validity",
     "awkward_ListArray_getitem_next_at",
     "awkward_ListArray_getitem_next_array",
@@ -953,6 +954,7 @@ def gencpuunittests(specdict):
 
 
 cuda_kernels_tests = [
+    "awkward_IndexedArray_simplify",
     "awkward_sort",
     "awkward_argsort",
     "awkward_IndexedArray_unique_next_index_and_offsets_64",

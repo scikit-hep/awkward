@@ -4294,6 +4294,27 @@ def _async_error_slot(kernel_name, messages):
     return context[0].reshape(1), error_value
 
 
+def awkward_IndexedArray_simplify(
+    toindex, outerindex, outerlength, innerindex, innerlength
+):
+    if outerlength == 0:
+        return None
+    from awkward._connect.cuda._indexedarray import simplify_status
+
+    # This migration reports bounds errors eagerly. Reading the status is an
+    # explicit host synchronization, unlike the former deferred RawKernel path.
+    row, _attempt = (
+        simplify_status(toindex, outerindex, outerlength, innerindex, innerlength)
+        .get()
+        .tolist()
+    )
+    if row < outerlength:
+        raise ValueError(
+            "index out of range in compiled CUDA code (awkward_IndexedArray_simplify)"
+        )
+    return None
+
+
 # filters an indexed array by collecting all valid (non-negative) indices into a carry array
 def awkward_IndexedArray_flatten_nextcarry(
     tocarry: cp.ndarray, fromindex: cp.ndarray, lenindex: int, lencontent: int
