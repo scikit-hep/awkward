@@ -95,7 +95,11 @@ class ErrorContext:
                 self._slate.__dict__.clear()
 
     def decorate_exception(self, cls: type[E], exception: E) -> E:
-        note = self.note
+        # CUDA dispatch already captured a host-only note. Reuse it for an
+        # immediate error too: formatting the original context would read device
+        # values while unwinding the public call.
+        context = self.__dict__.get("_cuda_snapshot", self)
+        note = context.note
         if issubclass(cls, (NotImplementedError, AssertionError)):
             note = "\n\nSee if this has been reported at https://github.com/scikit-hep/awkward/issues"
         exception.add_note(note)
@@ -392,9 +396,16 @@ def index_error(subarray, slicer, details: str | None = None) -> IndexError:
     if details is not None:
         message = f": {details}"
 
+    # CUDA index buffers must not be formatted by reading device values while
+    # unwinding an immediate indexing error.
+    if getattr(getattr(subarray, "backend", None), "name", None) == "cuda":
+        formatted_slice = _cuda_argument(slicer)
+    else:
+        formatted_slice = SlicingErrorContext.format_slice(slicer)
+
     # Note: returns an error for the caller to raise!
     return IndexError(
-        f"cannot slice {type(subarray).__name__} (of length {subarray.length}) with {SlicingErrorContext.format_slice(slicer)}{message}"
+        f"cannot slice {type(subarray).__name__} (of length {subarray.length}) with {formatted_slice}{message}"
     )
 
 

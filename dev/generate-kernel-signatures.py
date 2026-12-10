@@ -35,9 +35,6 @@ def write_if_changed(path):
 # Only registered raw kernels need CUDA sources; other supported kernels
 # dispatch through the canonical signature table to cuda.compute.
 cuda_kernels_impl = [
-    "awkward_RegularArray_getitem_next_array_regularize",
-    "awkward_RegularArray_reduce_local_nextparents_64",
-    "awkward_RegularArray_combinations_64",
     "awkward_ListOffsetArray_reduce_local_nextparents_64",
     "awkward_ListOffsetArray_reduce_nonlocal_nextshifts_64",
     # Numeric value reducers without compiled CUDA sources are emitted as None
