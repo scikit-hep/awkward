@@ -1,11 +1,11 @@
 sphinx==9.2.0
-docutils==0.23
-astroid==4.3.4
+docutils==0.23.1
+astroid==4.4.1
 sphinx-autoapi==3.9.0
 pydata-sphinx-theme==0.24.0
 sphinx-copybutton==0.5.2
 sphinx-design==0.8.0
-sphinx-sitemap==2.9.0
+sphinx-sitemap==2.9.1
 sphinx-external-toc==1.1.0
 myst-nb==1.4.0
 myst-parser==5.2.0
