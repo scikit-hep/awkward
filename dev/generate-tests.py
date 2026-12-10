@@ -41,6 +41,7 @@ CUDA_COMPUTE_KERNELS = {
     "awkward_unique_ranges_bool",
     "awkward_ListOffsetArray_argsort_strings",
     "awkward_NumpyArray_sort_asstrings_uint8",
+    "awkward_RegularArray_getitem_next_array_regularize",
     "awkward_ListOffsetArray_toRegularArray",
     "awkward_ListOffsetArray_drop_none_indexes",
     "awkward_ListArray_compact_offsets",
@@ -59,6 +60,7 @@ CUDA_COMPUTE_KERNELS = {
 # These compute kernels return the CPU KernelError protocol. High-level callers
 # consume that record; standalone generated tests turn it into an exception.
 CUDA_RETURN_ERROR_KERNELS = {
+    "awkward_RegularArray_getitem_next_array_regularize",
     "awkward_ListOffsetArray_drop_none_indexes",
     "awkward_ListOffsetArray_toRegularArray",
     "awkward_ListArray_validity",
