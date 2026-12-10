@@ -26,7 +26,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  X86_64_PYTHON_VERSION: "3.11.17"
+  X86_64_PYTHON_VERSION: "3.13.18"
   SOURCE_DATE_EPOCH: "1668811211"
 
 jobs:
@@ -112,6 +112,27 @@ jobs:
         name: awkward
         path: dist/awkward*.whl
 
+  test-docs-extension:
+    runs-on: ubuntu-24.04
+    name: Test docs extension
+    permissions:
+      contents: read # This job runs code from the pull request.
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    - name: Setup Python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: "${{ env.X86_64_PYTHON_VERSION }}"
+
+    - name: Install dependencies
+      run: python -m pip install -r docs/_ext/requirements-test.txt
+
+    - name: Run the unit tests
+      run: python -m pytest docs/_ext/tests --cov --cov-config=docs/_ext/.coveragerc
+
   execute-cppyy:
     needs: [awkward-cpp-x86-64, awkward]
     runs-on: ubuntu-24.04
@@ -125,16 +146,9 @@ jobs:
         persist-credentials: false
 
     - name: Setup Python
-      uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version: "${{ env.X86_64_PYTHON_VERSION }}"
-
-    - name: Extract pre-built manylinux cppyy wheels
-      uses: shrink/actions-docker-extract@f1ef61065b78731fe3310b4e84e511f6a927a77e # v4.0.0
-      with:
-        image: "docker.io/agoose77/cppyy-wheels:cp311"
-        path: "/wheels/."
-        destination: "/tmp/wheels/"
 
     - name: Download awkward wheel
       uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -150,7 +164,9 @@ jobs:
 
     - name: Install dependencies
       working-directory: docs
-      run: python -m pip install /tmp/wheels/*.whl -r requirements.txt
+      # CPyCppyy and cppyy-backend have no wheels on PyPI, so pip builds them
+      # from the source distributions. cppyy pins its dependencies exactly
+      run: python -m pip install /tmp/wheels/*.whl -r requirements.txt cppyy==3.5.0
 
     - name: Execute cppyy notebook
       working-directory: docs
@@ -249,6 +265,10 @@ jobs:
       run: sphinx-build -M html . _build/ -T
       working-directory: docs
 
+    - name: Check the built site
+      run: python _ext/check_site.py _build/html
+      working-directory: docs
+
     - name: Upload docs artefact
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
@@ -281,7 +301,7 @@ jobs:
 
   deploy:
     runs-on: ubuntu-slim
-    needs: [ build-docs ]
+    needs: [ build-docs, test-docs-extension ]
     # We can only deploy for PRs on host repo
     if: github.event_name == 'push' || github.event_name == 'release'
     name: Deploy
@@ -345,10 +365,27 @@ jobs:
             echo "::error::Could not read a version from ${GITHUB_REF_NAME}"
             exit 1
           fi
-          rclone copyto --checksum \
-            docs/switcher.json "r2:${S3_BUCKET}/doc/switcher.json"
+          # A patch release of an older line, e.g., 2.15.1 after 2.16.0, updates
+          # only its own version. The shallow checkout has no tags, so list them
+          # from the remote. Release candidate tags are left out because
+          # `sort -V` can place them after the final release
+          latest=$(git ls-remote --tags --refs origin 'v*' \
+            | sed 's|.*refs/tags/||' \
+            | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+            | sort -V | tail -n 1)
+          if [ -z "$latest" ]; then
+            echo "::error::Could not list the release tags"
+            exit 1
+          fi
           rclone sync --checksum --transfers 16 \
             built-docs/ "r2:${S3_BUCKET}/doc/$version/"
+          if [ "${GITHUB_REF_NAME}" != "$latest" ]; then
+            echo "${GITHUB_REF_NAME} is not the highest release (${latest}); not updating \`stable\`"
+            echo "path=/doc/$version/" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+          rclone copyto --checksum \
+            docs/switcher.json "r2:${S3_BUCKET}/doc/switcher.json"
           rclone sync --checksum --transfers 16 \
             built-docs/ "r2:${S3_BUCKET}/doc/stable/"
           echo "path=/doc/stable/" >> $GITHUB_OUTPUT

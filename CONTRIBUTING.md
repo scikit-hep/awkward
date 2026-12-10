@@ -83,6 +83,14 @@ Awkward Array is shipped as two packages: `awkward` and `awkward-cpp`. The `awkw
 
 Building `awkward-cpp` requires generated code and datafiles (kernel specification, header-only includes, kernel tests). These are generated automatically when `awkward-cpp` is built from the repository — CMake runs the generation scripts at configure time — so no separate preparation step is needed to build the packages.
 
+The repository is a [uv](https://docs.astral.sh/uv/) workspace. If you use uv, one command sets up everything: it compiles `awkward-cpp`, installs both packages as editable installations, and installs the test dependencies from the `dev` dependency group:
+
+```bash
+uv sync
+```
+
+Any `uv run` command (for example `uv run pytest tests`) performs the same setup on demand, and `awkward-cpp` is rebuilt when its C++ sources or the kernel specification change. The sections below describe the manual, `pip`-based procedure.
+
 <details>
 
 The generated files can also be created without building anything, using the `prepare` [nox](https://nox.thea.codes/) session:
@@ -177,6 +185,19 @@ For CUDA Kernels
 ```bash
 python -m pytest tests-cuda-kernels-explicit
 ```
+
+#### Changing the type-string grammar
+
+`src/awkward/types/_awkward_datashape_parser.py` is generated from `src/awkward/types/_awkward_datashape_grammar.g` by the [Lark](https://github.com/lark-parser/lark) standalone tool, and the generated file is committed. After editing the grammar, regenerate it:
+
+```bash
+python -m pip install lark
+python -m lark.tools.standalone src/awkward/types/_awkward_datashape_grammar.g -o src/awkward/types/_awkward_datashape_parser.py
+```
+
+Do not edit the generated file by hand. `tests/test_4561_datashape_parser_matches_grammar.py` checks that it matches the grammar.
+
+If you regenerate it with a newer Lark, set the minimum `lark` version in `pyproject.toml`, `requirements-test-full.txt`, and `requirements-test-gpu.txt` to that version.
 
 
 ### Building wheels

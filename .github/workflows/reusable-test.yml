@@ -50,7 +50,7 @@ jobs:
           - macos-latest
         python-version:
           - '3.15'
-          - '3.10'
+          - '3.11'
         python-architecture:
           - '' # use default arch
         dependencies-kind:
@@ -64,15 +64,11 @@ jobs:
             python-architecture: x64
             runs-on: macos-15-intel
             dependencies-kind: basic
-          - python-version: '3.10'
+          - python-version: '3.11'
             python-architecture: x86
             runs-on: windows-latest
             dependencies-kind: full
-          - python-version: '3.10'
-            python-architecture: x86
-            runs-on: windows-latest
-            dependencies-kind: numpy1
-          - python-version: '3.10'
+          - python-version: '3.11'
             python-architecture: x64
             runs-on: ubuntu-latest
             dependencies-kind: minimal
@@ -106,7 +102,7 @@ jobs:
           persist-credentials: false
 
       - name: 'Python ${{ matrix.python-version }}'
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '${{ matrix.python-version }}'
           architecture: '${{ matrix.python-architecture }}'
@@ -210,6 +206,12 @@ jobs:
         with:
           cuda-version: ${{ matrix.cuda-version }}
 
+      - name: Test CUDA nonlocal ranges in a fresh process
+        env:
+          CUDA_LAUNCH_BLOCKING: "1"
+        run: >-
+          python -m pytest -x -vv -rs tests-cuda/test_4483_listoffsetarray_compute.py -k nonlocal
+
       - name: Test CUDA kernels
         if: ${{ fromJSON(inputs.run-gpu-kernel-tests) }}
         run: python -m pytest ${XDIST_ARGS} -vv -rs tests-cuda-kernels tests-cuda-kernels-explicit
@@ -264,7 +266,7 @@ jobs:
           create-args: >-
             python=3.14
             numpy
-            root=6.36.06
+            root
 
       - name: Generate build files
         run: pipx run nox -s prepare -- --headers --signatures --tests
@@ -332,12 +334,12 @@ jobs:
           persist-credentials: false
 
       - name: Python 3.11
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
 
       - name: Generate build files
-        run: pipx run nox -s prepare -- --headers --signatures --tests
+        run: pipx run --python python3.11 nox -s prepare -- --headers --signatures --tests
 
       - name: Cache awkward-cpp wheel
         id: cache-awkward-cpp-wheel
@@ -471,7 +473,7 @@ jobs:
               export PATH="/root/.local/bin:$PATH" &&
               source .venv/bin/activate &&
               cd /awkward &&
-              uv pip install -v . ${STEPS_FIND_WHEEL_OUTPUTS_PATHS} pytest-github-actions-annotate-failures
+              uv pip install -v --no-sources . ${STEPS_FIND_WHEEL_OUTPUTS_PATHS} pytest-github-actions-annotate-failures
             '
           docker commit build_container the_container
           docker rm build_container
