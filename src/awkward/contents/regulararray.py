@@ -1090,17 +1090,40 @@ class RegularArray(RegularMeta[Content], Content):
             nextoffsets = self._compact_offsets64(True)
             nextstarts = nextoffsets[:-1]
 
-            outcontent = self._content._reduce_next(
-                reducer,
-                negaxis,
-                nextstarts,
-                shifts,
-                nextoffsets,
-                self.length,
-                mask,
-                keepdims,
-                behavior,
-            )
+            if (
+                self._backend.name == "cuda"
+                and self._content.is_numpy
+                and self._content.purelist_depth == 1
+            ):
+                from awkward._connect.cuda._segment_hint import regular_segment_size
+
+                hint_context = regular_segment_size(
+                    nextoffsets.data, self.length, self._size
+                )
+                with hint_context:
+                    outcontent = self._content._reduce_next(
+                        reducer,
+                        negaxis,
+                        nextstarts,
+                        shifts,
+                        nextoffsets,
+                        self.length,
+                        mask,
+                        keepdims,
+                        behavior,
+                    )
+            else:
+                outcontent = self._content._reduce_next(
+                    reducer,
+                    negaxis,
+                    nextstarts,
+                    shifts,
+                    nextoffsets,
+                    self.length,
+                    mask,
+                    keepdims,
+                    behavior,
+                )
 
             # Same "is the reduction immediately below us?" handling as before,
             # unchanged because it doesn't touch parents/offsets.
@@ -1111,7 +1134,7 @@ class RegularArray(RegularMeta[Content], Content):
                     outcontent = outcontent.to_ListOffsetArray64(False)
                     start, stop = (
                         outcontent.offsets[0],
-                        outcontent.offsets[outcontent.offsets.length - 1],
+                        outcontent.offsets[-1],
                     )
                     trimmed = outcontent.content._getitem_range(start, stop)
                     assert (
