@@ -69,10 +69,6 @@ jobs:
             runs-on: windows-latest
             dependencies-kind: full
           - python-version: '3.11'
-            python-architecture: x86
-            runs-on: windows-latest
-            dependencies-kind: numpy1
-          - python-version: '3.11'
             python-architecture: x64
             runs-on: ubuntu-latest
             dependencies-kind: minimal
@@ -209,6 +205,12 @@ jobs:
         uses: $/.github/actions/setup-gpu-env
         with:
           cuda-version: ${{ matrix.cuda-version }}
+
+      - name: Test CUDA nonlocal ranges in a fresh process
+        env:
+          CUDA_LAUNCH_BLOCKING: "1"
+        run: >-
+          python -m pytest -x -vv -rs tests-cuda/test_4483_listoffsetarray_compute.py -k nonlocal
 
       - name: Test CUDA kernels
         if: ${{ fromJSON(inputs.run-gpu-kernel-tests) }}
