@@ -10,7 +10,6 @@ A predicate for a cause in reading a string takes the parse tree from
 takes the type that `ak.types.from_datashape` returns.
 """
 
-import math
 import re
 from collections.abc import Iterator
 from importlib.resources import files
@@ -122,32 +121,6 @@ def _datetime_counts(tree: lark.Tree) -> Iterator[int]:
             match = _DATETIME_COUNT.search(token)
             if match is not None:
                 yield int(match.group(1))
-
-
-def has_infinite_parameter(type_: ak.types.Type) -> bool:
-    """Return `True` if a parameter value has an infinite number.
-
-    `SIGNED_NUMBER` accepts a number beyond the range of a float, such
-    as `1e400`, and `from_datashape` reads it as `inf`. `str` prints it
-    as `Infinity`, which is not JSON and not in the grammar, so reading
-    the printed string raises `UnexpectedToken` (#4567).
-    """
-    return any(
-        _has_infinity(value)
-        for node in _walk(type_)
-        for value in node.parameters.values()
-    )
-
-
-def _has_infinity(value: object) -> bool:
-    """Return `True` if `value`, a JSON value, has an infinite number in it."""
-    if isinstance(value, float):
-        return math.isinf(value)
-    if isinstance(value, list):
-        return any(_has_infinity(x) for x in value)
-    if isinstance(value, dict):
-        return any(_has_infinity(x) for x in value.values())
-    return False
 
 
 def has_empty_union_with_parameters(type_: ak.types.Type) -> bool:
