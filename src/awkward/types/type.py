@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Mapping
 from importlib.resources import files
 
@@ -71,7 +72,7 @@ class Type:
                     continue
                 if k in self._str_parameters_exclude:
                     continue
-                out.append(json.dumps(k) + ": " + json.dumps(v))
+                out.append(json.dumps(k) + ": " + _dumps_json_parameter(v))
 
         if len(out) == 0:
             return None
@@ -93,6 +94,40 @@ class Type:
 
     def _is_equal_to(self, other: Any, all_parameters: bool) -> bool:
         raise NotImplementedError
+
+
+def _dumps_json_parameter(value: Any, _seen: set[int] | None = None) -> str:
+    try:
+        return json.dumps(value, allow_nan=False)
+    except ValueError as err:
+        saved_err = err
+
+    if isinstance(value, float):
+        if math.isnan(value):
+            return '"NaN"'
+        if math.isinf(value):
+            return "-1e400" if value < 0 else "1e400"
+        raise saved_err
+    if not isinstance(value, (list, tuple, dict)):
+        raise saved_err
+    if _seen is None:
+        _seen = set()
+    obj_id = id(value)
+    if obj_id in _seen:
+        raise ValueError("Circular reference detected") from saved_err
+    _seen.add(obj_id)
+    try:
+        if isinstance(value, dict):
+            items = [
+                (json.dumps(k) if isinstance(k, str) else json.dumps({k: None})[1:-7])
+                + ": "
+                + _dumps_json_parameter(v, _seen)
+                for k, v in value.items()
+            ]
+            return "{" + ", ".join(items) + "}"
+        return "[" + ", ".join(_dumps_json_parameter(x, _seen) for x in value) + "]"
+    finally:
+        _seen.remove(obj_id)
 
 
 class _DataShapeTransformer(Transformer):
