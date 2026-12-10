@@ -24,7 +24,6 @@ from awkward._nplikes.typetracer import TypeTracerArray
 from awkward._nplikes.virtual import VirtualNDArray
 from awkward._parameters import (
     parameters_intersect,
-    type_parameters_equal,
 )
 from awkward._regularize import is_integer_like
 from awkward._slicing import NO_HEAD
@@ -33,7 +32,6 @@ from awkward._typing import (
     Any,
     Callable,
     Final,
-    Literal,
     Self,
     SupportsIndex,
     final,
@@ -329,6 +327,15 @@ class NumpyArray(NumpyMeta, Content):
         return inner_shape
 
     @property
+    def _mergeable_dtype(self) -> np.dtype:
+        return self._data.dtype
+
+    @property
+    def _mergeable_ndim(self) -> int:
+        # ndim is known even when a virtual buffer's shape needs materialization.
+        return self._data.ndim
+
+    @property
     def strides(self) -> tuple[ShapeItem, ...]:
         return self._backend.nplike.strides(self._data)
 
@@ -612,78 +619,6 @@ class NumpyArray(NumpyMeta, Content):
         else:
             raise AxisError(f"axis={axis} exceeds the depth of this array ({depth})")
 
-    def _mergeable_next(
-        self,
-        other: Content,
-        mergebool: bool,
-        mergecastable: Literal["same_kind", "equiv", "family"],
-    ) -> bool:
-        # Is the other content is an identity, or a union?
-        if other.is_identity_like or other.is_union:
-            return True
-        # Is the other array indexed or optional?
-        elif other.is_indexed or other.is_option:
-            return self._mergeable_next(other.content, mergebool, mergecastable)
-        # Otherwise, do the parameters match? If not, we can't merge.
-        elif not type_parameters_equal(self._parameters, other._parameters):
-            return False
-        # Simplify *this* branch to be 1D self
-        elif len(self.shape) > 1:
-            return self._to_regular_primitive()._mergeable_next(
-                other, mergebool, mergecastable
-            )
-
-        elif isinstance(other, ak.contents.NumpyArray):
-            if self._data.ndim != other._data.ndim:
-                return False
-
-            # Obvious fast-path
-            if self.dtype == other.dtype:
-                return True
-
-            # Special-case booleans i.e. {bool, number}
-            elif (
-                np.issubdtype(self.dtype, np.bool_)
-                and np.issubdtype(other.dtype, np.number)
-            ) or (
-                np.issubdtype(self.dtype, np.number)
-                and np.issubdtype(other.dtype, np.bool_)
-            ):
-                return mergebool
-
-            # Currently we're less permissive than NumPy on merging datetimes / timedeltas
-            elif (
-                np.issubdtype(self.dtype, np.datetime64)
-                or np.issubdtype(self.dtype, np.timedelta64)
-                or np.issubdtype(other.dtype, np.datetime64)
-                or np.issubdtype(other.dtype, np.timedelta64)
-            ):
-                return False
-
-            # Only equivalent dtypes merge (only byte order changes allowed)
-            elif mergecastable == "equiv":
-                return self.backend.nplike.can_cast(
-                    self.dtype, other.dtype, "equiv"
-                ) or self.backend.nplike.can_cast(other.dtype, self.dtype, "equiv")
-
-            # Only same family of dtypes merge (integers, floats, complex)
-            elif mergecastable == "family":
-                for family in np.integer, np.floating, np.complexfloating:
-                    if np.issubdtype(self.dtype, family):
-                        return np.issubdtype(other.dtype, family)
-
-            # Default merging (can we cast one to the other)
-            elif mergecastable == "same_kind":
-                return self.backend.nplike.can_cast(
-                    self.dtype, other.dtype, "same_kind"
-                ) or self.backend.nplike.can_cast(other.dtype, self.dtype, "same_kind")
-
-            else:
-                raise TypeError(f"unrecognized mergecastable option: {mergecastable}")
-
-        else:
-            return False
-
     def _mergemany(self, others: Sequence[Content]) -> Content:
         if len(others) == 0:
             return self
@@ -884,10 +819,12 @@ class NumpyArray(NumpyMeta, Content):
         else:
             out = self._unique(negaxis, starts, offsets, outlength)
             if isinstance(out, ak.contents.ListOffsetArray):
-                return (
-                    out.content.length is not unknown_length
-                    and out.content.length == self.length
-                )
+                # Without known data (typetracer), uniqueness cannot be determined.
+                if not self._backend.nplike.known_data:
+                    return False
+                # The content buffer retains its original allocation after
+                # compaction; only the final offset counts the kept values.
+                return bool(out.offsets[-1] == offsets[-1] - offsets[0])
             else:
                 return out.length is not unknown_length and out.length == self.length
 
@@ -1022,9 +959,9 @@ class NumpyArray(NumpyMeta, Content):
             # consecutive equal values (e.g. [0, 3, 3, 5, 6, 10, 10]).
             # `awkward_unique_ranges` and `awkward_unique_offsets` are still
             # parents-era kernels that expect a *compact* offsets array (one
-            # entry per non-empty bin, like the original `awkward_sorting_ranges`
-            # output). Compact the offsets here, run the unchanged kernels on
-            # the compact form, then let `awkward_unique_offsets` re-expand to
+            # entry per non-empty bin). Compact the offsets here, run the
+            # unchanged kernels on the compact form, then let
+            # `awkward_unique_offsets` re-expand to
             # the full outlength+1 outoffsets using `starts`.
             nplike = self._backend.nplike
             keep = nplike.empty(offsets.length, dtype=np.bool_)
@@ -1222,8 +1159,8 @@ class NumpyArray(NumpyMeta, Content):
                 nplike = self._backend.nplike
                 # Cast `counts` to np.intp because np.repeat enforces the
                 # 'safe' casting rule on its `repeats` parameter, and on
-                # platforms where np.intp is int32 (Windows 64-bit numpy <2.0,
-                # 32-bit numpy 2.x) an int64 counts array would raise
+                # platforms where np.intp is int32 (32-bit platforms) an int64
+                # counts array would raise
                 # "Cannot cast array data from dtype('int64') to dtype('int32')
                 # according to the rule 'safe'".
                 counts = offsets.data[1:] - offsets.data[:-1]
@@ -1769,13 +1706,3 @@ class NumpyArray(NumpyMeta, Content):
                 )
             )
         )
-
-    def _to_regular_primitive(self) -> ak.contents.RegularArray:
-        # A length-1 slice in each dimension
-        index = tuple([slice(None, 1)] * len(self.shape))
-        # Broadcast this trivial slice to the true dimensions (zero-copy)
-        new_data = self.backend.nplike.broadcast_to(self._data[index], self.shape)
-        # Convert contiguous array to `RegularArray`
-        return NumpyArray(
-            new_data, backend=self.backend, parameters=self.parameters
-        ).to_RegularArray()

@@ -3,60 +3,12 @@
 #define FILENAME(line) FILENAME_FOR_EXCEPTIONS_C("src/cpu-kernels/awkward_argsort.cpp", line)
 
 #include <algorithm>
-#include <cmath>
 #include <numeric>
-#include <type_traits>
 #include <vector>
 
 #include "awkward/kernels.h"
-
-// Per-segment argsort. Integer types compare directly (no isnan, no
-// conversion to double — casting int64/uint64 through double would round
-// values beyond 2^53 and break strict weak ordering). Floating-point types
-// keep the NaN-aware path: NaNs compare "less" than everything, regardless
-// of direction, so they are pushed to the low end (same behavior as the
-// older hand-rolled comparator; note this differs from NumPy, which sorts
-// NaNs to the high end).
-//
-// Explicit specializations must appear before implicit instantiations.
-// argsort_order_ascending/descending for bool: no NaN, just direct comparison.
-template <typename T>
-bool argsort_order_ascending(T l, T r);
-
-template <typename T>
-bool argsort_order_descending(T l, T r);
-
-template <>
-bool argsort_order_ascending(bool l, bool r)
-{
-  return l < r;
-}
-
-template <>
-bool argsort_order_descending(bool l, bool r)
-{
-  return l > r;
-}
-
-template <typename T>
-bool argsort_order_ascending(T l, T r)
-{
-  if constexpr (std::is_integral_v<T>) {
-    return l < r;
-  } else {
-    return !std::isnan(r) && (std::isnan(l) || l < r);
-  }
-}
-
-template <typename T>
-bool argsort_order_descending(T l, T r)
-{
-  if constexpr (std::is_integral_v<T>) {
-    return l > r;
-  } else {
-    return !std::isnan(r) && (std::isnan(l) || l > r);
-  }
-}
+#include "awkward/numeric-sort.h"
+#include "awkward/kernel-utils.h"
 
 template <typename T, typename U>
 ERROR awkward_argsort(
@@ -67,16 +19,18 @@ ERROR awkward_argsort(
   int64_t offsetslength,
   bool ascending,
   bool stable) {
+  const auto error = awkward::kernel::validate_sort_offsets(
+      offsets, offsetslength, length, FILENAME(__LINE__));
+  if (error.str != nullptr) {
+    return error;
+  }
+  // The uncovered suffix retains global identity indices, including zero coverage.
   std::iota(toptr, toptr + length, int64_t{0});
 
   // Each segment of `toptr` is sorted independently.
   for (int64_t i = 0; i < offsetslength - 1; i++) {
-    // Clamp against `length` so malformed offsets cannot index past the end
-    // of `toptr` (well-formed offsets satisfy offsets[last] <= length).
     int64_t start_off = static_cast<int64_t>(offsets[i]);
     int64_t stop_off = static_cast<int64_t>(offsets[i + 1]);
-    if (start_off > length) start_off = length;
-    if (stop_off > length) stop_off = length;
     if (start_off >= stop_off) continue;
     int64_t* segment_start = toptr + start_off;
     int64_t* segment_stop = toptr + stop_off;
@@ -85,21 +39,21 @@ ERROR awkward_argsort(
     if (stable) {
       if (ascending) {
         std::stable_sort(segment_start, segment_stop, [fromptr](int64_t i1, int64_t i2) {
-          return argsort_order_ascending<T>(fromptr[i1], fromptr[i2]);
+          return awkward::kernel::NumericOrder<T, true>{}(fromptr[i1], fromptr[i2]);
         });
       } else {
         std::stable_sort(segment_start, segment_stop, [fromptr](int64_t i1, int64_t i2) {
-          return argsort_order_descending<T>(fromptr[i1], fromptr[i2]);
+          return awkward::kernel::NumericOrder<T, false>{}(fromptr[i1], fromptr[i2]);
         });
       }
     } else {
       if (ascending) {
         std::sort(segment_start, segment_stop, [fromptr](int64_t i1, int64_t i2) {
-          return argsort_order_ascending<T>(fromptr[i1], fromptr[i2]);
+          return awkward::kernel::NumericOrder<T, true>{}(fromptr[i1], fromptr[i2]);
         });
       } else {
         std::sort(segment_start, segment_stop, [fromptr](int64_t i1, int64_t i2) {
-          return argsort_order_descending<T>(fromptr[i1], fromptr[i2]);
+          return awkward::kernel::NumericOrder<T, false>{}(fromptr[i1], fromptr[i2]);
         });
       }
     }

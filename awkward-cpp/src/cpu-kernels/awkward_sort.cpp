@@ -3,60 +3,12 @@
 #define FILENAME(line) FILENAME_FOR_EXCEPTIONS_C("src/cpu-kernels/awkward_sort.cpp", line)
 
 #include "awkward/kernels.h"
+#include "awkward/numeric-sort.h"
+#include "awkward/kernel-utils.h"
 
 #include <algorithm>
-#include <cmath>
 #include <numeric>
-#include <type_traits>
 #include <vector>
-
-// Per-segment sort by value. Integer types compare directly (no isnan, no
-// conversion to double — casting int64/uint64 through double would round
-// values beyond 2^53 and break strict weak ordering). Floating-point types
-// keep the NaN-aware path: NaNs compare "less" than everything, regardless
-// of direction, so they are pushed to the low end (same behavior as the
-// older hand-rolled comparator; note this differs from NumPy, which sorts
-// NaNs to the high end).
-//
-// Explicit specializations must appear before implicit instantiations.
-// sort_order_ascending/descending for bool: no NaN, just direct comparison.
-template <typename T>
-bool sort_order_ascending(T l, T r);
-
-template <typename T>
-bool sort_order_descending(T l, T r);
-
-template <>
-bool sort_order_ascending(bool l, bool r)
-{
-  return l < r;
-}
-
-template <>
-bool sort_order_descending(bool l, bool r)
-{
-  return l > r;
-}
-
-template <typename T>
-bool sort_order_ascending(T l, T r)
-{
-  if constexpr (std::is_integral_v<T>) {
-    return l < r;
-  } else {
-    return !std::isnan(r) && (std::isnan(l) || l < r);
-  }
-}
-
-template <typename T>
-bool sort_order_descending(T l, T r)
-{
-  if constexpr (std::is_integral_v<T>) {
-    return l > r;
-  } else {
-    return !std::isnan(r) && (std::isnan(l) || l > r);
-  }
-}
 
 template <typename T>
 ERROR awkward_sort(
@@ -67,17 +19,18 @@ ERROR awkward_sort(
   int64_t offsetslength,
   bool ascending,
   bool stable) {
+  const auto error = awkward::kernel::validate_sort_offsets(
+      offsets, offsetslength, length, FILENAME(__LINE__));
+  if (error.str != nullptr) {
+    return error;
+  }
   std::vector<int64_t> index(length);
   std::iota(index.begin(), index.end(), int64_t{0});
 
   // Each segment of `index` is sorted independently.
   for (int64_t i = 0; i < offsetslength - 1; i++) {
-    // Clamp against `length` so malformed offsets cannot index past the end
-    // of `index` (well-formed offsets satisfy offsets[last] <= length).
     int64_t start_off = static_cast<int64_t>(offsets[i]);
     int64_t stop_off = static_cast<int64_t>(offsets[i + 1]);
-    if (start_off > length) start_off = length;
-    if (stop_off > length) stop_off = length;
     if (start_off >= stop_off) continue;
     auto start = index.begin() + start_off;
     auto stop = index.begin() + stop_off;
@@ -86,28 +39,29 @@ ERROR awkward_sort(
     if (stable) {
       if (ascending) {
         std::stable_sort(start, stop, [fromptr](int64_t i1, int64_t i2) {
-          return sort_order_ascending<T>(fromptr[i1], fromptr[i2]);
+          return awkward::kernel::NumericOrder<T, true>{}(fromptr[i1], fromptr[i2]);
         });
       } else {
         std::stable_sort(start, stop, [fromptr](int64_t i1, int64_t i2) {
-          return sort_order_descending<T>(fromptr[i1], fromptr[i2]);
+          return awkward::kernel::NumericOrder<T, false>{}(fromptr[i1], fromptr[i2]);
         });
       }
     } else {
       if (ascending) {
         std::sort(start, stop, [fromptr](int64_t i1, int64_t i2) {
-          return sort_order_ascending<T>(fromptr[i1], fromptr[i2]);
+          return awkward::kernel::NumericOrder<T, true>{}(fromptr[i1], fromptr[i2]);
         });
       } else {
         std::sort(start, stop, [fromptr](int64_t i1, int64_t i2) {
-          return sort_order_descending<T>(fromptr[i1], fromptr[i2]);
+          return awkward::kernel::NumericOrder<T, false>{}(fromptr[i1], fromptr[i2]);
         });
       }
     }
   }
 
   // In the offsets representation, the number of elements to copy out is
-  // simply the end of the last bin (offsets[0] == 0 by contract).
+  // the final offset. Values before the first segment are copied unchanged.
+  // The output suffix beyond that boundary is intentionally left untouched.
   int64_t total = (offsetslength > 0) ? offsets[offsetslength - 1] : 0;
   int64_t copy_length = (total < length) ? total : length;
   for (int64_t i = 0; i < copy_length; i++) {

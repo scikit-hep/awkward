@@ -2,6 +2,7 @@
 
 
 import functools
+from types import SimpleNamespace
 
 from cuda.compute import (
     CountingIterator,
@@ -14,11 +15,12 @@ from cuda.compute import (
     select,
     unary_transform,
 )
-from cuda.compute import (
-    segmented_reduce as _segmented_reduce_raw,
-)
-from numba import cuda
 
+# Exported for the dispatch helper's late lookup and launch instrumentation.
+from cuda.compute import segmented_reduce as _segmented_reduce_raw  # noqa: F401
+from numba_cuda_mlir import cuda as numba_cuda
+
+from awkward._connect.cuda._segment_hint import segmented_reduce
 from awkward._nplikes.cupy import Cupy
 from awkward._nplikes.numpy import Numpy
 
@@ -131,29 +133,6 @@ def awkward_ListOffsetArray_reduce_nonlocal_preparenext_64(
         maxnextparents[0] = nonzero_bins[-1]
 
 
-def segmented_reduce(*, max_segment_size=None, **kwargs):
-    """Thin wrapper over ``cuda.compute.segmented_reduce`` that supplies the
-    ``max_segment_size`` hint (number of elements in the largest segment) when a
-    caller doesn't pass one. cuda.compute uses it to dispatch to the
-    block/warp/thread implementation, which removes the segmented-reduce
-    slowness that originally motivated the ``unary_transform`` workarounds.
-
-    The hint only affects performance, never the result. It's derived from the
-    array-backed offset views; if a caller passes iterators (no cheap max), we
-    leave it ``None`` and let cuda.compute choose.
-    """
-    if max_segment_size is None:
-        n = kwargs.get("num_segments", 0)
-        start = kwargs.get("start_offsets_in")
-        stop = kwargs.get("end_offsets_in")
-        if n and start is not None and stop is not None:
-            try:
-                max_segment_size = int((stop[:n] - start[:n]).max())
-            except (TypeError, AttributeError, ValueError):
-                max_segment_size = None
-    return _segmented_reduce_raw(**kwargs, max_segment_size=max_segment_size)
-
-
 def normalize_index_dtype(dtype):
     dt = cp.dtype(dtype)
     if dt.kind in ("u", "i"):
@@ -176,8 +155,8 @@ def _make_widening_cast(in_type, out_type):
 
     Returned with a stable identity (cached per dtype pair) so cuda.compute
     builds one kernel per pair instead of recompiling a fresh closure each call.
-    The op only needs to widen; cuda.compute uses the return annotation to pick
-    the output type, so an `int()` / `float()` body suffices.
+    cuda.compute uses the return annotation to pick the output type. Explicit
+    integer casts preserve modular signed-to-unsigned conversion when widening.
     """
     if np.dtype(out_type).kind == "f":
 
@@ -187,7 +166,7 @@ def _make_widening_cast(in_type, out_type):
     else:
 
         def _cast(x):
-            return int(x)
+            return out_type(x)
 
     _cast.__annotations__ = {"x": in_type, "return": out_type}
     return _cast
@@ -369,6 +348,540 @@ def _float_order_keys(cp, values, ascending):
     return _float_order_key_kernel(cp, width)(u, nan_sentinel)
 
 
+def _validated_sort_offsets(offsets, offsetslength, length, kernel_name):
+    def fail(message):
+        raise ValueError(f"{message} in compiled CUDA code ({kernel_name})")
+
+    if length < 0:
+        fail("length must be non-negative")
+    if offsetslength < 0:
+        fail("offsetslength must be non-negative")
+    offsets = offsets[:offsetslength]
+    if offsetslength == 0:
+        return offsets, 0, 0
+    positions = cp.arange(offsetslength, dtype=cp.int64)
+    negative = offsets < 0
+    oversized = offsets > length
+    decreasing = cp.concatenate(
+        (cp.zeros(1, dtype=cp.bool_), offsets[1:] < offsets[:-1])
+    )
+    codes = cp.where(
+        negative,
+        1,
+        cp.where(oversized, 2, cp.where(decreasing, 3, 0)),
+    )
+    first = cp.min(cp.where(codes != 0, positions, offsetslength))
+    safe_first = cp.minimum(first, offsetslength - 1)
+    # Replace the existing covered-length device read with one packed read.
+    # Invalid uint64 offsets are masked before narrowing to int64.
+    covered = cp.where(first == offsetslength, offsets[-1], 0).astype(cp.int64)
+    origin = cp.where(first == offsetslength, offsets[0], 0).astype(
+        cp.int64, copy=False
+    )
+    summary = cp.stack((covered, first, codes[safe_first], origin)).get()
+    if summary[1] != offsetslength:
+        fail(
+            (
+                "offsets must be non-negative",
+                "offsets exceed length",
+                "offsets must be nondecreasing",
+            )[int(summary[2]) - 1]
+        )
+    return offsets.astype(cp.int64, copy=False), int(summary[0]), int(summary[3])
+
+
+def _string_order(stringdata, stringstarts, stringstops, run_starts, length, ascending):
+    from cuda.compute import merge_sort
+
+    order = cp.empty(length, dtype=cp.int64)
+    if length == 0:
+        return order
+
+    def less(left, right):
+        # Group runs by position, not parent value: a parent may reappear later.
+        if run_starts[left] != run_starts[right]:
+            return np.int8(run_starts[left] < run_starts[right])
+        left_start = stringstarts[left]
+        right_start = stringstarts[right]
+        left_length = stringstops[left] - left_start
+        right_length = stringstops[right] - right_start
+        common = min(left_length, right_length)
+        i = 0
+        while i < common:
+            a = stringdata[left_start + i]
+            b = stringdata[right_start + i]
+            if a != b:
+                return np.int8(a < b if ascending else a > b)
+            i += 1
+        if left_length != right_length:
+            return np.int8(
+                left_length < right_length if ascending else left_length > right_length
+            )
+        # A total order makes ties stable even if the underlying sort is not.
+        # Providing stable ties also satisfies the unstable kernel contract.
+        return np.int8(left < right)
+
+    merge_sort(
+        d_in_keys=CountingIterator(np.int64(0)),
+        d_out_keys=order,
+        num_items=length,
+        op=less,
+    )
+    return order
+
+
+def awkward_ListOffsetArray_argsort_strings(
+    tocarry,
+    offsets,
+    outlength,
+    stringdata,
+    stringstarts,
+    stringstops,
+    is_stable,
+    is_ascending,
+    is_local,
+):
+    if outlength == 0:
+        return
+    length = int(offsets[outlength])
+    if length == 0:
+        return
+    indices = cp.arange(length, dtype=cp.int64)
+    # Match the canonical group-offset signature, including empty groups.
+    groups = cp.searchsorted(offsets[: outlength + 1], indices, side="right") - 1
+    run_starts = offsets[groups]
+    order = _string_order(
+        stringdata, stringstarts, stringstops, run_starts, length, is_ascending
+    )
+    tocarry[:length] = order - run_starts if is_local else order
+
+
+def awkward_NumpyArray_sort_asstrings_uint8(
+    toptr,
+    fromptr,
+    offsets,
+    offsetslength,
+    outoffsets,
+    ascending,
+    stable,
+):
+    outoffsets[0] = 0
+    length = max(0, offsetslength - 1)
+    if length == 0:
+        return
+    starts = offsets[:length]
+    stops = offsets[1:offsetslength]
+    run_starts = cp.zeros(length, dtype=cp.int64)
+    order = _string_order(fromptr, starts, stops, run_starts, length, ascending)
+    lengths = (stops - starts)[order]
+    inclusive_scan(
+        d_in=lengths,
+        d_out=outoffsets[1:offsetslength],
+        op=OpKind.PLUS,
+        init_value=np.asarray(0, dtype=np.int64),
+        num_items=length,
+    )
+
+    def copy_string(i):
+        source = order[i]
+        start = starts[source]
+        stop = stops[source]
+        destination = outoffsets[i]
+        j = start
+        while j < stop:
+            toptr[destination + j - start] = fromptr[j]
+            j += 1
+        return np.int8(0)
+
+    unary_transform(
+        d_in=CountingIterator(np.int64(0)),
+        d_out=DiscardIterator(),
+        op=copy_string,
+        num_items=length,
+    )
+
+
+def awkward_NumpyArray_unique_strings(
+    toptr, offsets, offsetslength, outoffsets, tolength
+):
+    length = max(0, offsetslength - 1)
+    outoffsets[0] = offsets[0]
+    tolength[0] = 1
+    if length == 0:
+        return
+    # Snapshot before scattering: an earlier output may overlap a later input.
+    source = toptr.copy()
+    keep = cp.empty(length, dtype=cp.int64)
+
+    def different(i):
+        if i == 0:
+            return np.int64(1)
+        start = offsets[i]
+        previous = offsets[i - 1]
+        size = offsets[i + 1] - start
+        if size != start - previous:
+            return np.int64(1)
+        j = 0
+        while j < size:
+            if source[start + j] != source[previous + j]:
+                return np.int64(1)
+            j += 1
+        return np.int64(0)
+
+    unary_transform(
+        d_in=CountingIterator(np.int64(0)), d_out=keep, op=different, num_items=length
+    )
+    ranks = cp.empty(length, dtype=cp.int64)
+    inclusive_scan(
+        d_in=keep,
+        d_out=ranks,
+        op=OpKind.PLUS,
+        init_value=np.asarray(0, dtype=np.int64),
+        num_items=length,
+    )
+    lengths = cp.where(
+        keep != 0, offsets[1:offsetslength] - offsets[:length], np.int64(0)
+    )
+    positions = cp.zeros(length + 1, dtype=cp.int64)
+    inclusive_scan(
+        d_in=lengths,
+        d_out=positions[1:],
+        op=OpKind.PLUS,
+        init_value=np.asarray(0, dtype=np.int64),
+        num_items=length,
+    )
+    tolength[0] = ranks[-1] + 1
+
+    def copy_unique(i):
+        if keep[i] != 0:
+            start = offsets[i]
+            stop = offsets[i + 1]
+            destination = positions[i]
+            j = start
+            while j < stop:
+                toptr[destination + j - start] = source[j]
+                j += 1
+            outoffsets[ranks[i]] = positions[i + 1]
+        return np.int8(0)
+
+    unary_transform(
+        d_in=CountingIterator(np.int64(0)),
+        d_out=DiscardIterator(),
+        op=copy_unique,
+        num_items=length,
+    )
+
+
+def _unique_ranges(toptr, fromoffsets, offsetslength, tooffsets, is_bool):
+    if offsetslength == 1:
+        tooffsets[0] = 0
+        return
+    # Avoid the i1*/i8* mismatch when CCCL reconstructs captured bool arrays.
+    # Keep boolean data byte-addressed without copying or changing the kernel ABI.
+    if is_bool:
+        toptr = toptr.view(cp.uint8)
+    source = toptr.copy()
+    is_float = toptr.dtype.kind == "f"
+    offsets = fromoffsets[:offsetslength]
+    # Current spec: NaN != NaN (IEEE), and the legacy scan revisits the first
+    # element of each range, so a range starting with NaN duplicates it and the
+    # write cursor can overtake the read cursor (stateful).  Under the proposed
+    # fixed spec (scan from fromoffsets[i] + 1, NaN == NaN) set this to True:
+    # NaN-leading ranges then take the parallel path as well.
+    nan_equal = False
+    # Empty ranges (and, with nan_equal False, first-element NaNs) have stateful
+    # legacy semantics. Keep this decision on the device and preserve the CPU
+    # write order there.
+    exceptional = offsets[1:] <= offsets[:-1]
+    if is_float and not nan_equal:
+        exceptional = exceptional | cp.isnan(source[offsets[:-1]])
+    legacy = cp.any(exceptional).astype(cp.uint8).reshape(1)
+    keep = cp.zeros(source.size, dtype=cp.int64)
+
+    def mark_heads(row):
+        # Without exceptional ranges every range is nonempty, so its first
+        # element is always kept.
+        if not legacy[0]:
+            keep[offsets[row]] = 1
+        return np.int8(0)
+
+    unary_transform(
+        d_in=CountingIterator(np.int64(0)),
+        d_out=DiscardIterator(),
+        op=mark_heads,
+        num_items=offsetslength - 1,
+    )
+
+    def classify(j):
+        # One element per work item: keep j if it differs from j - 1 within its
+        # range (range heads were marked above).
+        if legacy[0] or keep[j] != 0:
+            return np.int8(0)
+        if j <= offsets[0] or j >= offsets[offsets.size - 1]:
+            return np.int8(0)
+        if is_bool:
+            changed = np.int8(source[j]) != np.int8(source[j - 1])
+        else:
+            changed = source[j] != source[j - 1]
+            if is_float:
+                # Spell out unordered inequality for CUDA MLIR lowering.
+                either_nan = np.isnan(source[j]) or np.isnan(source[j - 1])
+                both_nan = np.isnan(source[j]) and np.isnan(source[j - 1])
+                if nan_equal:
+                    changed = changed and not both_nan
+                else:
+                    changed = changed or either_nan
+        keep[j] = np.int64(changed)
+        return np.int8(0)
+
+    if source.size != 0:
+        unary_transform(
+            d_in=CountingIterator(np.int64(0)),
+            d_out=DiscardIterator(),
+            op=classify,
+            num_items=source.size,
+        )
+    positions = cp.zeros(source.size + 1, dtype=cp.int64)
+    if source.size != 0:
+        inclusive_scan(
+            d_in=keep,
+            d_out=positions[1:],
+            op=OpKind.PLUS,
+            init_value=np.asarray(0, dtype=np.int64),
+            num_items=source.size,
+        )
+
+    def scatter(i):
+        if keep[i] != 0:
+            toptr[positions[i]] = source[i]
+        return np.int8(0)
+
+    if source.size != 0:
+        unary_transform(
+            d_in=CountingIterator(np.int64(0)),
+            d_out=DiscardIterator(),
+            op=scatter,
+            num_items=source.size,
+        )
+
+    def finish(i):
+        if not legacy[0]:
+            tooffsets[i] = positions[offsets[i]]
+        return np.int8(0)
+
+    unary_transform(
+        d_in=CountingIterator(np.int64(0)),
+        d_out=DiscardIterator(),
+        op=finish,
+        num_items=offsetslength,
+    )
+
+    def legacy_compact(_):
+        if legacy[0]:
+            m = 0
+            row = 0
+            while row < offsets.size - 1:
+                tooffsets[row] = m
+                toptr[m] = toptr[offsets[row]]
+                m += 1
+                j = offsets[row]
+                while j < offsets[row + 1]:
+                    if is_bool:
+                        changed = np.int8(toptr[m - 1]) != np.int8(toptr[j])
+                    else:
+                        changed = toptr[m - 1] != toptr[j]
+                        if is_float:
+                            if nan_equal:
+                                changed = changed and not (
+                                    np.isnan(toptr[m - 1]) and np.isnan(toptr[j])
+                                )
+                            else:
+                                changed = (
+                                    changed
+                                    or np.isnan(toptr[m - 1])
+                                    or np.isnan(toptr[j])
+                                )
+                    if changed:
+                        toptr[m] = toptr[j]
+                        m += 1
+                    j += 1
+                row += 1
+            tooffsets[offsets.size - 1] = m
+        return np.int8(0)
+
+    unary_transform(
+        d_in=CountingIterator(np.int64(0)),
+        d_out=DiscardIterator(),
+        op=legacy_compact,
+        num_items=1,
+    )
+
+
+def awkward_unique_ranges(toptr, fromoffsets, offsetslength, tooffsets):
+    _unique_ranges(toptr, fromoffsets, offsetslength, tooffsets, False)
+
+
+def awkward_unique_ranges_bool(toptr, fromoffsets, offsetslength, tooffsets):
+    _unique_ranges(toptr, fromoffsets, offsetslength, tooffsets, True)
+
+
+def awkward_unique_offsets(tooffsets, length, fromoffsets, starts, startslength):
+    # Parallel form of the legacy recurrence. Split starts into maximal runs of
+    # equal consecutive values; position p < startslength in run r receives
+    # fromoffsets[r] (if r < length). Compact offsets left over after the last
+    # run spill past startslength in order, and finally
+    # tooffsets[startslength] = fromoffsets[length - 1] overwrites that slot.
+    # Only arrays are captured (sizes are read from them on the device).
+    compact = fromoffsets[:length]
+    runs = cp.empty(startslength, dtype=cp.int64)
+    if startslength != 0:
+        rows = starts[:startslength]
+        heads = cp.empty(startslength, dtype=cp.int64)
+
+        def head(p):
+            if p == 0:
+                return np.int64(1)
+            return np.int64(rows[p] != rows[p - 1])
+
+        unary_transform(
+            d_in=CountingIterator(np.int64(0)),
+            d_out=heads,
+            op=head,
+            num_items=startslength,
+        )
+        inclusive_scan(
+            d_in=heads,
+            d_out=runs,
+            op=OpKind.PLUS,
+            init_value=np.asarray(0, dtype=np.int64),
+            num_items=startslength,
+        )
+
+    def expand(p):
+        n = runs.size
+        if p < n:
+            r = runs[p] - 1
+            if r < compact.size:
+                tooffsets[p] = compact[r]
+        elif p == n:
+            if compact.size > 0:
+                tooffsets[p] = compact[compact.size - 1]
+        else:
+            nruns = np.int64(0)
+            if n > 0:
+                nruns = runs[n - 1]
+            i = nruns + (p - n)
+            if i < compact.size:
+                tooffsets[p] = compact[i]
+        return np.int8(0)
+
+    unary_transform(
+        d_in=CountingIterator(np.int64(0)),
+        d_out=DiscardIterator(),
+        op=expand,
+        num_items=startslength + max(length, 1),
+    )
+
+
+def awkward_IndexedArray_unique_next_index_and_offsets_64(
+    toindex, tooffsets, fromoffsets, fromnulls, startslength
+):
+    # The null marker is indexed by the evolving output position, so whether
+    # row i gets a null depends on all earlier rows: that recurrence (one
+    # dependent load per row) stays on one device work item. Everything else
+    # (per-row value counts, their prefix sums, and every write) is parallel.
+    offsets = fromoffsets[: startslength + 1]
+    counts = cp.empty(startslength, dtype=cp.int64)
+    ends = cp.empty(startslength, dtype=cp.int64)  # values written after row i
+    shifts = cp.empty(startslength, dtype=cp.int64)  # nulls written after row i
+
+    if startslength != 0:
+
+        def count(i):
+            c = offsets[i + 1] - offsets[i]
+            if c < 0:
+                c = np.int64(0)
+            return c
+
+        unary_transform(
+            d_in=CountingIterator(np.int64(0)),
+            d_out=counts,
+            op=count,
+            num_items=startslength,
+        )
+        inclusive_scan(
+            d_in=counts,
+            d_out=ends,
+            op=OpKind.PLUS,
+            init_value=np.asarray(0, dtype=np.int64),
+            num_items=startslength,
+        )
+
+    def recurrence(_):
+        toindex[0] = 0
+        tooffsets[0] = offsets[0]
+        shift = np.int64(0)
+        i = 0
+        while i < ends.size:
+            if fromnulls[ends[i] + shift] == 1:
+                shift += 1
+            shifts[i] = shift
+            i += 1
+        return np.int8(0)
+
+    unary_transform(
+        d_in=CountingIterator(np.int64(0)),
+        d_out=DiscardIterator(),
+        op=recurrence,
+        num_items=1,
+    )
+    if startslength == 0:
+        return
+
+    def row_writes(i):
+        before = np.int64(0)
+        if i > 0:
+            before = shifts[i - 1]
+        if shifts[i] != before:
+            toindex[ends[i] + before] = -1
+        tooffsets[i + 1] = offsets[i + 1] + shifts[i]
+        return np.int8(0)
+
+    unary_transform(
+        d_in=CountingIterator(np.int64(0)),
+        d_out=DiscardIterator(),
+        op=row_writes,
+        num_items=startslength,
+    )
+
+    def value_writes(v):
+        # Row of value v: first i with ends[i] > v (binary search).
+        if v >= ends[ends.size - 1]:
+            return np.int8(0)
+        lo = np.int64(0)
+        hi = ends.size
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if ends[mid] > v:
+                hi = mid
+            else:
+                lo = mid + 1
+        before = np.int64(0)
+        if lo > 0:
+            before = shifts[lo - 1]
+        toindex[v + before] = v
+        return np.int8(0)
+
+    # An upper bound on the number of values that needs no host read: toindex
+    # holds every value and null, so its size bounds the value count.
+    unary_transform(
+        d_in=CountingIterator(np.int64(0)),
+        d_out=DiscardIterator(),
+        op=value_writes,
+        num_items=toindex.size,
+    )
+
+
 def segmented_sort(
     toptr,
     fromptr,
@@ -383,13 +896,19 @@ def segmented_sort(
     cupy_nplike = Cupy.instance()
     cp = cupy_nplike._module
 
-    # Ensure offsets are int64 as expected by segmented_sort
-    if offsets.dtype != cp.int64:
-        offsets = offsets.astype(cp.int64, copy=False)
-
+    offsets, num_items, origin = _validated_sort_offsets(
+        offsets, offsetslength, length, "awkward_sort"
+    )
     num_segments = offsetslength - 1
-    num_items = int(offsets[-1]) if len(offsets) > 0 else 0
 
+    if num_items == origin:
+        if origin:
+            toptr[:origin] = fromptr[:origin]
+        return
+
+    # Match CPU prefix-only writes; the destination suffix must stay untouched.
+    fromptr = fromptr[:num_items]
+    toptr = toptr[:num_items]
     start_o, end_o = make_segment_views(offsets)
 
     order = SortOrder.ASCENDING if ascending else SortOrder.DESCENDING
@@ -398,7 +917,7 @@ def segmented_sort(
     # (correct NaN placement, -0.0 == +0.0) while carrying the *original* values,
     # so the output keeps real NaNs but positions everything as the CPU does.
     # Non-float dtypes sort natively (CCCL handles signed integers correctly).
-    if num_items > 0 and fromptr.dtype.kind == "f":
+    if fromptr.dtype.kind == "f":
         keys = _float_order_keys(cp, fromptr, ascending)
         keys_out = cp.empty_like(keys)
         segmented_sort(
@@ -413,6 +932,8 @@ def segmented_sort(
             order=order,
             stream=None,
         )
+        if origin:
+            toptr[:origin] = fromptr[:origin]
         return
 
     segmented_sort(
@@ -427,6 +948,8 @@ def segmented_sort(
         order=order,
         stream=None,
     )
+    if origin:
+        toptr[:origin] = fromptr[:origin]
 
 
 def segmented_argsort(
@@ -463,14 +986,18 @@ def segmented_argsort(
     cupy_nplike = Cupy.instance()
     cp = cupy_nplike._module
 
-    # Ensure offsets are int64 as expected by segmented_sort
-    if offsets.dtype != cp.int64:
-        offsets = offsets.astype(cp.int64, copy=False)
-
+    offsets, num_items, origin = _validated_sort_offsets(
+        offsets, offsetslength, length, "awkward_argsort"
+    )
+    # CPU argsort initializes every carry entry, even with no covered items.
+    values_in = cp.arange(length, dtype=cp.int64)
+    toptr[:length] = values_in
     num_segments = offsetslength - 1
-    num_items = int(offsets[-1]) if len(offsets) > 0 else 0
-    if num_items == 0:
+    if num_items == origin:
         return
+    fromptr = fromptr[:num_items]
+    toptr = toptr[:num_items]
+    values_in = values_in[:num_items]
 
     start_o, end_o = make_segment_views(offsets)
     order = SortOrder.ASCENDING if ascending else SortOrder.DESCENDING
@@ -486,9 +1013,6 @@ def segmented_argsort(
         keys_in = keys_in.view(cp.int64)
     elif keys_in.dtype.kind == "f":
         keys_in = _float_order_keys(cp, keys_in, ascending)
-
-    # Values = global indices; after the sort these are the argsort carry.
-    values_in = cp.arange(num_items, dtype=cp.int64)
 
     # segmented_sort also emits sorted keys, which we discard; the API still
     # requires an output buffer, so hand it scratch.
@@ -510,7 +1034,11 @@ def segmented_argsort(
     # Convert global indices to segment-local (CPU kernel does `j - start_off`).
     seg_sizes = end_o - start_o
     seg_start_per_position = cp.repeat(start_o, seg_sizes)
-    toptr -= seg_start_per_position
+    if origin:
+        toptr[:origin] = values_in[:origin]
+        toptr[origin:] -= seg_start_per_position
+    else:
+        toptr -= seg_start_per_position
 
 
 def awkward_reduce_argmax(
@@ -527,11 +1055,20 @@ def awkward_reduce_argmax(
     def segment_reduce_argmax(segment_id):
         start_idx = start_o[segment_id]
         end_idx = end_o[segment_id]
-        segment = input_data[start_idx:end_idx]
         if start_idx == end_idx:
-            return -1
-        # return a global index
-        return np.argmax(segment) + start_idx
+            return np.int64(-1)
+        # Match the canonical strict comparison: retain the first tie and do
+        # not replace an initial NaN. Avoid NumPy's unsupported array.flat path.
+        best_idx = start_idx
+        best = input_data[start_idx]
+        i = start_idx + 1
+        while i < end_idx:
+            value = input_data[i]
+            if value > best:
+                best = value
+                best_idx = i
+            i += 1
+        return best_idx
 
     segment_ids = CountingIterator(index_dtype(0))
 
@@ -544,7 +1081,7 @@ def awkward_reduce_argmax(
     )
 
 
-@cuda.jit(device=True)
+@numba_cuda.jit(device=True)
 def lexargmax_complex(values, start_idx, end_idx):
     if start_idx == end_idx:
         return np.int64(-1)
@@ -607,11 +1144,20 @@ def awkward_reduce_argmin(
     def segment_reduce_argmin(segment_id):
         start_idx = start_o[segment_id]
         end_idx = end_o[segment_id]
-        segment = input_data[start_idx:end_idx]
         if start_idx == end_idx:
-            return -1
-        # return a global index
-        return np.argmin(segment) + start_idx
+            return np.int64(-1)
+        # Match the canonical strict comparison: retain the first tie and do
+        # not replace an initial NaN. Avoid NumPy's unsupported array.flat path.
+        best_idx = start_idx
+        best = input_data[start_idx]
+        i = start_idx + 1
+        while i < end_idx:
+            value = input_data[i]
+            if value < best:
+                best = value
+                best_idx = i
+            i += 1
+        return best_idx
 
     segment_ids = CountingIterator(index_dtype(0))
 
@@ -624,7 +1170,7 @@ def awkward_reduce_argmin(
     )
 
 
-@cuda.jit(device=True)
+@numba_cuda.jit(device=True)
 def lexargmin_complex(values, start_idx, end_idx):
     if start_idx == end_idx:
         return np.int64(-1)
@@ -676,13 +1222,24 @@ def awkward_reduce_argmin_complex(
     )
 
 
+def _integer_reduction_buffers(input_data, result):
+    # cuda.compute must accumulate in an unsigned type, not just reinterpret
+    # the result after overflowing a signed accumulator. Views allocate no data.
+    if result.dtype.kind == "i":
+        unsigned = np.dtype(f"u{result.dtype.itemsize}")
+        result = result.view(unsigned)
+        if input_data.dtype.itemsize == unsigned.itemsize:
+            input_data = input_data.view(unsigned)
+    return _widen_for_reduce(input_data, result.dtype), result
+
+
 def awkward_reduce_sum(
     result,
     input_data,
     offsets_data,
     outlength,
 ):
-    d_input = _widen_for_reduce(input_data, result.dtype)
+    d_input, result = _integer_reduction_buffers(input_data, result)
     start_o, end_o = make_segment_views(offsets_data)
 
     h_init = np.asarray(0, dtype=result.dtype)
@@ -941,7 +1498,7 @@ def awkward_reduce_prod(
     offsets_data,
     outlength,
 ):
-    d_input = _widen_for_reduce(input_data, result.dtype)
+    d_input, result = _integer_reduction_buffers(input_data, result)
 
     start_o, end_o = make_segment_views(offsets_data)
     h_init = np.asarray(1, dtype=result.dtype)
@@ -1383,76 +1940,6 @@ def awkward_RegularArray_getitem_jagged_expand(
     ]
 
 
-# THIS KERNEL IS NOT USED (just for archive)
-# Fills a tagged index for one union type: assigns a constant tag and
-# sequential index into each segment defined by the starts/counts ranges
-# Example input:
-# tmpstarts = [0, 3], tag = 1, fromcounts = [3, 2]
-# Example output:
-# totags  = [1, 1, 1, 1, 1]
-# toindex = [0, 1, 2, 0, 1]
-# also, the tmpstarts get rewritten with stops: tmpstarts = [3, 5]
-def awkward_UnionArray_nestedfill_tags_index(
-    totags, toindex, tmpstarts, tag, fromcounts, length
-):
-    if length == 0:
-        return
-
-    starts = tmpstarts[:length]
-    counts = fromcounts[:length]
-
-    # Total span of the output arrays we need to touch:
-    # the last segment's start + its count gives the furthest written position
-    total_size = int(starts[length - 1]) + int(counts[length - 1])
-
-    if total_size == 0:
-        return
-
-    # +1 at each segment start, -1 just past each segment end.
-    # cumsum of this will later yield 1 inside any covered range, 0 in gaps.
-    diff = cp.zeros(total_size + 1, dtype=cp.int8)
-
-    def scatter_and_update(i):
-        start = starts[i]
-        count = counts[i]
-        # Mark this segment's range in the difference array
-        diff[start] += cp.int8(1)
-        diff[start + count] -= cp.int8(1)
-        # update tmpstarts (for the next call of this kernel (for a different union type))?
-        tmpstarts[i] = start + count
-        return 0
-
-    # Scatter segment's ranges and update tmpstarts
-    unary_transform(
-        d_in=CountingIterator(cp.int64(0)),
-        d_out=DiscardIterator(),
-        op=scatter_and_update,
-        num_items=length,
-    )
-
-    # coverage[j] == 1 if position j falls inside any segment's range, 0 otherwise
-    coverage = cp.cumsum(diff[:total_size])
-
-    # scan[j] == local index of element j within its segment
-    # Since it's a cumsum, the first index starts from 1, 2, 3 ...
-    # so we'll have to -1 before writing it in toindex
-    scan = cp.cumsum(coverage, dtype=cp.int64)
-
-    def fill(j):
-        if coverage[j]:
-            # Mark this position as belonging to the current tag
-            totags[j] = tag
-            toindex[j] = scan[j] - 1
-        return 0
-
-    unary_transform(
-        d_in=CountingIterator(cp.int64(0)),
-        d_out=DiscardIterator(),
-        op=fill,
-        num_items=total_size,
-    )
-
-
 # For each position i where fromtags[i] == fromwhich, sets totags[i] = towhich and
 # toindex[i] = fromindex[i] + base. Other positions are left unchanged.
 # Example:
@@ -1749,16 +2236,15 @@ def awkward_ListArray_combinations(
     #      convert from a within-list index to an absolute content index.
     #      For replacement, subtract pos to undo the stars-and-bars shift.
     # -------------------------------------------------------------------------
-    # Coerce `length` to a numpy scalar so the fill_pos closure below is
-    # cache-stable: cuda.compute keys plain Python ints by id() (fresh every
-    # call -> JIT rebuild each call), but numpy scalars by dtype+value.
-    length = np.int64(length)
-
     def make_pass(k, carry_k):
         def fill_pos(g):
-            # a) Find source list i via binary search on offsets
+            # a) Find source list i via binary search on offsets. The list
+            # count is read from the captured array's length (len(offsets) - 1)
+            # rather than captured as a scalar: cuda.compute keys captured
+            # scalars by value, so that would JIT a new kernel for every
+            # distinct number of lists.
             lo = 0
-            hi = length - 1
+            hi = len(offsets) - 2
             while lo < hi:
                 mid = (lo + hi) >> 1
                 if offsets[mid + 1] <= g:
@@ -2190,32 +2676,12 @@ def awkward_RegularArray_rpad_and_clip_axis1(toindex, target, size, length):
     toindex[: length * target] = cp.where(j < shorter, i * dtype(size) + j, dtype(-1))
 
 
-# IS NOT USED (keep for archive). Takes too long to check for error cases.
-# Normalizes indices for a regular array of size `size`:
-# adds size to negative values, then checks bounds.
-# Raises ValueError immediately if any index is still out of [0, size).
-#
-# Example (size=5): fromarray=[-1, 2, 0] → toarray=[4, 2, 0]
 def awkward_RegularArray_getitem_next_array_regularize(
     toarray, fromarray, lenarray, size
 ):
-    if lenarray == 0:
-        return
-    dtype = toarray.dtype.type
+    from awkward._connect.cuda import _regulararray
 
-    def _regularize(v):
-        return dtype(v + size) if v < 0 else dtype(v)
-
-    unary_transform(
-        d_in=fromarray[:lenarray],
-        d_out=toarray[:lenarray],
-        op=_regularize,
-        num_items=lenarray,
-    )
-    if cp.any((toarray[:lenarray] < 0) | (toarray[:lenarray] >= size)):
-        raise ValueError(
-            "index out of range in compiled CUDA code (awkward_RegularArray_getitem_next_array_regularize)"
-        )
+    return _regulararray.regularize(toarray, fromarray, lenarray, size)
 
 
 # Builds a gather index for selecting one element per row from a RegularArray.
@@ -2243,26 +2709,10 @@ def awkward_RegularArray_getitem_next_at(tocarry, at, length, size):
     tocarry[:length] = cp.arange(length, dtype=dtype) * dtype(size) + dtype(regular_at)
 
 
-# IS NOT USED (keep for archive). Takes too long to check for error cases.
-# Checks that all sublists have equal length and writes that length to size[0].
-# Raises ValueError immediately if offsets decrease or sublists have different lengths.
-#
-# Example: fromoffsets=[0, 2, 4, 6] → size[0]=2
 def awkward_ListOffsetArray_toRegularArray(size, fromoffsets, offsetslength):
-    if offsetslength <= 1:
-        size[:1] = cp.zeros(1, dtype=size.dtype)
-        return
-    n = offsetslength - 1
-    counts = fromoffsets[1:offsetslength] - fromoffsets[:n]
-    if cp.any(counts < 0):
-        raise ValueError(
-            "offsets must be monotonically increasing in compiled CUDA code (awkward_ListOffsetArray_toRegularArray)"
-        )
-    if not cp.all(counts == counts[0]):
-        raise ValueError(
-            "cannot convert to RegularArray because subarray lengths are not regular in compiled CUDA code (awkward_ListOffsetArray_toRegularArray)"
-        )
-    size[:1] = counts[:1].astype(size.dtype, copy=False)  # GPU→GPU
+    from awkward._connect.cuda import _listoffsetarray
+
+    return _listoffsetarray.to_regular(size, fromoffsets, offsetslength)
 
 
 # Pads each sublist to at least target length (longer sublists kept as-is).
@@ -2272,6 +2722,8 @@ def awkward_ListOffsetArray_toRegularArray(size, fromoffsets, offsetslength):
 def awkward_ListOffsetArray_rpad_length_axis1(
     tooffsets, fromoffsets, fromlength, target, tolength
 ):
+    from awkward._connect.cuda._listoffsetarray import _Stream
+
     if fromlength == 0:
         tooffsets[:1] = cp.zeros(1, dtype=tooffsets.dtype)
         tolength[:1] = cp.zeros(1, dtype=tolength.dtype)
@@ -2285,64 +2737,17 @@ def awkward_ListOffsetArray_rpad_length_axis1(
         op=OpKind.PLUS,
         init_value=None,
         num_items=fromlength,
+        stream=_Stream(),
     )
     tolength[:1] = tooffsets[fromlength : fromlength + 1].astype(
         tolength.dtype, copy=False
     )  # GPU→GPU, no sync
 
 
-## NOT USED (revisit later)
-# Builds a flat gather index for padding each sublist to at least `target` elements.
-# The output size per row is max(len_i, target): longer sublists are kept in full,
-# shorter ones are extended with -1 (missing).  toindex is sized to sum(max(len_i, target)).
-# For output element q in row i at intra-row position j:
-#   j < len_i  →  fromoffsets[i] + j   (copy actual element)
-#   j >= len_i →  -1                    (pad with missing)
-#
-# Example (target=3): fromoffsets=[0,1,5,7], fromlength=3
-#   row lengths: [1, 4, 2], padded: [3, 4, 3]
-#   toindex = [0,-1,-1, 1,2,3,4, 5,6,-1]
 def awkward_ListOffsetArray_rpad_axis1(toindex, fromoffsets, fromlength, target):
-    if fromlength == 0 or len(toindex) == 0:
-        return
-    counts = fromoffsets[1 : fromlength + 1] - fromoffsets[:fromlength]
-    starts = cp.empty(fromlength + 1, dtype=fromoffsets.dtype)
-    padded = cp.maximum(counts, target).astype(starts.dtype, copy=False)
-    starts[0] = 0
-    inclusive_scan(
-        d_in=padded,
-        d_out=starts[1 : fromlength + 1],
-        op=OpKind.PLUS,
-        init_value=None,
-        num_items=fromlength,
-    )
-    dtype = toindex.dtype.type
+    from awkward._connect.cuda import _listoffsetarray
 
-    # For each flat output index q, binary-searches starts to find which row i that position belongs to.
-    # Computes the intra-row offset j = q - starts[i], and returns
-    # either the source index (fromoffsets[i] + j) if within the original sublist length,
-    # or -1 if it's a padding slot.
-    def fill(q):
-        lo = 0
-        hi = fromlength - 1
-        while lo < hi:
-            mid = (lo + hi + 1) >> 1
-            if starts[mid] <= q:
-                lo = mid
-            else:
-                hi = mid - 1
-        i = lo
-        j = q - starts[i]
-        if j < counts[i]:
-            return dtype(fromoffsets[i] + j)
-        return dtype(-1)
-
-    unary_transform(
-        d_in=CountingIterator(dtype(0)),
-        d_out=toindex,
-        op=fill,
-        num_items=len(toindex),
-    )
+    return _listoffsetarray.rpad(toindex, fromoffsets, fromlength, target)
 
 
 # Builds a flat gather index for padding/clipping each sublist to exactly `target` elements.
@@ -2398,143 +2803,39 @@ def awkward_ListOffsetArray_local_preparenext_64(tocarry, fromindex, length):
     tocarry[:length] = cp.argsort(fromindex[:length])
 
 
-## NOT USED (revisit later)
-# Gathers inneroffsets at positions given by outeroffsets:
-# tooffsets[i] = inneroffsets[outeroffsets[i]] for i in [0, outeroffsetslen).
-# Used when flattening a nested ListOffsetArray: the outer offsets index into
-# the inner offset array to produce the combined flat offsets.
-#
-# Example: outeroffsets=[0,2,3], inneroffsets=[0,4,7,9,11]
-#   tooffsets = [inneroffsets[0], inneroffsets[2], inneroffsets[3]] = [0, 9, 11]
-def awkward_ListOffsetArray_flatten_offsets(
-    tooffsets, outeroffsets, outeroffsetslen, inneroffsets
-):
-    if outeroffsetslen == 0:
-        return
-    tooffsets[:outeroffsetslen] = inneroffsets[outeroffsets[:outeroffsetslen]]
-
-
-## NOT USED (revisit later)
-# Rewrites fromoffsets to exclude None entries counted by noneindexes.
-# tooffsets[i] = fromoffsets[i] - (number of nones in noneindexes[0:fromoffsets[i]])
-# which equals the number of non-None elements before position fromoffsets[i].
-#
-# Computed via a single inclusive scan over the None mask, then indexed at each fromoffsets value.
-#
-# Example: noneindexes=[-1, 0, -1, 0, 0, -1, 0], fromoffsets=[0,2,3,5,7], length_offsets=5
-#   none mask:        [1, 0, 1, 0, 0, 1, 0]
-#   cumulative_nones: [0, 1, 1, 2, 2, 2, 3, 3]
-#   tooffsets = fromoffsets - cumulative_nones[fromoffsets] = [0,2,3,5,7] - [0,1,2,2,3] = [0,1,1,3,4]
-def awkward_ListOffsetArray_drop_none_indexes(
-    tooffsets, noneindexes, fromoffsets, length_offsets, length_indexes
-):
-    if length_offsets == 0:
-        return
-    # cumulative_nones[k] = number of nones in noneindexes[0:k]
-    cumulative_nones = cp.empty(length_indexes + 1, dtype=tooffsets.dtype)
-    cumulative_nones[0] = 0
-    if length_indexes > 0:
-        none_mask = (noneindexes[:length_indexes] < 0).astype(
-            cumulative_nones.dtype, copy=False
-        )
-        inclusive_scan(
-            d_in=none_mask,
-            d_out=cumulative_nones[1 : length_indexes + 1],
-            op=OpKind.PLUS,
-            init_value=None,
-            num_items=length_indexes,
-        )
-    idx = fromoffsets[:length_offsets]
-    tooffsets[:length_offsets] = (idx - cumulative_nones[idx]).astype(
-        tooffsets.dtype, copy=False
-    )
-
-
-## NOT USED (revisit later)
-# Validates that each non-empty row satisfies 0 <= starts[i] <= stops[i] <= lencontent.
-# Empty rows (starts[i] == stops[i]) are skipped.
-# Raises ValueError on the first failing row
-#
-# Example: starts=[0,2,5], stops=[2,5,8], lencontent=8  → no error
-# Example: starts=[0,3], stops=[2,1], lencontent=8      → raises "start[i] > stop[i]"
 def awkward_ListArray_validity(starts, stops, length, lencontent):
-    if length == 0:
-        return
-    s = starts[:length]
-    e = stops[:length]
-    nonempty = s != e
-    # Fuse all three condition checks into one cp.any() so the happy path
-    # (no errors, the common case) only needs a single GPU→CPU sync instead of three.
-    if not cp.any(nonempty & ((s > e) | (s < 0) | (e > lencontent))):
-        return
-    # Error path: identify which condition failed and find its first index.
-    mask = nonempty & (s > e)
-    if cp.any(mask):
-        raise ValueError(f"start[i] > stop[i] at i={int(cp.argmax(mask))}")
-    mask = nonempty & (s < 0)
-    if cp.any(mask):
-        raise ValueError(f"start[i] < 0 at i={int(cp.argmax(mask))}")
-    mask = nonempty & (e > lencontent)
-    raise ValueError(f"stop[i] > len(content) at i={int(cp.argmax(mask))}")
+    from awkward._connect.cuda import _listarray
+
+    return _listarray.validity(starts, stops, length, lencontent)
 
 
-## NOT USED (revisit later)
-# Pads each sublist to at least `target` elements, writing -1 for padding slots.
-# Also writes tostarts/tostops describing the new (padded) layout.
-# Unlike the ListOffsetArray variant, starts/stops are separate arrays rather than a single offsets array.
-#
-# For each row i with rangeval = stops[i] - starts[i]:
-#   tostarts[i] = cumulative offset of row i in the output
-#   tostops[i]  = tostarts[i] + max(rangeval, target)
-#   toindex[tostarts[i]+j] = starts[i]+j  for j < rangeval  (copy from source)
-#   toindex[tostarts[i]+j] = -1           for j >= rangeval  (padding)
-#
-# Example: starts=[0,3,3], stops=[3,3,5], target=4
-#   tostarts=[0,4,8], tostops=[4,8,9]  (row 1 is empty → padded to 4; row 2 has 2 elems → stays 4 max(2,4)=4... wait)
-#   Actually: max(3,4)=4, max(0,4)=4, max(2,4)=4 → tostarts=[0,4,8], tostops=[4,8,12]
-#   toindex = [0,1,2,-1, -1,-1,-1,-1, 3,4,-1,-1]
 def awkward_ListArray_rpad_axis1(
     toindex, fromstarts, fromstops, tostarts, tostops, target, length
 ):
-    if length == 0:
-        return
-    counts = fromstops[:length] - fromstarts[:length]
-    row_starts = cp.empty(length + 1, dtype=tostarts.dtype)
-    row_starts[0] = 0
-    inclusive_scan(
-        d_in=cp.maximum(counts, target).astype(row_starts.dtype, copy=False),
-        d_out=row_starts[1 : length + 1],
-        op=OpKind.PLUS,
-        init_value=None,
-        num_items=length,
+    from awkward._connect.cuda import _listarray
+
+    return _listarray.rpad(
+        toindex, fromstarts, fromstops, tostarts, tostops, target, length
     )
-    tostarts[:length] = row_starts[:length]
-    tostops[:length] = row_starts[1 : length + 1]
-    total = int(row_starts[length])
-    if total == 0:
-        return
-    dtype = toindex.dtype.type
 
-    def fill(q):
-        lo = 0
-        hi = length - 1
-        while lo < hi:
-            mid = (lo + hi + 1) >> 1
-            if row_starts[mid] <= q:
-                lo = mid
-            else:
-                hi = mid - 1
-        i = lo
-        j = q - row_starts[i]
-        if j < counts[i]:
-            return dtype(fromstarts[i] + j)
-        return dtype(-1)
 
-    unary_transform(
-        d_in=CountingIterator(dtype(0)),
-        d_out=toindex[:total],
-        op=fill,
-        num_items=total,
+def awkward_ListOffsetArray_flatten_offsets(
+    tooffsets, outeroffsets, outeroffsetslen, inneroffsets
+):
+    from awkward._connect.cuda import _listoffsetarray
+
+    return _listoffsetarray.flatten_offsets(
+        tooffsets, outeroffsets, outeroffsetslen, inneroffsets
+    )
+
+
+def awkward_ListOffsetArray_drop_none_indexes(
+    tooffsets, noneindexes, fromoffsets, length_offsets, length_indexes
+):
+    from awkward._connect.cuda import _listoffsetarray
+
+    return _listoffsetarray.drop_none(
+        tooffsets, noneindexes, fromoffsets, length_offsets, length_indexes
     )
 
 
@@ -2549,7 +2850,9 @@ def awkward_ListArray_rpad_and_clip_length_axis1(
     if lenstarts == 0:
         tomin[:1] = 0
         return
-    counts = fromstops[:lenstarts] - fromstarts[:lenstarts]
+    counts = fromstops[:lenstarts].astype(cp.int64) - fromstarts[:lenstarts].astype(
+        cp.int64
+    )
     tomin[:1] = cp.sum(cp.maximum(counts, target)).astype(tomin.dtype, copy=False)
 
 
@@ -2591,39 +2894,12 @@ def awkward_ListArray_min_range(tomin, fromstarts, fromstops, lenstarts):
         tomin[:1] = result.astype(tomin.dtype, copy=False)
 
 
-## NOT USED (revisit later)
-# Broadcasts fromadvanced[i] across all positions in row i's output range [fromoffsets[i], fromoffsets[i+1]).
-# toadvanced[fromoffsets[i] + j] = fromadvanced[i] for j in [0, fromoffsets[i+1] - fromoffsets[i]).
-#
-# Example: fromadvanced=[7,8,9], fromoffsets=[0,2,2,3]
-#   toadvanced = [7,7, 9]  (row 1 is empty, row 2 has 1 element)
 def awkward_ListArray_getitem_next_range_spreadadvanced(
     toadvanced, fromadvanced, fromoffsets, lenstarts
 ):
-    if lenstarts == 0:
-        return
-    total = int(fromoffsets[lenstarts])
-    if total == 0:
-        return
-    dtype = toadvanced.dtype.type
+    from awkward._connect.cuda import _listarray
 
-    def lookup(q):
-        lo = 0
-        hi = lenstarts - 1
-        while lo < hi:
-            mid = (lo + hi + 1) >> 1
-            if fromoffsets[mid] <= q:
-                lo = mid
-            else:
-                hi = mid - 1
-        return dtype(fromadvanced[lo])
-
-    unary_transform(
-        d_in=CountingIterator(dtype(0)),
-        d_out=toadvanced[:total],
-        op=lookup,
-        num_items=total,
-    )
+    return _listarray.spreadadvanced(toadvanced, fromadvanced, fromoffsets, lenstarts)
 
 
 # Computes the total number of elements across all rows: fromoffsets[lenstarts] - fromoffsets[0].
@@ -2638,35 +2914,10 @@ def awkward_ListArray_getitem_next_range_counts(total, fromoffsets, lenstarts):
     ].astype(total.dtype, copy=False)
 
 
-## NOT USED (revisit later)
-# For each row i, selects the element at position `at` within that row.
-# Negative `at` wraps relative to each row's own length: regular_at = at + (stops[i] - starts[i]).
-# tocarry[i] = starts[i] + regular_at.
-# Raises ValueError if any regular_at is out of [0, length_i).
-#
-# Example: starts=[0,3,5], stops=[3,5,6], at=-1
-#   lengths=[3,2,1], regular_at=[2,1,0]  →  tocarry=[2,4,5]
 def awkward_ListArray_getitem_next_at(tocarry, fromstarts, fromstops, lenstarts, at):
-    if lenstarts == 0:
-        return
-    dtype = tocarry.dtype.type
+    from awkward._connect.cuda import _listarray
 
-    def compute(i):
-        length = fromstops[i] - fromstarts[i]
-        reg = length + at if at < 0 else at
-        if reg < 0 or reg >= length:
-            return dtype(-1)
-        return dtype(fromstarts[i] + reg)
-
-    unary_transform(
-        d_in=CountingIterator(dtype(0)),
-        d_out=tocarry[:lenstarts],
-        op=compute,
-        num_items=lenstarts,
-    )
-    if cp.any(tocarry[:lenstarts] < 0):
-        i = int(cp.argmax(tocarry[:lenstarts] < 0))
-        raise ValueError(f"index out of range at i={i}, at={at}")
+    return _listarray.next_at(tocarry, fromstarts, fromstops, lenstarts, at)
 
 
 # kSliceNone sentinel value (matches C++ kMaxInt64 + 1 = 2**63 - 1)
@@ -2674,12 +2925,24 @@ def awkward_ListArray_getitem_next_at(tocarry, fromstarts, fromstops, lenstarts,
 _kSliceNone = 9223372036854775807
 
 
+def _int64_device_params(*values):
+    # Small int64 device array of per-call scalars for ops to read at run time
+    # (captured device arrays are cache-keyed by dtype/ndim, captured ints by
+    # value). A small pageable host->device copy is staged without waiting for
+    # the stream (measured: ~10 us, does not block behind queued GPU work).
+    return cp.asarray(np.array([int(v) for v in values], dtype=np.int64))
+
+
 # an analogy of what is used in raw cuda kernels (awkward_regularize_rangeslice() inside cuda_common.cu)
-def _make_count_row(fromstarts, fromstops, start, stop, step, dtype):
+def _make_count_row(fromstarts, fromstops, slice_params, dtype):
+    # slice_params is a 3-element int64 device array (start, stop, step): the
+    # slice is read at run time so each distinct slice reuses the same build
+    # (capturing them as Python ints would JIT a new kernel per slice).
     def count_row(i):
-        length = fromstops[i] - fromstarts[i]
-        rs = start
-        re = stop
+        length = np.int64(fromstops[i]) - np.int64(fromstarts[i])
+        rs = slice_params[0]
+        re = slice_params[1]
+        step = slice_params[2]
         if step > 0:
             if rs == _kSliceNone:
                 rs = 0
@@ -2745,116 +3008,38 @@ def awkward_ListArray_getitem_next_range_carrylength(
         return
 
     # create an int64 type specifically, so that _make_count_row() doesn't break
+    current_stream = cp.cuda.get_current_stream()
+    stream = SimpleNamespace(__cuda_stream__=lambda: (0, current_stream.ptr))
     counts = cp.empty(lenstarts, dtype=cp.int64)
     unary_transform(
         d_in=CountingIterator(fromstarts.dtype.type(0)),
         d_out=counts,
-        op=_make_count_row(fromstarts, fromstops, start, stop, step, cp.int64),
+        op=_make_count_row(
+            fromstarts, fromstops, _int64_device_params(start, stop, step), cp.int64
+        ),
         num_items=lenstarts,
+        stream=stream,
     )
     reduce_into(
         d_in=counts,
         d_out=carrylength[:1],
         op=OpKind.PLUS,
         num_items=lenstarts,
+        stream=stream,
         h_init=np.array([0], dtype=counts.dtype),
     )
 
 
-## NOT USED (revisit later) (1.76x slower than raw CUDA)
-# Applies a range slice to a ListArray, writing offsets and carry indices.
-# tooffsets[i] is the start of row i in the flat carry output.
-# tocarry[tooffsets[i] + j] = fromstarts[i] + regular_start_i + j*step  for j in [0, count_i).
-#
-# Example: fromstarts=[0,3,5], fromstops=[3,5,6], start=1, stop=kSliceNone, step=1
-#   row 0: length=3, rs=1, re=3 → count=2 → carry [1,2]
-#   row 1: length=2, rs=1, re=2 → count=1 → carry [4]
-#   row 2: length=1, rs=1, re=1 → count=0
-#   tooffsets=[0,2,3,3], tocarry=[1,2,4]
 def awkward_ListArray_getitem_next_range(
     tooffsets, tocarry, fromstarts, fromstops, lenstarts, start, stop, step
 ):
-    if lenstarts == 0:
-        tooffsets[:1] = 0
-        return
-    # create an int64 type specifically, so that _make_count_row() doesn't break
-    counts = cp.empty(lenstarts, dtype=cp.int64)
-    unary_transform(
-        d_in=CountingIterator(fromstarts.dtype.type(0)),
-        d_out=counts,
-        op=_make_count_row(fromstarts, fromstops, start, stop, step, cp.int64),
-        num_items=lenstarts,
-    )
+    from awkward._connect.cuda import _listarray
 
-    offsets = cp.empty(lenstarts + 1, dtype=tooffsets.dtype)
-    offsets[0] = 0
-    inclusive_scan(
-        d_in=counts,
-        d_out=offsets[1:],
-        op=OpKind.PLUS,
-        init_value=None,
-        num_items=lenstarts,
-    )
-    tooffsets[: lenstarts + 1] = offsets
-
-    total = int(offsets[lenstarts])
-    if total == 0:
-        return
-
-    dtype = tocarry.dtype.type
-
-    def fill_carry(q):
-        lo = 0
-        hi = lenstarts - 1
-        while lo < hi:
-            mid = (lo + hi + 1) >> 1
-            if offsets[mid] <= q:
-                lo = mid
-            else:
-                hi = mid - 1
-        i = lo
-        j = q - offsets[i]
-        length = fromstops[i] - fromstarts[i]
-        rs = start
-        if step > 0:
-            if rs == _kSliceNone:
-                rs = 0
-            elif rs < 0:
-                rs = rs + length
-            if rs < 0:
-                rs = 0
-            if rs > length:
-                rs = length
-        else:
-            if rs == _kSliceNone:
-                rs = length - 1
-            elif rs < 0:
-                rs = rs + length
-            if rs < -1:
-                rs = -1
-            if rs > length - 1:
-                rs = length - 1
-        return dtype(fromstarts[i] + rs + j * step)
-
-    unary_transform(
-        d_in=CountingIterator(dtype(0)),
-        d_out=tocarry[:total],
-        op=fill_carry,
-        num_items=total,
+    return _listarray.next_range(
+        tooffsets, tocarry, fromstarts, fromstops, lenstarts, start, stop, step
     )
 
 
-## NOT USED (revisit later) (error checks take too much time)
-# Selects one element per row using two simultaneous advanced indices.
-# fromadvanced[i] selects which index in fromarray to use for row i.
-# tocarry[i] = fromstarts[i] + fromarray[fromadvanced[i]]  (content index)
-# toadvanced[i] = i  (output advanced position)
-# Raises ValueError if stops < starts, stops > lencontent, or index out of range.
-#
-# Example: fromstarts=[0,3], fromstops=[3,5], fromarray=[1,2,0], fromadvanced=[2,0]
-#   row 0: reg_at=fromarray[2]=0 → tocarry[0]=0
-#   row 1: reg_at=fromarray[0]=1 → tocarry[1]=4
-#   toadvanced=[0,1]
 def awkward_ListArray_getitem_next_array_advanced(
     tocarry,
     toadvanced,
@@ -2865,50 +3050,20 @@ def awkward_ListArray_getitem_next_array_advanced(
     lenstarts,
     lencontent,
 ):
-    if lenstarts == 0:
-        return
+    from awkward._connect.cuda import _listarray
 
-    starts = fromstarts[:lenstarts]
-    stops = fromstops[:lenstarts]
-    if cp.any(stops < starts):
-        raise ValueError("stops[i] < starts[i]")
-    nonempty = starts != stops
-    if cp.any(nonempty & (stops > lencontent)):
-        raise ValueError("stops[i] > len(content)")
-
-    dtype = tocarry.dtype.type
-    adtype = toadvanced.dtype.type
-
-    def fill(i):
-        length = fromstops[i] - fromstarts[i]
-        reg_at = fromarray[fromadvanced[i]]
-        if reg_at < 0:
-            reg_at = reg_at + length
-        if reg_at < 0 or reg_at >= length:
-            tocarry[i] = dtype(-1)
-        else:
-            tocarry[i] = dtype(fromstarts[i] + reg_at)
-        toadvanced[i] = adtype(i)
-        return dtype(0)
-
-    unary_transform(
-        d_in=CountingIterator(dtype(0)),
-        d_out=DiscardIterator(),
-        op=fill,
-        num_items=lenstarts,
+    return _listarray.next_array_advanced(
+        tocarry,
+        toadvanced,
+        fromstarts,
+        fromstops,
+        fromarray,
+        fromadvanced,
+        lenstarts,
+        lencontent,
     )
-    if cp.any(tocarry[:lenstarts] < 0):
-        raise ValueError("index out of range")
 
 
-## NOT USED (revisit later) (error checks take too much time)
-# Indexes each row of a ListArray by a 1-D array, producing lenstarts*lenarray outputs.
-# tocarry[i*lenarray + j] = fromstarts[i] + fromarray[j]  (content index)
-# toadvanced[i*lenarray + j] = j  (which fromarray entry was used)
-# Raises ValueError if stops < starts, stops > lencontent, or index out of range.
-#
-# Example: fromstarts=[0,3], fromstops=[3,5], fromarray=[1,0], lenstarts=2, lenarray=2
-#   tocarry=[1,0, 4,3],  toadvanced=[0,1, 0,1]
 def awkward_ListArray_getitem_next_array(
     tocarry,
     toadvanced,
@@ -2919,54 +3074,20 @@ def awkward_ListArray_getitem_next_array(
     lenarray,
     lencontent,
 ):
-    if lenstarts == 0 or lenarray == 0:
-        return
+    from awkward._connect.cuda import _listarray
 
-    starts = fromstarts[:lenstarts]
-    stops = fromstops[:lenstarts]
-    if cp.any(stops < starts):
-        raise ValueError("stops[i] < starts[i]")
-    nonempty = starts != stops
-    if cp.any(nonempty & (stops > lencontent)):
-        raise ValueError("stops[i] > len(content)")
-
-    dtype = tocarry.dtype.type
-    adtype = toadvanced.dtype.type
-
-    def fill(k):
-        i = k // lenarray
-        j = k % lenarray
-        length = fromstops[i] - fromstarts[i]
-        reg_at = fromarray[j]
-        if reg_at < 0:
-            reg_at = reg_at + length
-        if reg_at < 0 or reg_at >= length:
-            tocarry[k] = dtype(-1)
-        else:
-            tocarry[k] = dtype(fromstarts[i] + reg_at)
-        toadvanced[k] = adtype(j)
-        return dtype(0)
-
-    unary_transform(
-        d_in=CountingIterator(dtype(0)),
-        d_out=DiscardIterator(),
-        op=fill,
-        num_items=lenstarts * lenarray,
+    return _listarray.next_array(
+        tocarry,
+        toadvanced,
+        fromstarts,
+        fromstops,
+        fromarray,
+        lenstarts,
+        lenarray,
+        lencontent,
     )
-    if cp.any(tocarry[: lenstarts * lenarray] < 0):
-        raise ValueError("index out of range")
 
 
-## NOT USED (revisit later) (error checks take too much time)
-# Expands a ListArray to accommodate jagged indexing, producing length*jaggedsize outputs.
-# Each row i must have exactly jaggedsize elements.
-# multistarts[i*jaggedsize + j] = singleoffsets[j]
-# multistops[i*jaggedsize + j]  = singleoffsets[j+1]
-# tocarry[i*jaggedsize + j]     = fromstarts[i] + j
-# Raises ValueError if stops < starts or row size != jaggedsize.
-#
-# Example: fromstarts=[0,2], fromstops=[2,4], singleoffsets=[0,3,5], jaggedsize=2, length=2
-#   multistarts=[0,3, 0,3],  multistops=[3,5, 3,5],  tocarry=[0,1, 2,3]
 def awkward_ListArray_getitem_jagged_expand(
     multistarts,
     multistops,
@@ -2977,33 +3098,17 @@ def awkward_ListArray_getitem_jagged_expand(
     jaggedsize,
     length,
 ):
-    if length == 0 or jaggedsize == 0:
-        return
+    from awkward._connect.cuda import _listarray
 
-    starts = fromstarts[:length]
-    stops = fromstops[:length]
-    if cp.any(stops < starts):
-        raise ValueError("stops[i] < starts[i]")
-    if cp.any((stops - starts) != jaggedsize):
-        raise ValueError("cannot fit jagged slice into nested list")
-
-    dtype_ms = multistarts.dtype.type
-    dtype_me = multistops.dtype.type
-    dtype_c = tocarry.dtype.type
-
-    def fill(k):
-        i = k // jaggedsize
-        j = k % jaggedsize
-        multistarts[k] = dtype_ms(singleoffsets[j])
-        multistops[k] = dtype_me(singleoffsets[j + 1])
-        tocarry[k] = dtype_c(fromstarts[i] + j)
-        return dtype_c(0)
-
-    unary_transform(
-        d_in=CountingIterator(dtype_c(0)),
-        d_out=DiscardIterator(),
-        op=fill,
-        num_items=length * jaggedsize,
+    return _listarray.jagged_expand(
+        multistarts,
+        multistops,
+        singleoffsets,
+        tocarry,
+        fromstarts,
+        fromstops,
+        jaggedsize,
+        length,
     )
 
 
@@ -3781,7 +3886,9 @@ def awkward_BitMaskedArray_to_IndexedOptionArray(
                 bit = (byte >> bit_idx) & out_dtype.type(1)
             else:
                 bit = (byte >> (7 - bit_idx)) & out_dtype.type(1)
-            return p if (bit != out_dtype.type(0)) == validwhen else out_dtype.type(-1)
+            if validwhen:
+                return p if bit == out_dtype.type(1) else out_dtype.type(-1)
+            return p if bit == out_dtype.type(0) else out_dtype.type(-1)
 
         return fill
 
@@ -3819,7 +3926,11 @@ def awkward_BitMaskedArray_to_ByteMaskedArray(
                 bit = (byte >> bit_idx) & 1
             else:
                 bit = (byte >> (7 - bit_idx)) & 1
-            return out_dtype.type((bit != 0) != validwhen)
+            # The extracted bit is 0 or 1. Avoid bool != bool, which the
+            # MLIR compiler cannot lower, without changing validwhen semantics.
+            if validwhen:
+                return out_dtype.type(1 - bit)
+            return out_dtype.type(bit)
 
         return fill
 
@@ -4062,21 +4173,9 @@ def awkward_RegularArray_reduce_nonlocal_preparenext_64(
 # Example: fromindex=[1,-1,3], toindexoffset=2, base=10
 #   toindex[2:5] = [11, -1, 13]
 def awkward_IndexedArray_fill(toindex, toindexoffset, fromindex, length, base):
-    if length == 0:
-        return
+    from awkward._connect.cuda._indexed_fill import fill
 
-    out_dtype = toindex.dtype.type
-
-    def fill(i):
-        x = fromindex[i]
-        return out_dtype(-1) if x < 0 else out_dtype(x + base)
-
-    unary_transform(
-        d_in=CountingIterator(out_dtype(0)),
-        d_out=toindex[toindexoffset : toindexoffset + length],
-        op=fill,
-        num_items=length,
-    )
+    fill(toindex, toindexoffset, fromindex, length, base)
 
 
 def awkward_ListArray_getitem_jagged_carrylen(
@@ -4146,66 +4245,110 @@ def awkward_ListArray_getitem_jagged_numvalid(
 
 # Counts the number of null (missing) entries in an indexed array.
 def awkward_IndexedArray_numnull(numnull, fromindex, lenindex):
+    from awkward._connect.cuda._listoffsetarray import _Stream
+
     index_dtype = numnull.dtype
+    scalar_type = index_dtype.type
 
     def is_null(x):
-        return 1 if x < 0 else 0
+        return scalar_type(1) if x < 0 else scalar_type(0)
 
     null_iter = TransformIterator(fromindex[:lenindex], is_null)
 
     h_init = np.array([0], dtype=index_dtype)
     reduce_into(
-        d_in=null_iter, d_out=numnull, op=OpKind.PLUS, num_items=lenindex, h_init=h_init
+        d_in=null_iter,
+        d_out=numnull,
+        op=OpKind.PLUS,
+        num_items=lenindex,
+        h_init=h_init,
+        stream=_Stream(),
     )
 
 
-# KERNEL IS NOT USED: checking for out of range errors takes too much time if I take it outside the closure
-# composes two index arrays into one by resolving outerindex through innerindex:
-# toindex[i] = innerindex[outerindex[i]], preserving -1 (missing) entries from outerindex
+@numba_cuda.jit(device=True)
+def _atomic_umin_u64(word, value):
+    # Unsigned 64-bit atomic min via CAS: numba-cuda-mlir's atomic.min on
+    # uint64 compares as signed, which would never replace NO_ERROR (2**64-1).
+    old = word[0]
+    while value < old:
+        prev = numba_cuda.atomic.cas(word, 0, old, value)
+        if prev == old:
+            break
+        old = prev
+
+
+def _async_error_slot(kernel_name, messages):
+    """Return (error_word, error_value) for reporting a kernel error
+    asynchronously through the per-stream error word, like the raw CUDA
+    kernels do (``atomicMin(err_code, invocation_index << ERROR_BITS | code)``).
+
+    ``error_value`` is a 1-element device array (captured arrays don't trigger
+    a cuda.compute rebuild; captured ints are keyed by value). Returns
+    ``(None, None)`` when the kernel wasn't launched through the
+    CudaComputeKernel dispatcher (no pending Invocation to blame), so the
+    caller can fall back to a synchronous check.
+    """
+    import awkward._connect.cuda as ak_cuda
+
+    ak_cuda.kernel_errors.setdefault(kernel_name, list(messages))
+    context = ak_cuda.cuda_streamptr_to_contexts.get(cp.cuda.get_current_stream().ptr)
+    if context is None or len(context[1]) == 0 or context[1][-1].name != kernel_name:
+        return None, None
+    invocation_index = len(context[1]) - 1
+    error_value = cp.full(
+        1, invocation_index * (1 << ak_cuda.ERROR_BITS), dtype=cp.uint64
+    )
+    return context[0].reshape(1), error_value
+
+
 def awkward_IndexedArray_simplify(
     toindex, outerindex, outerlength, innerindex, innerlength
 ):
     if outerlength == 0:
-        return
+        return None
+    from awkward._connect.cuda._indexedarray import simplify_status
 
-    def simplify_op(j):
-        if j < 0:
-            return -1
-        if j >= innerlength:
-            # raise inside a JIT closure is silently swallowed
-            raise IndexError(
-                "index out of range in compiled CUDA code (awkward_IndexedArray_simplify)"
-            )
-        return innerindex[j]
-
-    # to prevent out-of-bounds error
-    out_buf = (
-        toindex[:outerlength]
-        if len(toindex) >= outerlength
-        else cp.empty(outerlength, dtype=toindex.dtype)
+    # This migration reports bounds errors eagerly. Reading the status is an
+    # explicit host synchronization, unlike the former deferred RawKernel path.
+    row, _attempt = (
+        simplify_status(toindex, outerindex, outerlength, innerindex, innerlength)
+        .get()
+        .tolist()
     )
-    unary_transform(
-        d_in=outerindex[:outerlength],
-        d_out=out_buf,
-        op=simplify_op,
-        num_items=outerlength,
-    )
+    if row < outerlength:
+        raise ValueError(
+            "index out of range in compiled CUDA code (awkward_IndexedArray_simplify)"
+        )
+    return None
 
 
 # filters an indexed array by collecting all valid (non-negative) indices into a carry array
 def awkward_IndexedArray_flatten_nextcarry(
     tocarry: cp.ndarray, fromindex: cp.ndarray, lenindex: int, lencontent: int
 ) -> None:
+    import awkward._connect.cuda as ak_cuda
+
+    kernel_name = "awkward_IndexedArray_flatten_nextcarry"
     fromindex = fromindex[:lenindex]
     index_dtype = fromindex.dtype
 
-    has_error = cp.zeros(1, index_dtype)
+    # lencontent rides in a device array: capturing the Python int would make
+    # cuda.compute JIT a new kernel for every distinct content length.
+    bound = cp.full(1, lencontent, dtype=cp.int64)
     num_selected = cp.empty(1, index_dtype)
+    error_word, error_value = _async_error_slot(kernel_name, ["index out of range"])
+    synchronous = error_word is None
+    if synchronous:
+        error_word = cp.full(1, ak_cuda.NO_ERROR, dtype=cp.uint64)
+        error_value = cp.zeros(1, dtype=cp.uint64)
 
     def cond(j):
-        if j >= lencontent:
-            # set has_error flag to True
-            has_error[0] = np.int64(1)
+        if j >= bound[0]:
+            # Reported at the next synchronize_cuda(), like raw CUDA kernels.
+            # Out-of-range entries are not selected (as before), so tocarry is
+            # never written past the number of in-range entries.
+            _atomic_umin_u64(error_word, error_value[0])
             return False
         # keep index in tocarry if True
         return j >= 0
@@ -4218,10 +4361,8 @@ def awkward_IndexedArray_flatten_nextcarry(
         num_items=lenindex,
     )
 
-    if int(has_error[0]) != 0:
-        raise ValueError(
-            "index out of range in compiled CUDA code (awkward_IndexedArray_flatten_nextcarry)"
-        )
+    if synchronous and int(error_word[0]) != ak_cuda.NO_ERROR:
+        raise ValueError(f"index out of range in compiled CUDA code ({kernel_name})")
 
 
 # Copies `length` values from fromindex into toindex starting at toindexoffset,
@@ -4318,145 +4459,6 @@ def awkward_UnionArray_filltags_const(totags, totagsoffset, length, base):
     )
 
 
-# THIS KERNEL IS NOT USED (just for archive)
-# Computes the total number of output elements when flattening a UnionArray.
-# For each element i: adds offsetsraws[fromtags[i]][fromindex[i]+1]
-#                              - offsetsraws[fromtags[i]][fromindex[i]]
-# to the total.  offsetsraws is a Python list of per-content offset GPU arrays.
-# Stores the result in total_length[0].
-#
-# Example: fromtags=[0,1,0], fromindex=[0,0,1], length=3
-#   offsetsraws[0]=[0,3,5], offsetsraws[1]=[0,2]
-#   sizes: [3-0, 2-0, 5-3] = [3, 2, 2] → total_length[0] = 7
-def awkward_UnionArray_flatten_length(
-    total_length, fromtags, fromindex, length, offsetsraws
-):
-    if length == 0:
-        total_length[0] = 0
-        return
-    tags = fromtags[:length]
-    idxs = fromindex[:length]
-
-    type_starts = cp.array(
-        [0]
-        + [sum(len(o) for o in offsetsraws[: k + 1]) for k in range(len(offsetsraws))],
-        dtype=cp.int64,
-    )
-    all_offsets = cp.concatenate(offsetsraws)
-
-    flat_idx = type_starts[tags] + idxs
-    sizes = all_offsets[flat_idx + 1] - all_offsets[flat_idx]
-    total_length[0] = int(cp.sum(sizes))
-
-
-# THIS KERNEL IS NOT USED (just for archive)
-# Flattens a UnionArray, combining all sublists into a flat output.
-# Writes tooffsets (length+1), totags (total_length), and toindex (total_length).
-# offsetsraws is a Python list of per-content offset GPU arrays.
-#
-# For each element i:
-#   tag = fromtags[i], idx = fromindex[i]
-#   start = offsetsraws[tag][idx], stop = offsetsraws[tag][idx+1]
-#   tooffsets[i+1] = tooffsets[i] + (stop - start)
-#   for j in [start, stop): totags[k] = tag, toindex[k] = j
-#
-# Example: fromtags=[0,1], fromindex=[0,0], offsetsraws[0]=[0,3], offsetsraws[1]=[0,2]
-#   tooffsets=[0,3,5], totags=[0,0,0,1,1], toindex=[0,1,2,0,1]
-def awkward_UnionArray_flatten_combine(
-    totags, toindex, tooffsets, fromtags, fromindex, length, offsetsraws
-):
-    tooffsets[0] = 0
-    if length == 0:
-        return
-    if len(offsetsraws) == 2:
-        offsets0, offsets1 = offsetsraws[0], offsetsraws[1]
-
-        # Phase 1: compute per-element sublist sizes → inclusive scan → tooffsets
-        sizes = cp.empty(length, dtype=tooffsets.dtype)
-
-        def compute_size(i):
-            j = fromindex.dtype.type(fromindex[i])
-            if fromtags[i] == fromtags.dtype.type(0):
-                return offsets0.dtype.type(offsets0[j + 1] - offsets0[j])
-            return offsets1.dtype.type(offsets1[j + 1] - offsets1[j])
-
-        unary_transform(
-            d_in=CountingIterator(fromindex.dtype.type(0)),
-            d_out=sizes,
-            op=compute_size,
-            num_items=length,
-        )
-        inclusive_scan(
-            d_in=sizes,
-            d_out=tooffsets[1 : length + 1],
-            op=OpKind.PLUS,
-            init_value=None,
-            num_items=length,
-        )
-
-        total_len = int(tooffsets[length])
-        if total_len == 0:
-            return
-
-        # Phase 2: binary-search each output position back to its parent row,
-        # then write totags/toindex — no flat_pos or parent_ids temporaries
-        def fill_out(q):
-            lo = tooffsets.dtype.type(0)
-            hi = tooffsets.dtype.type(length - 1)
-            while lo < hi:
-                mid = (lo + hi + tooffsets.dtype.type(1)) >> tooffsets.dtype.type(1)
-                if tooffsets[mid] <= q:
-                    lo = mid
-                else:
-                    hi = mid - tooffsets.dtype.type(1)
-            i = lo
-            j = fromindex.dtype.type(fromindex[i])
-            local_offset = q - tooffsets[i]
-            totags[q] = fromtags[i]
-            if fromtags[i] == fromtags.dtype.type(0):
-                toindex[q] = offsets0.dtype.type(offsets0[j]) + local_offset
-            else:
-                toindex[q] = offsets1.dtype.type(offsets1[j]) + local_offset
-            return tooffsets.dtype.type(0)
-
-        unary_transform(
-            d_in=CountingIterator(tooffsets.dtype.type(0)),
-            d_out=DiscardIterator(),
-            op=fill_out,
-            num_items=total_len,
-        )
-    else:
-        tags = fromtags[:length]
-        idxs = fromindex[:length]
-        sizes = cp.zeros(length, dtype=tooffsets.dtype)
-        global_start = cp.zeros(length, dtype=tooffsets.dtype)
-        for k, offsets_k in enumerate(offsetsraws):
-            pos = cp.where(tags == k)[0]
-            if pos.size > 0:
-                local_idxs = idxs[pos]
-                starts = offsets_k[local_idxs]
-                sizes[pos] = offsets_k[local_idxs + 1] - starts
-                global_start[pos] = starts
-        inclusive_scan(
-            d_in=sizes,
-            d_out=tooffsets[1 : length + 1],
-            op=OpKind.PLUS,
-            init_value=None,
-            num_items=length,
-        )
-        total_len = int(tooffsets[length])
-        if total_len == 0:
-            return
-        flat_pos = cp.arange(total_len, dtype=tooffsets.dtype)
-        parent_ids = (
-            cp.searchsorted(tooffsets[: length + 1], flat_pos, side="right") - 1
-        )
-        totags[:total_len] = tags[parent_ids].astype(totags.dtype, copy=False)
-        toindex[:total_len] = (
-            global_start[parent_ids] + flat_pos - tooffsets[parent_ids]
-        ).astype(toindex.dtype, copy=False)
-
-
 # Filters fromindex by fromtags == which, scattering matching entries compactly
 # into tocarry, and writing the count into lenout[0].
 #
@@ -4543,12 +4545,17 @@ def awkward_UnionArray_simplify(
     if length == 0:
         return
 
+    # (towhich, innerwhich, outerwhich, base) ride in a device array: `base` is
+    # a content length, so capturing these as ints would JIT a new kernel per
+    # distinct value.
+    params = _int64_device_params(towhich, innerwhich, outerwhich, base)
+
     def transform(i):
-        if outertags[i] == outertags.dtype.type(outerwhich):
+        if outertags[i] == outertags.dtype.type(params[2]):
             j = outerindex.dtype.type(outerindex[i])
-            if innertags[j] == innertags.dtype.type(innerwhich):
-                totags[i] = towhich
-                toindex[i] = innerindex[j] + base
+            if innertags[j] == innertags.dtype.type(params[1]):
+                totags[i] = totags.dtype.type(params[0])
+                toindex[i] = toindex.dtype.type(innerindex[j] + params[3])
         return outerindex.dtype.type(0)
 
     unary_transform(
@@ -4711,22 +4718,73 @@ def awkward_UnionArray_validity(tags, index, length, numcontents, lencontents):
     )
 
 
+def awkward_RegularArray_reduce_local_nextparents_64(nextparents, size, length):
+    from awkward._connect.cuda import _regulararray
+
+    return _regulararray.local_parents(nextparents, size, length)
+
+
+def awkward_RegularArray_combinations_64(
+    tocarry, toindex, fromindex, n, replacement, size, length
+):
+    from awkward._connect.cuda import _regulararray
+
+    return _regulararray.combinations(
+        tocarry, toindex, fromindex, n, replacement, size, length
+    )
+
+
+# CPU-compatible ListArray kernel; see kernel-specification.yml.
+def awkward_ListArray_getitem_jagged_apply(
+    tooffsets,
+    tocarry,
+    slicestarts,
+    slicestops,
+    sliceouterlen,
+    sliceindex,
+    sliceinnerlen,
+    fromstarts,
+    fromstops,
+    contentlen,
+):
+    from awkward._connect.cuda import _listarray
+
+    return _listarray.jagged_apply(
+        tooffsets,
+        tocarry,
+        slicestarts,
+        slicestops,
+        sliceouterlen,
+        sliceindex,
+        sliceinnerlen,
+        fromstarts,
+        fromstops,
+        contentlen,
+    )
+
+
+# CPU-compatible ListArray kernel; see kernel-specification.yml.
+def awkward_ListArray_getitem_jagged_shrink(
+    tocarry, tosmalloffsets, tolargeoffsets, slicestarts, slicestops, length, missing
+):
+    from awkward._connect.cuda import _listarray
+
+    return _listarray.jagged_shrink(
+        tocarry,
+        tosmalloffsets,
+        tolargeoffsets,
+        slicestarts,
+        slicestops,
+        length,
+        missing,
+    )
+
+
 def awkward_ListOffsetArray_reduce_nonlocal_outstartsstops_64(
     outstarts, outstops, distincts, lendistincts, outlength
 ):
-    if outlength == 0:
-        return
-    if lendistincts == 0:
-        outstarts[:outlength] = 0
-        outstops[:outlength] = 0
-        return
+    from awkward._connect.cuda import _listoffsetarray
 
-    maxcount = lendistincts // outlength
-    starts = cp.arange(outlength, dtype=cp.int64) * maxcount
-    # Stops extend to the last present slot, not the number of present slots:
-    # holes within a group must retain their coordinates, as in the reference.
-    columns = cp.arange(1, maxcount + 1, dtype=cp.int64)
-    present = distincts[:lendistincts].reshape(outlength, maxcount) != -1
-    last = cp.max(cp.where(present, columns, 0), axis=1)
-    outstarts[:outlength] = starts
-    outstops[:outlength] = starts + last
+    return _listoffsetarray.nonlocal_ranges(
+        outstarts, outstops, distincts, lendistincts, outlength
+    )

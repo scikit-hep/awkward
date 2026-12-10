@@ -3,7 +3,7 @@ ci:
   autofix_commit_msg: "style: pre-commit fixes"
   autoupdate_schedule: monthly
 
-exclude: ^(docs|studies|tests/samples|src/awkward/_typeparser/generated_parser.py)
+exclude: ^(docs(?!/_ext/)|studies|tests/samples|src/awkward/_typeparser/generated_parser.py)
 repos:
 - repo: https://github.com/pre-commit/pre-commit-hooks
   rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c  # frozen: v6.0.0
@@ -20,7 +20,7 @@ repos:
   - id: trailing-whitespace
   - id: name-tests-test
     args: ["--pytest-test-first"]
-    exclude: ^tests/properties/
+    exclude: ^(tests/properties/|docs/_ext/tests/strategies\.py$)
 
 - repo: https://github.com/cheshirekow/cmake-format-precommit
   rev: e2c2116d86a80e72e7146a06e68b7c228afc6319  # frozen: v0.6.13
@@ -29,7 +29,7 @@ repos:
     additional_dependencies: [pyyaml]
 
 - repo: https://github.com/astral-sh/ruff-pre-commit
-  rev: f12be1ebaa5351c1fc76472de98db2c3446c8253  # frozen: v0.16.10
+  rev: 25bcf95026b96e2dd3c0aec3090c3d6ef6ca2e6c  # frozen: v0.17.3
   hooks:
   - id: ruff-check
     args: ["--fix", "--show-fixes"]
@@ -39,7 +39,7 @@ repos:
   rev: 57b21406f092110c18776e39b0bda50d37c945c8  # frozen: v2.4.3
   hooks:
   - id: codespell
-    args: ["-L", "ue,subjet,parms,fo,numer,thre,nin,nout"]
+    args: ["-L", "ue,subjet,parms,fo,numer,thre,nin,nout,astroid"]
 
 - repo: local
   hooks:
@@ -64,26 +64,26 @@ repos:
     files: ^tests/
 
 - repo: https://github.com/python-jsonschema/check-jsonschema
-  rev: 4f85d46a92dc17713078e5de73f8a13190edf6fc  # frozen: 0.38.2
+  rev: 39478bf2c099a58683d3f1aedf675105318b078d  # frozen: 0.39.0
   hooks:
     - id: check-github-workflows
       args: ["--verbose"]
 
 - repo: https://github.com/pre-commit/mirrors-mypy
-  rev: 2834ec6639549dd6796205c8f011dedcd587288b  # frozen: v2.4.0
+  rev: ad26ebfa797fcb9b8f83275937c1c1d6e126719c  # frozen: v2.4.1
   hooks:
     - id: mypy
       files: src
       additional_dependencies:
-        - numpy>=1.24
+        - numpy>=2.0.0
 
 - repo: https://github.com/abravalheri/validate-pyproject
-  rev: 17e12779811926f000bdfa1795f9e3735dd71ac3  # frozen: 0.26
+  rev: 82d21874c3242e4dc27bb47641c996902ef64eef  # frozen: v0.27
   hooks:
     - id: validate-pyproject
 
 - repo: https://github.com/zizmorcore/zizmor-pre-commit
-  rev: fa412071e4f5d44d44f9e365f4676f9df92456a2  # frozen: v1.30.1
+  rev: c92afdf2c6ca336aaa8f39e2bd8d48f62dbd8e1f  # frozen: v1.31.1
   hooks:
     - id: zizmor
       args: [--persona=pedantic]
