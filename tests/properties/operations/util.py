@@ -66,7 +66,8 @@ def merges_out_of_range_temporal_value(a: ak.Array) -> bool:
     `ak.flatten(axis=None)` and `ak.ravel` merge the leaves they
     collect, and merging temporal leaves of one family converts every
     value to the unit the merge takes — the greatest common divisor of
-    the steps present. A value of magnitude above `(2**63 - 1) // f`,
+    the steps present, as long as every step is under `2**63` of the
+    finest unit present. A value of magnitude above `(2**63 - 1) // f`,
     with `f` its leaf's conversion factor, has no `int64`
     representation in that unit, and awkward refuses the merge with
     `ValueError` rather than leave NumPy to raise `OverflowError`
@@ -76,14 +77,17 @@ def merges_out_of_range_temporal_value(a: ak.Array) -> bool:
     Every value in each temporal leaf's buffer counts, reachable or
     not, and a family holding a unit with no constant factor — a
     calendar unit (month, year) or the deprecated generic unit —
-    counts whole: both over-match, which costs only coverage. `NaT`
-    always converts, so it never counts.
+    counts whole: both over-match, which costs only coverage. So does
+    a family with a step of `2**63` or more of its finest unit: NumPy's
+    common unit then wraps, and depends on the order of the leaves.
+    `NaT` always converts, so it never counts.
     """
     steps: dict[str, list[tuple[int, np.ndarray]]] = {
         "datetime64": [],
         "timedelta64": [],
     }
     leaf_counts = dict.fromkeys(steps, 0)
+    finest_unit = dict.fromkeys(steps, math.inf)
     without_factor = set()
     stack = [a.layout]
     while stack:
@@ -106,6 +110,7 @@ def merges_out_of_range_temporal_value(a: ak.Array) -> bool:
             else:
                 data = np.asarray(node.data).ravel().view(np.int64)
                 steps[kind].append((int(multiplier or "1") * attoseconds, data))
+                finest_unit[kind] = min(finest_unit[kind], attoseconds)
         elif not node.is_unknown:
             stack.append(node.content)
 
@@ -114,6 +119,8 @@ def merges_out_of_range_temporal_value(a: ak.Array) -> bool:
         if leaf_counts[kind] < 2:
             continue
         if kind in without_factor:
+            return True
+        if any(step // finest_unit[kind] >= 2**63 for step, _ in family):
             return True
         merged = math.gcd(*(step for step, _ in family))
         for step, data in family:

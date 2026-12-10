@@ -58,9 +58,7 @@ if TYPE_CHECKING:
 np = NumpyMetadata.instance()
 numpy = Numpy.instance()
 
-# Every linear datetime64/timedelta64 unit, as an exact number of attoseconds.
-# The calendar units (month, year) are absent: their length varies, so no
-# constant factor converts them to a linear unit.
+# Linear time units in attoseconds
 _ATTOSECONDS_PER_TIME_UNIT: Final = {
     "as": 1,
     "fs": 10**3,
@@ -75,97 +73,105 @@ _ATTOSECONDS_PER_TIME_UNIT: Final = {
     "W": 604800 * 10**18,
 }
 
+# Calendar time units in months
+_MONTHS_PER_TIME_UNIT: Final = {"M": 1, "Y": 12}
 
-def _linear_time_step(dtype: np.dtype) -> int | None:
-    """One step of a temporal `dtype`, in attoseconds, or None if it has none.
+_NAT: Final = -(2**63)
 
-    A dtype that is neither datetime64 nor timedelta64, one in a calendar
-    unit (month, year), and one in the deprecated generic unit all give
-    None: none of them converts to another unit by a constant factor.
+
+def _temporal_merge_bounds(
+    dtype: np.dtype, merged_dtype: np.dtype
+) -> tuple[int, int] | None:
+    """Return the lowest and highest values of dtype that fit in merged_dtype.
+
+    None means that every value fits or that the units have no fixed ratio.
     """
-    if not (
-        np.issubdtype(dtype, np.datetime64) or np.issubdtype(dtype, np.timedelta64)
-    ):
-        return None
-    unit, step = np.datetime_data(dtype)
-    attoseconds = _ATTOSECONDS_PER_TIME_UNIT.get(unit)
-    return None if attoseconds is None else step * attoseconds
+    unit, count = np.datetime_data(dtype)
+    merged_unit, merged_count = np.datetime_data(merged_dtype)
+    edge = 2**63 - 1
+
+    if dtype.kind == "M" and unit in _MONTHS_PER_TIME_UNIT:
+        # NumPy turns a year or month date into the base unit of the merged
+        # dtype before it divides by the multiplier. Weeks go through days.
+        base = np.dtype(f"M8[{'D' if merged_unit == 'W' else merged_unit}]")
+        highest = numpy.astype(numpy.asarray(edge, dtype=base), dtype)
+        lowest = numpy.astype(numpy.asarray(-edge, dtype=base), dtype)
+        try:
+            back = int(numpy.astype(numpy.astype(lowest, base), np.int64))
+        except OverflowError:
+            back = None
+        highest = int(numpy.astype(highest, np.int64))
+        lowest = int(numpy.astype(lowest, np.int64))
+        # The cast rounds down so the lowest value can start before the edge
+        if back != -edge:
+            lowest += 1
+        return lowest, highest
+
+    for steps in (_ATTOSECONDS_PER_TIME_UNIT, _MONTHS_PER_TIME_UNIT):
+        if unit in steps and merged_unit in steps:
+            step = count * steps[unit]
+            merged_step = merged_count * steps[merged_unit]
+            if step <= merged_step:
+                return None
+            # The merged step does not always divide the step so the
+            # bound is worked out without the ratio
+            limit = edge * merged_step // step
+            return -limit, limit
+    return None
 
 
 def _check_temporal_merge_range(arrays: Sequence[ArrayLike], nplike: NumpyLike) -> None:
-    """Raise if merging `arrays` would put a temporal value out of range.
+    """Raise if merging arrays would push a temporal value out of range.
 
-    Temporal leaves of one family merge by converting every value to the
-    unit of the merged array, and a value whose magnitude exceeds
-    `(2**63 - 1) // factor`, for that leaf's conversion `factor`, has no
-    int64 representation in that unit. NumPy 2.5.0 and later raise
-    `OverflowError` from the cast, and earlier versions wrap the value
-    around silently, so the range is checked here to give one documented
-    error on every supported version.
-
-    Only the values decide: the same pair of dtypes merges or does not,
-    depending on what the arrays hold. A pair of units whose conversion
-    factor NumPy itself refuses (#4278) is left to the merge, which still
-    raises NumPy's `OverflowError` for it.
-
-    Reading values that the merge itself would not read is worse than
-    the missed diagnostic, so unknown, placeholder, and unmaterialized
-    virtual data go unchecked.
+    NumPy 2.5 and later raise OverflowError for most of these and older
+    versions wrap the value. Checking here gives one ValueError on every
+    supported version. Data that is not known or not loaded is skipped.
     """
     if not nplike.known_data:
         return
 
-    dtypes = {array.dtype for array in arrays}
-    if len(dtypes) < 2:
+    dtypes = [array.dtype for array in arrays]
+    if len(set(dtypes)) < 2 or not any(dtype.kind in "mM" for dtype in dtypes):
         return
     try:
+        # Keep the order since concat promotes in order and unit
+        # multipliers can promote differently in another order
         merged_dtype = np.result_type(*dtypes)
     except Exception:
-        # These dtypes have no common type at all; let the merge say so.
+        # No common type so the merge itself will raise
         return
-    merged_step = _linear_time_step(merged_dtype)
-    if merged_step is None:
+    if merged_dtype.kind not in "mM":
         return
 
     for array in arrays:
-        # A placeholder holds no values, and `concat` builds the merge of
-        # an unmaterialized virtual array without materializing it, so
-        # checking one here would force the very read the merge avoids.
+        if array.dtype == merged_dtype or array.dtype.kind != merged_dtype.kind:
+            continue
+        # Do not load data that the merge would not load
         if isinstance(array, PlaceholderArray) or (
             isinstance(array, VirtualNDArray) and not array.is_materialized
         ):
             continue
-        step = _linear_time_step(array.dtype)
-        # A step no coarser than the merged one converts by a factor of 1,
-        # leaving every value in range; `<=` rather than `==` also keeps
-        # `limit` below int64, so building the bounds cannot overflow.
-        if step is None or step <= merged_step:
+        bounds = _temporal_merge_bounds(array.dtype, merged_dtype)
+        if bounds is None or array.size == 0:
             continue
-        # `(2**63 - 1) // (step // merged_step)`, but without the division:
-        # `merged_step` does not always divide `step` (NumPy's common
-        # divisor is not the exact greatest one for some unit multipliers),
-        # and truncating the factor would loosen the bound.
-        limit = (2**63 - 1) * merged_step // step
-        # The bounds are built in the array's own temporal dtype so that
-        # the comparison runs there too: `NaT` is unordered, so it fails
-        # both tests and needs no mask. Comparing an int64 view instead
-        # would take `NaT`, which is int64's minimum, for a value far
-        # below the lower bound.
-        lowest = nplike.asarray(-limit, dtype=array.dtype)
-        highest = nplike.asarray(limit, dtype=array.dtype)
-        out_of_range = nplike.logical_or(array < lowest, array > highest)
+        lowest, highest = bounds
+        # Raw int64 values are much faster to scan than datetime values
+        values = nplike.astype(array, np.int64)
+        if nplike.max(values) <= highest and nplike.min(values) >= lowest:
+            continue
+        # NaT is the smallest int64 and is never out of range
+        out_of_range = nplike.logical_or(
+            values > highest,
+            nplike.logical_and(values < lowest, values != _NAT),
+        )
         if not nplike.any(out_of_range):
             continue
-        positions = nplike.nonzero(out_of_range)
-        position = positions[0][0]
-        # Reported as plain integers, in units of the dtype named beside
-        # them: printing a temporal scalar scales it by the dtype's unit
-        # multiplier, which overflows for the values that get here.
-        value = int(nplike.astype(array[position : position + 1], np.int64)[0])
+        # Plain integers since printing these values through the dtype overflows
+        value = int(values[nplike.nonzero(out_of_range)[0][0]])
         raise ValueError(
             f"cannot merge {array.dtype} with {merged_dtype}: the merged array "
             f"takes the unit {merged_dtype}, which cannot represent {value}; "
-            f"only {array.dtype} values from {-limit} to {limit} fit. Cast "
+            f"only {array.dtype} values from {lowest} to {highest} fit. Cast "
             f"the leaves to one unit with ak.values_astype to merge them."
         )
 

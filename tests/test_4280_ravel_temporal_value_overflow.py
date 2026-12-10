@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import itertools
+from functools import partial
+
 import numpy as np
 import pytest
 
 import awkward as ak
+from awkward._nplikes.numpy import Numpy
+from awkward.contents.numpyarray import _check_temporal_merge_range
 
 # ak.ravel, ak.flatten(axis=None), and axis=None reductions merge the leaves they
 # collect, and merging temporal leaves of one family converts every value to the
@@ -162,30 +167,110 @@ def test_bound_is_exact_when_the_merged_step_does_not_divide_the_step():
             ak.ravel(record_of(np.array([value], coarse), np.array([0], fine)))
 
 
-def test_neighbouring_merge_failures_are_unchanged():
-    # The range check hands back every pair whose merged dtype it cannot
-    # determine, so the failures tracked in #4278 and #4261 keep the errors
-    # they had. The known-issue predicates of the property tests rely on it.
+@pytest.mark.parametrize(
+    "arrays",
+    [
+        # #4278 where NumPy refuses the unit factor itself
+        [np.array([1], "m8[as]"), np.array(["NaT"], "m8[m]")],
+        # No common type at all
+        [np.array([1.0]), np.array([1], "m8[ms]")],
+        [np.array([1], "m8[ms]"), np.array([1], "m8[M]")],
+    ],
+)
+def test_range_check_leaves_other_merge_failures_to_the_merge(arrays):
+    # The check has nothing to say here so the merge reports its own error
+    assert _check_temporal_merge_range(arrays, Numpy.instance()) is None
 
-    # #4278: a unit factor NumPy refuses, before any value is converted.
-    # The branch must hold a value: since #4303 an empty one contributes no
-    # part to the merge, leaving nothing for the factor to be computed from.
-    with pytest.raises(OverflowError):
-        ak.flatten(
-            union_of(np.array([1], "m8[as]"), np.array(["NaT"], "m8[m]")), axis=None
-        )
 
-    # #4261: leaves of families that do not promote.
-    with pytest.raises(AssertionError):
-        ak.flatten(ak.Array([{"x": 1, "y": "s"}]), axis=None)
-    with pytest.raises(AttributeError):
-        ak.flatten(ak.Array([{"x": "s", "y": 1}]), axis=None)
-    # NumPy's DTypePromotionError, a TypeError on every supported version.
-    with pytest.raises(TypeError):
-        ak.ravel(record_of(np.array([1.0]), np.array([1], "m8[ms]")))
-    # A nonlinear unit pair, which has no conversion factor at all.
-    with pytest.raises(TypeError):
-        ak.ravel(record_of(np.array([1], "m8[ms]"), np.array([1], "m8[M]")))
+@pytest.mark.parametrize(
+    "order", list(itertools.permutations(["m8[7D]", "m8[100000W]", "m8[100000ns]"]))
+)
+@pytest.mark.parametrize("operation", [ak.ravel, partial(ak.flatten, axis=None)])
+def test_merged_unit_follows_the_leaf_order(order, operation):
+    # NumPy promotes these multipliers to 100000ns in some orders and to 32ns
+    # in others. The check has to use the same order as the merge.
+    values = {"m8[7D]": 1_000_000, "m8[100000W]": 0, "m8[100000ns]": 0}
+    array = ak.Array(
+        {str(i): np.array([values[dtype]], dtype) for i, dtype in enumerate(order)}
+    )
+    merged_dtype = np.result_type(*order)
+    if merged_dtype == np.dtype("m8[100000ns]"):
+        result = operation(array)
+        assert result.layout.dtype == merged_dtype
+        assert result.to_numpy().view(np.int64).tolist() == [
+            6048000000000000 if dtype == "m8[7D]" else 0 for dtype in order
+        ]
+    else:
+        assert merged_dtype == np.dtype("m8[32ns]")
+        with pytest.raises(ValueError, match="with timedelta64\\[32ns\\]"):
+            operation(array)
+
+
+@pytest.mark.parametrize("operation", [ak.ravel, partial(ak.flatten, axis=None)])
+def test_calendar_years_with_nanoseconds(operation):
+    # Nanoseconds reach from 1677-09-21 to 2262-04-11 so whole years run from
+    # 1678 to 2262. NumPy wraps the others without an error on every version.
+    for years in (292, -292):
+        array = record_of(np.array([years], "M8[Y]"), np.array([0], "M8[ns]"))
+        expected = np.array([years], "M8[Y]").astype("M8[ns]").view(np.int64)
+        assert operation(array).to_numpy().view(np.int64).tolist() == [
+            expected[0],
+            0,
+        ]
+    for years in (293, -293, 300):
+        array = record_of(np.array([years], "M8[Y]"), np.array([0], "M8[ns]"))
+        with pytest.raises(ValueError, match="from -292 to 292 fit"):
+            operation(array)
+
+
+def test_calendar_months_with_nanoseconds():
+    # 2262-04 is month 3507 after 1970-01 and 1677-10 is month -3507
+    for months in (3507, -3507):
+        array = union_of(np.array([months], "M8[M]"), np.array([0], "M8[ns]"))
+        ak.ravel(array)
+    for months in (3508, -3508):
+        array = union_of(np.array([months], "M8[M]"), np.array([0], "M8[ns]"))
+        with pytest.raises(ValueError, match="from -3507 to 3507 fit"):
+            ak.ravel(array)
+
+
+def test_calendar_years_use_the_base_unit_of_a_multiplier():
+    # NumPy turns years into hours before it divides by 2 so the bound comes
+    # from hours and not from 2h steps
+    limit = 1052197288656939
+    at_bound = record_of(np.array([limit], "M8[Y]"), np.array([0], "M8[2h]"))
+    expected = np.array([limit], "M8[Y]").astype("M8[2h]").view(np.int64)
+    assert ak.ravel(at_bound).to_numpy().view(np.int64).tolist() == [expected[0], 0]
+
+    beyond = record_of(np.array([limit + 1], "M8[Y]"), np.array([0], "M8[2h]"))
+    with pytest.raises(ValueError, match=f"cannot represent {limit + 1}"):
+        ak.ravel(beyond)
+
+
+@pytest.mark.parametrize("kind", ["m8", "M8"])
+def test_years_with_months(kind):
+    # One year is 12 months so the limit is the int64 range over 12
+    limit = (2**63 - 1) // 12
+    at_bound = union_of(
+        np.array([limit, -limit], f"{kind}[Y]"), np.array([0], f"{kind}[M]")
+    )
+    assert ak.ravel(at_bound).to_numpy().view(np.int64).tolist() == [
+        limit * 12,
+        -limit * 12,
+        0,
+    ]
+    for value in (limit + 1, -limit - 1):
+        beyond = union_of(np.array([value], f"{kind}[Y]"), np.array([0], f"{kind}[M]"))
+        with pytest.raises(ValueError, match=f"from {-limit} to {limit} fit"):
+            ak.ravel(beyond)
+
+
+def test_not_a_time_in_a_calendar_leaf():
+    array = record_of(
+        np.array(["NaT", 292, -292], "M8[Y]"), np.array([0, 0, 0], "M8[ns]")
+    )
+    merged = ak.ravel(array).to_numpy()
+    assert np.isnat(merged).tolist() == [True, False, False, False, False, False]
 
 
 def test_reductions_with_axis_none_are_refused_before_the_merge():
