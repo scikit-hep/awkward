@@ -10,7 +10,6 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 import awkward as ak
-from tests.properties.operations import known_issues
 
 pytest.importorskip("pyarrow.parquet")
 
@@ -95,18 +94,6 @@ def _nodes_writable(layout: ak.contents.Content) -> bool:
     return True
 
 
-def has_issues(a: ak.Array) -> bool:
-    """Arrays affected by a known issue in the conversion.
-
-    One function per known issue, each named after the issue whose
-    released fix deletes it; with all of them gone the test filters
-    reduce to `parquet_writable`.
-    """
-    if known_issues.has_issue_4221(a):
-        return True
-    return False
-
-
 @no_deadline
 @given(
     a=st_ak.constructors.arrays(
@@ -122,7 +109,7 @@ def has_issues(a: ak.Array) -> bool:
         allow_byte_masked=False,
         allow_bit_masked=False,
         allow_unmasked=False,
-    ).filter(lambda a: parquet_writable(a) and not has_issues(a))
+    ).filter(parquet_writable)
 )
 def test_roundtrip(a: ak.Array) -> None:
     """`to_parquet` followed by `from_parquet` reconstructs the array."""
@@ -143,7 +130,7 @@ def test_roundtrip(a: ak.Array) -> None:
         # not supported")
         allow_regular=False,
         allow_union=False,
-    ).filter(lambda a: parquet_writable(a) and not has_issues(a))
+    ).filter(parquet_writable)
 )
 def test_roundtrip_masked(a: ak.Array) -> None:
     """Option-type arrays roundtrip through nullable parquet columns.

@@ -861,6 +861,13 @@ class IndexedArray(IndexedMeta[Content], Content):
             # every masked value is self._content[0], unless self._content.length == 0.
             # In that case, don't call self._content[index]; it's empty anyway.
             next = self._content
+            if length != 0 and not isinstance(next, ak.contents.EmptyArray):
+                # Every value is masked, but the content must still have `length`
+                # values behind the mask: repeat a placeholder value `length` times.
+                next = next.form.length_one_array(backend=self._backend)._carry(
+                    ak.index.Index64.zeros(length, nplike=self._backend.nplike),
+                    False,
+                )
             next2 = next.copy(
                 parameters=parameters_union(next._parameters, self._parameters)
             )
