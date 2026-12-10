@@ -10444,6 +10444,36 @@
           "outputs": {
             "toadvanced": [0,0,0,0,1,2,2,3,3,3]
           }
+        },
+        {
+          "error": false,
+          "message": "",
+          "inputs": {
+            "fromadvanced": [
+              6,
+              7,
+              8
+            ],
+            "fromoffsets": [
+              3,
+              3,
+              5,
+              6
+            ],
+            "lenstarts": 3
+          },
+          "outputs": {
+            "toadvanced": [
+              123,
+              123,
+              123,
+              7,
+              7,
+              8,
+              123,
+              123
+            ]
+          }
         }
       ]
     },
@@ -10726,6 +10756,147 @@
           },
           "outputs": {
             "tooffsets": [0,0,0,0,0]
+          }
+        },
+        {
+          "error": true,
+          "message": "offsets[i] > len(content)",
+          "inputs": {
+            "fromoffsets": [
+              0,
+              4
+            ],
+            "noneindexes": [
+              -1,
+              0
+            ],
+            "length_offsets": 2,
+            "length_indexes": 2
+          },
+          "outputs": {
+            "tooffsets": [
+              123,
+              123
+            ]
+          }
+        },
+        {
+          "error": false,
+          "message": "",
+          "inputs": {
+            "fromoffsets": [
+              1,
+              3,
+              5
+            ],
+            "noneindexes": [
+              -1,
+              0,
+              -1,
+              2,
+              -1
+            ],
+            "length_offsets": 3,
+            "length_indexes": 5
+          },
+          "outputs": {
+            "tooffsets": [
+              0,
+              1,
+              2
+            ]
+          }
+        },
+        {
+          "error": false,
+          "message": "",
+          "inputs": {
+            "fromoffsets": [
+              0,
+              2,
+              2,
+              5
+            ],
+            "noneindexes": [
+              -1,
+              0,
+              -1,
+              2,
+              -1
+            ],
+            "length_offsets": 4,
+            "length_indexes": 5
+          },
+          "outputs": {
+            "tooffsets": [
+              0,
+              1,
+              1,
+              2
+            ]
+          }
+        },
+        {
+          "error": false,
+          "message": "",
+          "inputs": {
+            "fromoffsets": [
+              2,
+              1,
+              3
+            ],
+            "noneindexes": [
+              -1,
+              0,
+              -1
+            ],
+            "length_offsets": 3,
+            "length_indexes": 3
+          },
+          "outputs": {
+            "tooffsets": [
+              1,
+              0,
+              1
+            ]
+          }
+        },
+        {
+          "error": false,
+          "message": "",
+          "inputs": {
+            "fromoffsets": [
+              0
+            ],
+            "noneindexes": [],
+            "length_offsets": 1,
+            "length_indexes": 0
+          },
+          "outputs": {
+            "tooffsets": [
+              0
+            ]
+          }
+        },
+        {
+          "error": false,
+          "message": "",
+          "inputs": {
+            "fromoffsets": [
+              3
+            ],
+            "noneindexes": [
+              0,
+              -1,
+              1
+            ],
+            "length_offsets": 1,
+            "length_indexes": 3
+          },
+          "outputs": {
+            "tooffsets": [
+              2
+            ]
           }
         }
       ]
@@ -11069,6 +11240,31 @@
           "outputs": {
             "tooffsets": [5,5,6,10]
           }
+        },
+        {
+          "error": false,
+          "message": "",
+          "inputs": {
+            "outeroffsets": [
+              1,
+              1,
+              3
+            ],
+            "outeroffsetslen": 3,
+            "inneroffsets": [
+              2,
+              4,
+              7,
+              9
+            ]
+          },
+          "outputs": {
+            "tooffsets": [
+              4,
+              4,
+              9
+            ]
+          }
         }
       ]
     },
@@ -11185,6 +11381,110 @@
           "outputs": {
             "size": [5]
           }
+        },
+        {
+          "error": true,
+          "message": "offsets must be monotonically increasing",
+          "inputs": {
+            "fromoffsets": [
+              4,
+              3,
+              2
+            ],
+            "offsetslength": 3
+          },
+          "outputs": {
+            "size": [
+              -1
+            ]
+          }
+        },
+        {
+          "error": true,
+          "message": "cannot convert to RegularArray because subarray lengths are not regular",
+          "inputs": {
+            "fromoffsets": [
+              0,
+              2,
+              5,
+              4
+            ],
+            "offsetslength": 4
+          },
+          "outputs": {
+            "size": [
+              2
+            ]
+          }
+        },
+        {
+          "error": true,
+          "message": "offsets must be monotonically increasing",
+          "inputs": {
+            "fromoffsets": [
+              3,
+              5,
+              4
+            ],
+            "offsetslength": 3
+          },
+          "outputs": {
+            "size": [
+              2
+            ]
+          }
+        },
+        {
+          "error": false,
+          "message": "",
+          "inputs": {
+            "fromoffsets": [
+              0,
+              0,
+              0
+            ],
+            "offsetslength": 3
+          },
+          "outputs": {
+            "size": [
+              0
+            ]
+          }
+        },
+        {
+          "error": false,
+          "message": "",
+          "inputs": {
+            "fromoffsets": [
+              2147483648,
+              2147483650,
+              2147483652
+            ],
+            "offsetslength": 3
+          },
+          "outputs": {
+            "size": [
+              2
+            ]
+          }
+        },
+        {
+          "error": false,
+          "message": "",
+          "inputs": {
+            "fromoffsets": [
+              0,
+              2,
+              4,
+              6
+            ],
+            "offsetslength": 4
+          },
+          "outputs": {
+            "size": [
+              2
+            ]
+          }
         }
       ]
     },
@@ -11274,6 +11574,93 @@
           },
           "outputs": {
             "toindex": [0,1,2,3]
+          }
+        },
+        {
+          "error": false,
+          "message": "",
+          "inputs": {
+            "fromoffsets": [
+              3,
+              3,
+              5,
+              8
+            ],
+            "fromlength": 3,
+            "target": 4
+          },
+          "outputs": {
+            "toindex": [
+              -1,
+              -1,
+              -1,
+              -1,
+              3,
+              4,
+              -1,
+              -1,
+              5,
+              6,
+              7,
+              -1
+            ]
+          }
+        },
+        {
+          "error": false,
+          "message": "",
+          "inputs": {
+            "fromoffsets": [
+              2,
+              5,
+              5
+            ],
+            "fromlength": 2,
+            "target": 0
+          },
+          "outputs": {
+            "toindex": [
+              2,
+              3,
+              4
+            ]
+          }
+        },
+        {
+          "error": false,
+          "message": "",
+          "inputs": {
+            "fromoffsets": [
+              2,
+              2,
+              2
+            ],
+            "fromlength": 2,
+            "target": 0
+          },
+          "outputs": {
+            "toindex": []
+          }
+        },
+        {
+          "error": false,
+          "message": "",
+          "inputs": {
+            "fromoffsets": [
+              0,
+              1,
+              4
+            ],
+            "fromlength": 2,
+            "target": -1
+          },
+          "outputs": {
+            "toindex": [
+              0,
+              1,
+              2,
+              3
+            ]
           }
         }
       ]
@@ -12769,6 +13156,137 @@
           "outputs": {
             "toindex": [6,4,2,0]
           }
+        },
+        {
+          "inputs": {
+            "outerindex": [
+              1,
+              -9,
+              0
+            ],
+            "innerindex": [
+              2,
+              -7,
+              1
+            ],
+            "outerlength": 3,
+            "innerlength": 3
+          },
+          "outputs": {
+            "toindex": [
+              -7,
+              -1,
+              2,
+              123,
+              123,
+              123
+            ]
+          },
+          "error": false,
+          "message": ""
+        },
+        {
+          "inputs": {
+            "outerindex": [
+              0,
+              2,
+              1
+            ],
+            "innerindex": [
+              9,
+              7
+            ],
+            "outerlength": 3,
+            "innerlength": 2
+          },
+          "outputs": {
+            "toindex": [
+              9,
+              123,
+              123,
+              123,
+              123,
+              123
+            ]
+          },
+          "error": true,
+          "message": "index out of range"
+        },
+        {
+          "inputs": {
+            "outerindex": [
+              -7,
+              1,
+              9,
+              0
+            ],
+            "innerindex": [
+              5,
+              8
+            ],
+            "outerlength": 4,
+            "innerlength": 2
+          },
+          "outputs": {
+            "toindex": [
+              -1,
+              8,
+              123,
+              123,
+              123,
+              123,
+              123
+            ]
+          },
+          "error": true,
+          "message": "index out of range"
+        },
+        {
+          "inputs": {
+            "outerindex": [
+              2,
+              0,
+              3
+            ],
+            "innerindex": [
+              4,
+              5,
+              6
+            ],
+            "outerlength": 3,
+            "innerlength": 2
+          },
+          "outputs": {
+            "toindex": [
+              123,
+              123,
+              123,
+              123,
+              123,
+              123
+            ]
+          },
+          "error": true,
+          "message": "index out of range"
+        },
+        {
+          "inputs": {
+            "outerindex": [
+              99
+            ],
+            "innerindex": [],
+            "outerlength": 0,
+            "innerlength": 0
+          },
+          "outputs": {
+            "toindex": [
+              123,
+              123,
+              123
+            ]
+          },
+          "error": false,
+          "message": ""
         }
       ]
     },
@@ -14762,6 +15280,99 @@
             "multistops": [3,4],
             "tocarry": [2,3]
           }
+        },
+        {
+          "error": false,
+          "message": "",
+          "inputs": {
+            "fromstarts": [
+              0,
+              3
+            ],
+            "fromstops": [
+              0,
+              3
+            ],
+            "singleoffsets": [
+              0,
+              1,
+              2
+            ],
+            "jaggedsize": 0,
+            "length": 2
+          },
+          "outputs": {
+            "multistarts": [],
+            "multistops": [],
+            "tocarry": []
+          }
+        },
+        {
+          "error": true,
+          "message": "cannot fit jagged slice into nested list",
+          "inputs": {
+            "fromstarts": [
+              0,
+              3
+            ],
+            "fromstops": [
+              0,
+              4
+            ],
+            "singleoffsets": [
+              0,
+              1,
+              2
+            ],
+            "jaggedsize": 0,
+            "length": 2
+          },
+          "outputs": {
+            "multistarts": [],
+            "multistops": [],
+            "tocarry": []
+          }
+        },
+        {
+          "error": true,
+          "message": "stops[i] < starts[i]",
+          "inputs": {
+            "fromstarts": [
+              0,
+              3
+            ],
+            "fromstops": [
+              2,
+              2
+            ],
+            "singleoffsets": [
+              0,
+              1,
+              2
+            ],
+            "jaggedsize": 2,
+            "length": 2
+          },
+          "outputs": {
+            "multistarts": [
+              0,
+              1,
+              123,
+              123
+            ],
+            "multistops": [
+              1,
+              2,
+              123,
+              123
+            ],
+            "tocarry": [
+              0,
+              1,
+              123,
+              123
+            ]
+          }
         }
       ]
     },
@@ -14769,6 +15380,8 @@
       "name": "awkward_ListArray_getitem_next_range_carrylength",
       "status": true,
       "tests": [
+      {"error": false, "message": "", "inputs": {"fromstarts": [5], "fromstops": [2], "lenstarts": 1, "start": 9223372036854775807, "stop": 9223372036854775807, "step": 1}, "outputs": {"carrylength": [0]}},
+      {"error": false, "message": "", "inputs": {"fromstarts": [2147483647], "fromstops": [-2147483648], "lenstarts": 1, "start": 9223372036854775807, "stop": 9223372036854775807, "step": 1}, "outputs": {"carrylength": [0]}},
         {
           "error": false,
           "message": "",
@@ -14865,6 +15478,8 @@
       "name": "awkward_ListArray_getitem_next_range",
       "status": true,
       "tests": [
+      {"error": false, "message": "", "inputs": {"fromstarts": [5], "fromstops": [2], "lenstarts": 1, "start": 9223372036854775807, "stop": 9223372036854775807, "step": 1}, "outputs": {"tooffsets": [0, 0], "tocarry": []}},
+      {"error": false, "message": "", "inputs": {"fromstarts": [2147483647], "fromstops": [-2147483648], "lenstarts": 1, "start": 9223372036854775807, "stop": 9223372036854775807, "step": 1}, "outputs": {"tooffsets": [0, 0], "tocarry": []}},
         {
           "error": false,
           "message": "",
@@ -15007,6 +15622,192 @@
           "outputs": {
             "tooffsets": [0,1,1,1,2,3],
             "tocarry": [1,4,6]
+          }
+        },
+        {
+          "error": false,
+          "message": "",
+          "inputs": {
+            "fromstarts": [
+              2,
+              0
+            ],
+            "fromstops": [
+              7,
+              0
+            ],
+            "lenstarts": 2,
+            "start": 9223372036854775807,
+            "stop": 9223372036854775807,
+            "step": -9223372036854775808
+          },
+          "outputs": {
+            "tooffsets": [
+              0,
+              1,
+              1
+            ],
+            "tocarry": [
+              6,
+              123,
+              123,
+              123,
+              123
+            ]
+          }
+        },
+        {
+          "error": false,
+          "message": "",
+          "inputs": {
+            "fromstarts": [
+              2,
+              0
+            ],
+            "fromstops": [
+              7,
+              0
+            ],
+            "lenstarts": 2,
+            "start": 9223372036854775807,
+            "stop": 9223372036854775807,
+            "step": 9223372036854775807
+          },
+          "outputs": {
+            "tooffsets": [
+              0,
+              1,
+              1
+            ],
+            "tocarry": [
+              2,
+              123,
+              123,
+              123,
+              123
+            ]
+          }
+        },
+        {
+          "error": false,
+          "message": "",
+          "inputs": {
+            "fromstarts": [
+              2,
+              0
+            ],
+            "fromstops": [
+              7,
+              0
+            ],
+            "lenstarts": 2,
+            "start": 9223372036854775807,
+            "stop": 9223372036854775807,
+            "step": -2
+          },
+          "outputs": {
+            "tooffsets": [
+              0,
+              3,
+              3
+            ],
+            "tocarry": [
+              6,
+              4,
+              2,
+              123,
+              123
+            ]
+          }
+        },
+        {
+          "error": false,
+          "message": "",
+          "inputs": {
+            "fromstarts": [
+              2,
+              0
+            ],
+            "fromstops": [
+              7,
+              0
+            ],
+            "lenstarts": 2,
+            "start": 9223372036854775807,
+            "stop": 9223372036854775807,
+            "step": 3
+          },
+          "outputs": {
+            "tooffsets": [
+              0,
+              2,
+              2
+            ],
+            "tocarry": [
+              2,
+              5,
+              123,
+              123,
+              123
+            ]
+          }
+        },
+        {
+          "error": false,
+          "message": "",
+          "inputs": {
+            "fromstarts": [
+              0
+            ],
+            "fromstops": [
+              5
+            ],
+            "lenstarts": 1,
+            "start": -4,
+            "stop": -1,
+            "step": 1
+          },
+          "outputs": {
+            "tooffsets": [
+              0,
+              3
+            ],
+            "tocarry": [
+              1,
+              2,
+              3,
+              123,
+              123
+            ]
+          }
+        },
+        {
+          "error": false,
+          "message": "",
+          "inputs": {
+            "fromstarts": [
+              0
+            ],
+            "fromstops": [
+              5
+            ],
+            "lenstarts": 1,
+            "start": -1,
+            "stop": -6,
+            "step": -1
+          },
+          "outputs": {
+            "tooffsets": [
+              0,
+              5
+            ],
+            "tocarry": [
+              4,
+              3,
+              2,
+              1,
+              0
+            ]
           }
         }
       ]
@@ -15158,6 +15959,160 @@
             "toadvanced": [0,1,2,3],
             "tocarry": [8,7,7,6]
           }
+        },
+        {
+          "error": true,
+          "message": "index out of range",
+          "inputs": {
+            "fromstarts": [
+              0,
+              3
+            ],
+            "fromstops": [
+              2,
+              5
+            ],
+            "fromarray": [
+              0,
+              2,
+              -1
+            ],
+            "lenstarts": 2,
+            "lenarray": 3,
+            "lencontent": 5
+          },
+          "outputs": {
+            "tocarry": [
+              0,
+              123,
+              123,
+              123,
+              123,
+              123
+            ],
+            "toadvanced": [
+              0,
+              123,
+              123,
+              123,
+              123,
+              123
+            ]
+          }
+        },
+        {
+          "error": true,
+          "message": "stops[i] < starts[i]",
+          "inputs": {
+            "fromstarts": [
+              2
+            ],
+            "fromstops": [
+              1
+            ],
+            "fromarray": [],
+            "lenstarts": 1,
+            "lenarray": 0,
+            "lencontent": 5
+          },
+          "outputs": {
+            "tocarry": [],
+            "toadvanced": []
+          }
+        },
+        {
+          "error": false,
+          "message": "",
+          "inputs": {
+            "fromstarts": [
+              0,
+              1
+            ],
+            "fromstops": [
+              1,
+              5
+            ],
+            "fromarray": [
+              0
+            ],
+            "lenstarts": 2,
+            "lenarray": 1,
+            "lencontent": 5
+          },
+          "outputs": {
+            "tocarry": [
+              0,
+              1
+            ],
+            "toadvanced": [
+              0,
+              0
+            ]
+          }
+        },
+        {
+          "error": false,
+          "message": "",
+          "inputs": {
+            "fromstarts": [
+              0,
+              2
+            ],
+            "fromstops": [
+              2,
+              2
+            ],
+            "fromarray": [],
+            "lenstarts": 2,
+            "lenarray": 0,
+            "lencontent": 5
+          },
+          "outputs": {
+            "tocarry": [],
+            "toadvanced": []
+          }
+        },
+        {
+          "error": false,
+          "message": "",
+          "inputs": {
+            "fromstarts": [],
+            "fromstops": [],
+            "fromarray": [],
+            "lenstarts": 0,
+            "lenarray": 0,
+            "lencontent": 0
+          },
+          "outputs": {
+            "tocarry": [],
+            "toadvanced": []
+          }
+        },
+        {
+          "error": false,
+          "message": "",
+          "inputs": {
+            "fromstarts": [
+              0
+            ],
+            "fromstops": [
+              3
+            ],
+            "fromarray": [
+              -1
+            ],
+            "lenstarts": 1,
+            "lenarray": 1,
+            "lencontent": 3
+          },
+          "outputs": {
+            "tocarry": [
+              2
+            ],
+            "toadvanced": [
+              0
+            ]
+          }
         }
       ]
     },
@@ -15231,6 +16186,8 @@
       "name": "awkward_ListArray_rpad_and_clip_length_axis1",
       "status": true,
       "tests": [
+      {"error": false, "message": "", "inputs": {"fromstarts": [5], "fromstops": [2], "lenstarts": 1, "target": 2}, "outputs": {"tomin": [2]}},
+      {"error": false, "message": "", "inputs": {"fromstarts": [2147483647], "fromstops": [-2147483648], "lenstarts": 1, "target": 2}, "outputs": {"tomin": [2]}},
         {
           "error": false,
           "message": "",
@@ -16140,6 +17097,57 @@
             "stops": [7,3,999,4,6,12]
           },
           "outputs": {}
+        },
+        {
+          "error": true,
+          "message": "stop[i] > len(content)",
+          "inputs": {
+            "starts": [
+              3,
+              -1
+            ],
+            "stops": [
+              4,
+              2
+            ],
+            "length": 2,
+            "lencontent": 2
+          },
+          "outputs": {}
+        },
+        {
+          "error": true,
+          "message": "start[i] < 0",
+          "inputs": {
+            "starts": [
+              -1,
+              4
+            ],
+            "stops": [
+              2,
+              3
+            ],
+            "length": 2,
+            "lencontent": 2
+          },
+          "outputs": {}
+        },
+        {
+          "error": false,
+          "message": "",
+          "inputs": {
+            "starts": [
+              -9,
+              -4
+            ],
+            "stops": [
+              -9,
+              -4
+            ],
+            "length": 2,
+            "lencontent": 2
+          },
+          "outputs": {}
         }
       ]
     },
@@ -16595,6 +17603,287 @@
           "outputs": {
             "tocarry": [3,2,1,1,0,5,7,7,9,10],
             "tooffsets": [0,5,5,6,8,10]
+          }
+        },
+        {
+          "error": true,
+          "message": "index out of range",
+          "inputs": {
+            "sliceindex": [
+              1,
+              2,
+              0
+            ],
+            "fromstarts": [
+              0,
+              2,
+              5
+            ],
+            "fromstops": [
+              2,
+              5,
+              6
+            ],
+            "slicestarts": [
+              0,
+              2,
+              2
+            ],
+            "slicestops": [
+              2,
+              2,
+              3
+            ],
+            "sliceouterlen": 3,
+            "sliceinnerlen": 3,
+            "contentlen": 6
+          },
+          "outputs": {
+            "tooffsets": [
+              0,
+              123,
+              123,
+              123
+            ],
+            "tocarry": [
+              1,
+              123,
+              123
+            ]
+          }
+        },
+        {
+          "error": true,
+          "message": "index out of range",
+          "inputs": {
+            "sliceindex": [
+              0
+            ],
+            "fromstarts": [
+              0
+            ],
+            "fromstops": [
+              0
+            ],
+            "slicestarts": [
+              0
+            ],
+            "slicestops": [
+              1
+            ],
+            "sliceouterlen": 1,
+            "sliceinnerlen": 1,
+            "contentlen": 6
+          },
+          "outputs": {
+            "tooffsets": [
+              0,
+              123
+            ],
+            "tocarry": [
+              123
+            ]
+          }
+        },
+        {
+          "error": true,
+          "message": "jagged slice's offsets extend beyond its content",
+          "inputs": {
+            "sliceindex": [
+              0
+            ],
+            "fromstarts": [
+              0
+            ],
+            "fromstops": [
+              2
+            ],
+            "slicestarts": [
+              0
+            ],
+            "slicestops": [
+              2
+            ],
+            "sliceouterlen": 1,
+            "sliceinnerlen": 1,
+            "contentlen": 6
+          },
+          "outputs": {
+            "tooffsets": [
+              0,
+              123
+            ],
+            "tocarry": [
+              123
+            ]
+          }
+        },
+        {
+          "error": false,
+          "message": "",
+          "inputs": {
+            "sliceindex": [],
+            "fromstarts": [
+              9
+            ],
+            "fromstops": [
+              3
+            ],
+            "slicestarts": [
+              -1
+            ],
+            "slicestops": [
+              -1
+            ],
+            "sliceouterlen": 1,
+            "sliceinnerlen": 0,
+            "contentlen": 6
+          },
+          "outputs": {
+            "tooffsets": [
+              0,
+              0
+            ],
+            "tocarry": []
+          }
+        },
+        {
+          "error": true,
+          "message": "jagged slice's stops[i] < starts[i]",
+          "inputs": {
+            "sliceindex": [
+              0,
+              1
+            ],
+            "fromstarts": [
+              0,
+              2
+            ],
+            "fromstops": [
+              2,
+              4
+            ],
+            "slicestarts": [
+              0,
+              2
+            ],
+            "slicestops": [
+              1,
+              1
+            ],
+            "sliceouterlen": 2,
+            "sliceinnerlen": 2,
+            "contentlen": 6
+          },
+          "outputs": {
+            "tooffsets": [
+              0,
+              1,
+              123
+            ],
+            "tocarry": [
+              0,
+              123
+            ]
+          }
+        },
+        {
+          "error": true,
+          "message": "stops[i] < starts[i]",
+          "inputs": {
+            "sliceindex": [
+              0
+            ],
+            "fromstarts": [
+              2
+            ],
+            "fromstops": [
+              1
+            ],
+            "slicestarts": [
+              0
+            ],
+            "slicestops": [
+              1
+            ],
+            "sliceouterlen": 1,
+            "sliceinnerlen": 1,
+            "contentlen": 3
+          },
+          "outputs": {
+            "tooffsets": [
+              0,
+              123
+            ],
+            "tocarry": [
+              123
+            ]
+          }
+        },
+        {
+          "error": true,
+          "message": "stops[i] > len(content)",
+          "inputs": {
+            "sliceindex": [
+              0
+            ],
+            "fromstarts": [
+              0
+            ],
+            "fromstops": [
+              7
+            ],
+            "slicestarts": [
+              0
+            ],
+            "slicestops": [
+              1
+            ],
+            "sliceouterlen": 1,
+            "sliceinnerlen": 1,
+            "contentlen": 3
+          },
+          "outputs": {
+            "tooffsets": [
+              0,
+              123
+            ],
+            "tocarry": [
+              123
+            ]
+          }
+        },
+        {
+          "error": false,
+          "message": "",
+          "inputs": {
+            "sliceindex": [
+              -1
+            ],
+            "fromstarts": [
+              0
+            ],
+            "fromstops": [
+              3
+            ],
+            "slicestarts": [
+              0
+            ],
+            "slicestops": [
+              1
+            ],
+            "sliceouterlen": 1,
+            "sliceinnerlen": 1,
+            "contentlen": 3
+          },
+          "outputs": {
+            "tooffsets": [
+              0,
+              1
+            ],
+            "tocarry": [
+              2
+            ]
           }
         }
       ]
@@ -18920,6 +20209,40 @@
             "toadvanced": [0,1,2,3],
             "tocarry": [9,4,4,9]
           }
+        },
+        {
+          "error": true,
+          "message": "index out of range",
+          "inputs": {
+            "fromstarts": [
+              0,
+              2
+            ],
+            "fromstops": [
+              2,
+              2
+            ],
+            "fromarray": [
+              -1,
+              0
+            ],
+            "fromadvanced": [
+              1,
+              0
+            ],
+            "lenstarts": 2,
+            "lencontent": 2
+          },
+          "outputs": {
+            "tocarry": [
+              0,
+              123
+            ],
+            "toadvanced": [
+              0,
+              123
+            ]
+          }
         }
       ]
     },
@@ -19628,6 +20951,88 @@
           "outputs": {
             "tocarry": [9]
           }
+        },
+        {
+          "error": true,
+          "message": "index out of range",
+          "inputs": {
+            "fromstarts": [
+              0,
+              2,
+              5
+            ],
+            "fromstops": [
+              2,
+              2,
+              7
+            ],
+            "lenstarts": 3,
+            "at": 0
+          },
+          "outputs": {
+            "tocarry": [
+              0,
+              123,
+              123
+            ]
+          }
+        },
+        {
+          "error": true,
+          "message": "index out of range",
+          "inputs": {
+            "fromstarts": [
+              2
+            ],
+            "fromstops": [
+              1
+            ],
+            "lenstarts": 1,
+            "at": 0
+          },
+          "outputs": {
+            "tocarry": [
+              123
+            ]
+          }
+        },
+        {
+          "error": true,
+          "message": "index out of range",
+          "inputs": {
+            "fromstarts": [
+              0
+            ],
+            "fromstops": [
+              2
+            ],
+            "lenstarts": 1,
+            "at": -9223372036854775808
+          },
+          "outputs": {
+            "tocarry": [
+              123
+            ]
+          }
+        },
+        {
+          "error": true,
+          "message": "index out of range",
+          "inputs": {
+            "fromstarts": [
+              0
+            ],
+            "fromstops": [
+              2
+            ],
+            "lenstarts": 1,
+            "at": 9223372036854775807
+          },
+          "outputs": {
+            "tocarry": [
+              123
+            ]
+          }
         }
       ]
     },
@@ -19834,6 +21239,8 @@
       "name": "awkward_ListArray_rpad_axis1",
       "status": true,
       "tests": [
+      {"error": false, "message": "", "inputs": {"fromstarts": [5], "fromstops": [2], "length": 1, "target": 2}, "outputs": {"toindex": [-1, -1], "tostarts": [0], "tostops": [2]}},
+      {"error": false, "message": "", "inputs": {"fromstarts": [2147483647], "fromstops": [-2147483648], "length": 1, "target": 2}, "outputs": {"toindex": [-1, -1], "tostarts": [0], "tostops": [2]}},
         {
           "error": false,
           "message": "",
@@ -20042,6 +21449,47 @@
             "toindex": [6,7,8,9,5,3,4,0,1,2],
             "tostarts": [0,4,5,7],
             "tostops": [4,5,7,10]
+          }
+        },
+        {
+          "error": false,
+          "message": "",
+          "inputs": {
+            "fromstarts": [
+              2,
+              0,
+              4
+            ],
+            "fromstops": [
+              5,
+              0,
+              6
+            ],
+            "target": 3,
+            "length": 3
+          },
+          "outputs": {
+            "toindex": [
+              2,
+              3,
+              4,
+              -1,
+              -1,
+              -1,
+              4,
+              5,
+              -1
+            ],
+            "tostarts": [
+              0,
+              3,
+              6
+            ],
+            "tostops": [
+              3,
+              6,
+              9
+            ]
           }
         }
       ]
@@ -21198,6 +22646,82 @@
           "outputs": {
             "outstarts": [0],
             "outstops": [0]
+          }
+        },
+        {
+          "error": false,
+          "message": "",
+          "inputs": {
+            "distincts": [
+              0,
+              -1,
+              2,
+              -1,
+              -1,
+              5
+            ],
+            "lendistincts": 6,
+            "outlength": 2
+          },
+          "outputs": {
+            "outstarts": [
+              0,
+              3
+            ],
+            "outstops": [
+              3,
+              6
+            ]
+          }
+        },
+        {
+          "error": false,
+          "message": "",
+          "inputs": {
+            "distincts": [
+              -1,
+              -1,
+              -1,
+              4,
+              -1,
+              -1
+            ],
+            "lendistincts": 6,
+            "outlength": 2
+          },
+          "outputs": {
+            "outstarts": [
+              0,
+              3
+            ],
+            "outstops": [
+              0,
+              4
+            ]
+          }
+        },
+        {
+          "error": false,
+          "message": "",
+          "inputs": {
+            "distincts": [
+              -2,
+              -1,
+              -3,
+              -1
+            ],
+            "lendistincts": 4,
+            "outlength": 2
+          },
+          "outputs": {
+            "outstarts": [
+              0,
+              2
+            ],
+            "outstops": [
+              1,
+              3
+            ]
           }
         }
       ]
@@ -22802,6 +24326,51 @@
             "tocarry": [0,1,2,3,4,5],
             "tolargeoffsets": [0,2,3,3,6],
             "tosmalloffsets": [0,2,3,3,6]
+          }
+        },
+        {
+          "error": false,
+          "message": "",
+          "inputs": {
+            "slicestarts": [
+              2,
+              2,
+              5
+            ],
+            "slicestops": [
+              2,
+              5,
+              7
+            ],
+            "length": 3,
+            "missing": [
+              -1,
+              0,
+              1,
+              -1,
+              2,
+              -1,
+              4
+            ]
+          },
+          "outputs": {
+            "tocarry": [
+              2,
+              4,
+              6
+            ],
+            "tosmalloffsets": [
+              2,
+              2,
+              4,
+              5
+            ],
+            "tolargeoffsets": [
+              2,
+              2,
+              5,
+              7
+            ]
           }
         }
       ]
@@ -28330,6 +29899,244 @@
               9,
               10,
               10
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "awkward_IndexedArray_unique_next_index_and_offsets_64",
+      "status": true,
+      "tests": [
+        {
+          "error": false,
+          "message": "",
+          "inputs": {
+            "fromoffsets": [
+              0
+            ],
+            "fromnulls": [
+              0
+            ],
+            "startslength": 0
+          },
+          "outputs": {
+            "toindex": [
+              0
+            ],
+            "tooffsets": [
+              0
+            ]
+          }
+        },
+        {
+          "error": false,
+          "message": "",
+          "inputs": {
+            "fromoffsets": [
+              0,
+              0,
+              0
+            ],
+            "fromnulls": [
+              1,
+              1,
+              0
+            ],
+            "startslength": 2
+          },
+          "outputs": {
+            "toindex": [
+              -1,
+              -1,
+              123
+            ],
+            "tooffsets": [
+              0,
+              1,
+              2
+            ]
+          }
+        },
+        {
+          "error": false,
+          "message": "",
+          "inputs": {
+            "fromoffsets": [
+              0,
+              2,
+              2,
+              3
+            ],
+            "fromnulls": [
+              0,
+              0,
+              1,
+              0,
+              1,
+              0
+            ],
+            "startslength": 3
+          },
+          "outputs": {
+            "toindex": [
+              0,
+              1,
+              -1,
+              2,
+              -1,
+              123,
+              123
+            ],
+            "tooffsets": [
+              0,
+              3,
+              3,
+              5
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "awkward_NumpyArray_unique_strings",
+      "status": true,
+      "tests": [
+        {
+          "error": false,
+          "message": "",
+          "inputs": {
+            "toptr": [],
+            "offsets": [
+              0
+            ],
+            "offsetslength": 1
+          },
+          "outputs": {
+            "toptr": [],
+            "outoffsets": [
+              0
+            ],
+            "tolength": [
+              1
+            ]
+          }
+        },
+        {
+          "error": false,
+          "message": "",
+          "inputs": {
+            "toptr": [],
+            "offsets": [
+              0,
+              0,
+              0,
+              0
+            ],
+            "offsetslength": 4
+          },
+          "outputs": {
+            "toptr": [],
+            "outoffsets": [
+              0,
+              0,
+              123,
+              123
+            ],
+            "tolength": [
+              2
+            ]
+          }
+        },
+        {
+          "error": false,
+          "message": "",
+          "inputs": {
+            "toptr": [
+              97,
+              0,
+              98,
+              97,
+              0,
+              98,
+              97,
+              0,
+              99,
+              255
+            ],
+            "offsets": [
+              0,
+              3,
+              6,
+              9,
+              10
+            ],
+            "offsetslength": 5
+          },
+          "outputs": {
+            "toptr": [
+              97,
+              0,
+              98,
+              97,
+              0,
+              99,
+              255,
+              0,
+              99,
+              255
+            ],
+            "outoffsets": [
+              0,
+              3,
+              6,
+              7,
+              123
+            ],
+            "tolength": [
+              4
+            ]
+          }
+        },
+        {
+          "error": false,
+          "message": "",
+          "inputs": {
+            "toptr": [
+              97,
+              97,
+              98,
+              98,
+              99
+            ],
+            "offsets": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5
+            ],
+            "offsetslength": 6
+          },
+          "outputs": {
+            "toptr": [
+              97,
+              98,
+              99,
+              98,
+              99
+            ],
+            "outoffsets": [
+              0,
+              1,
+              2,
+              3,
+              123,
+              123
+            ],
+            "tolength": [
+              4
             ]
           }
         }

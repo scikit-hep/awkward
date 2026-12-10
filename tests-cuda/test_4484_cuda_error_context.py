@@ -39,4 +39,4 @@ def test_invalid_field_projection_uses_metadata_note(monkeypatch, option, length
         # Simplification is immediate on #4484 but remains deferred on other
         # migration branches sharing the metadata-only context implementation.
         synchronize_cuda(cp.cuda.get_current_stream())
-    assert any("type='" in note for note in caught.value.__notes__)
+    assert any("<Array layout=" in note for note in caught.value.__notes__)
