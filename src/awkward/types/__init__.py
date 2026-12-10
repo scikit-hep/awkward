@@ -13,6 +13,6 @@ from awkward.types.optiontype import OptionType  # noqa: F401
 from awkward.types.recordtype import RecordType  # noqa: F401
 from awkward.types.regulartype import RegularType  # noqa: F401
 from awkward.types.scalartype import ScalarType  # noqa: F401
-from awkward.types.type import Type, from_datashape  # noqa: F401
+from awkward.types.type import Type, datashape_grammar, from_datashape  # noqa: F401
 from awkward.types.uniontype import UnionType  # noqa: F401
 from awkward.types.unknowntype import UnknownType  # noqa: F401
