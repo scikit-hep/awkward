@@ -276,11 +276,8 @@ class IndexedArray(IndexedMeta[Content], Content):
         return "".join(out)
 
     def to_IndexedOptionArray64(self) -> IndexedOptionArray:
-        index = self._index
-        if index.dtype != np.dtype(np.int64):
-            index = index.to64()
         return ak.contents.IndexedOptionArray(
-            index, self._content, parameters=self._parameters
+            self._index.to64(), self._content, parameters=self._parameters
         )
 
     def mask_as_bool(self, valid_when: bool = True) -> ArrayLike:
