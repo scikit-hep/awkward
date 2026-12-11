@@ -1926,8 +1926,16 @@ class ListOffsetArray(ListOffsetMeta[Content], Content):
 
     def _drop_none(self) -> Content:
         if self._content.is_option:
-            _, _, none_indexes = self._content._nextcarry_outindex()
-            new_content = self._content._drop_none()
+            content = self._content
+            if isinstance(content, ak.contents.BitMaskedArray):
+                content = content.to_ByteMaskedArray()
+            _, _, none_indexes = content._nextcarry_outindex()
+            new_content = content._drop_none()
+            return self._rebuild_without_nones(none_indexes, new_content)
+        elif self._content.is_union and any(
+            x.is_option for x in self._content.contents
+        ):
+            none_indexes, new_content = self._content._drop_none_outindex()
             return self._rebuild_without_nones(none_indexes, new_content)
         else:
             return self
