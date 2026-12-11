@@ -846,3 +846,18 @@ def _contains_string(form: ak.forms.Form) -> bool:
         elif not (node.is_numpy or node.is_unknown):
             stack.append(node.content)
     return False
+
+
+def has_issue_4695(a: ak.Array) -> bool:
+    """Return `True` if the array contains a string or a bytestring.
+
+    The caller applies the option conditions (for `ak.var` and
+    `ak.std`, `axis=None`). At `axis=None`, `ak.var` subtracts the
+    mean as a scalar from the data, and a ufunc whose array arguments
+    are all strings fails with `TypeError` ("numpy.subtract is not
+    implemented for string types"). The trigger is any string or
+    bytestring, so it also matches arrays whose strings have no
+    characters, which fail from #4694 first. Reported:
+    https://github.com/scikit-hep/awkward/issues/4695
+    """
+    return _contains_string(a.layout.form)
