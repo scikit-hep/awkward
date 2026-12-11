@@ -858,3 +858,36 @@ def has_issue_4690(a: ak.Array) -> bool:
         elif not node.is_unknown:
             stack.append(node.content)
     return False
+
+
+def has_issue_4691(a: ak.Array) -> bool:
+    """Return `True` if an `UnmaskedArray` holds a leaf other than `float64` or `float16`.
+
+    The caller applies the option conditions (for `ak.var` and
+    `ak.std`, `axis=None`; for `ak.moment`, `n=2`). At `axis=None`,
+    `remove_structure` returns an `UnmaskedArray` over a 1-dimensional
+    `NumpyArray` unchanged, so on a virtual buffer the data reaches
+    `AxisNoneSumOfSquares.apply` as a `VirtualNDArray`, which has no
+    `astype` method for the cast to `float64`: the call fails with
+    `AttributeError` ("'VirtualNDArray' object has no attribute
+    'astype'"). `float64` data needs no cast, and `float16` data is
+    cast to `float32` earlier. `ak.moment` with `n=2` fails on any such
+    array, at every axis when the array is flat; `ak.var` and `ak.std`
+    fail only when the array has no values. The trigger checks neither
+    the length nor whether the buffer is virtual, so it also matches
+    non-empty and loaded data. Reported:
+    https://github.com/scikit-hep/awkward/issues/4691
+    """
+    stack = [a.layout.form]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ak.forms.UnmaskedForm):
+            content = node.content
+            if content.is_numpy and content.primitive not in ("float64", "float16"):
+                return True
+            stack.append(content)
+        elif node.is_record or node.is_union:
+            stack.extend(node.contents)
+        elif not (node.is_numpy or node.is_unknown):
+            stack.append(node.content)
+    return False
