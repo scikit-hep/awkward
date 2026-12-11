@@ -30,6 +30,35 @@ cp = cupy_nplike._module
 numpy_nplike = Numpy.instance()
 np = numpy_nplike._module
 
+
+def _current_stream():
+    """CCCL stream adapter for the current CuPy stream.
+
+    Without an explicit stream CCCL launches on the legacy default stream, which
+    a non-blocking CuPy stream does not wait for: callers that then read the
+    output on their current stream could see it before it is written.
+    """
+    stream = cp.cuda.get_current_stream()
+    return SimpleNamespace(__cuda_stream__=lambda: (0, stream.ptr))
+
+
+def _on_current_stream(algorithm):
+    @functools.wraps(algorithm)
+    def launch(*args, stream=None, **kwargs):
+        if stream is None:
+            stream = _current_stream()
+        return algorithm(*args, stream=stream, **kwargs)
+
+    return launch
+
+
+# Every CCCL launch in this module defaults to the caller's current stream.
+inclusive_scan = _on_current_stream(inclusive_scan)
+reduce_into = _on_current_stream(reduce_into)
+select = _on_current_stream(select)
+unary_transform = _on_current_stream(unary_transform)
+segmented_reduce = _on_current_stream(segmented_reduce)
+
 # NOTE: error messages in this module deliberately keep the legacy
 # "... in compiled CUDA code (<kernel name>)" suffix even though these checks
 # run host-side in Python: the generated CUDA unit tests (and downstream
@@ -426,6 +455,7 @@ def _string_order(stringdata, stringstarts, stringstops, run_starts, length, asc
         d_out_keys=order,
         num_items=length,
         op=less,
+        stream=_current_stream(),
     )
     return order
 
@@ -930,7 +960,7 @@ def segmented_sort(
             start_offsets_in=start_o,
             end_offsets_in=end_o,
             order=order,
-            stream=None,
+            stream=_current_stream(),
         )
         if origin:
             toptr[:origin] = fromptr[:origin]
@@ -946,7 +976,7 @@ def segmented_sort(
         start_offsets_in=start_o,
         end_offsets_in=end_o,
         order=order,
-        stream=None,
+        stream=_current_stream(),
     )
     if origin:
         toptr[:origin] = fromptr[:origin]
@@ -1028,7 +1058,7 @@ def segmented_argsort(
         start_offsets_in=start_o,
         end_offsets_in=end_o,
         order=order,
-        stream=None,
+        stream=_current_stream(),
     )
 
     # Convert global indices to segment-local (CPU kernel does `j - start_off`).
@@ -1938,6 +1968,14 @@ def awkward_RegularArray_getitem_jagged_expand(
     multistops.reshape(regularlength, regularsize)[:] = singleoffsets[
         1 : regularsize + 1
     ]
+
+
+def awkward_UnionArray_nestedfill_tags_index(
+    totags, toindex, tmpstarts, tag, fromcounts, length
+):
+    from awkward._connect.cuda._unionarray import nestedfill_tags_index
+
+    return nestedfill_tags_index(totags, toindex, tmpstarts, tag, fromcounts, length)
 
 
 # For each position i where fromtags[i] == fromwhich, sets totags[i] = towhich and
@@ -4456,6 +4494,24 @@ def awkward_UnionArray_filltags_const(totags, totagsoffset, length, base):
         d_out=totags[totagsoffset : totagsoffset + length],
         op=fill_const,
         num_items=length,
+    )
+
+
+def awkward_UnionArray_flatten_length(
+    total_length, fromtags, fromindex, length, offsetsraws
+):
+    from awkward._connect.cuda._unionarray import flatten_length
+
+    return flatten_length(total_length, fromtags, fromindex, length, offsetsraws)
+
+
+def awkward_UnionArray_flatten_combine(
+    totags, toindex, tooffsets, fromtags, fromindex, length, offsetsraws
+):
+    from awkward._connect.cuda._unionarray import flatten_combine
+
+    return flatten_combine(
+        totags, toindex, tooffsets, fromtags, fromindex, length, offsetsraws
     )
 
 
