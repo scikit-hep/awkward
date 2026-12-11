@@ -857,14 +857,52 @@ class IndexedArray(IndexedMeta[Content], Content):
         # This prevents creating DictionaryArray with empty dictionary which causes
         # "Index 0 out of bounds" error and memory corruption during GC
         if self._content.length is not unknown_length and self._content.length == 0:
+            if length != 0 and (
+                validbytes is None
+                or len(validbytes) < length
+                or self._backend.nplike.any(validbytes[:length])
+            ):
+                raise ValueError(
+                    "cannot convert an indexed array with non-null indices into empty content"
+                )
+            if (
+                self.parameter("__array__") == "categorical"
+                and options["categorical_as_dictionary"]
+            ):
+                dictionary = self._content._to_arrow(pyarrow, None, None, 0, options)
+                dict_type = pyarrow.dictionary(
+                    pyarrow.from_numpy_dtype(self._index.dtype), dictionary.type
+                )
+                out = pyarrow.nulls(length, type=dict_type)
+                if options["extensionarray"]:
+                    return ak._connect.pyarrow.AwkwardArrowArray.from_storage(
+                        ak._connect.pyarrow.to_awkwardarrow_type(
+                            out.type,
+                            options["extensionarray"],
+                            options["record_is_scalar"],
+                            mask_node,
+                            self,
+                        ),
+                        out,
+                    )
+                return out
             # IndexedOptionArray._to_arrow replaces -1 in the index with 0. So behind
             # every masked value is self._content[0], unless self._content.length == 0.
             # In that case, don't call self._content[index]; it's empty anyway.
             next = self._content
+            next_parameters = self._parameters
+            if self.parameter("__array__") == "categorical":
+                next_parameters = dict(self._parameters)
+                del next_parameters["__array__"]
             next2 = next.copy(
-                parameters=parameters_union(next._parameters, self._parameters)
+                parameters=parameters_union(next._parameters, next_parameters)
             )
-            return next2._to_arrow(pyarrow, mask_node, validbytes, length, options)
+            if length == 0:
+                return next2._to_arrow(pyarrow, mask_node, validbytes, 0, options)
+            empty = next2._to_arrow(pyarrow, mask_node, None, 0, options)
+            # The mask supplies the outer length; the empty content supplies
+            # only the type, including any Awkward extension metadata.
+            return pyarrow.nulls(length, type=empty.type)
 
         if (
             not options["categorical_as_dictionary"]
