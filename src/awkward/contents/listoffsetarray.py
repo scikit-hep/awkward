@@ -854,6 +854,10 @@ class ListOffsetArray(ListOffsetMeta[Content], Content):
                         True,
                     )
                 )
+                if shifts is not None:
+                    ak.contents.numpyarray._argsort_rearrange_shifted(
+                        self._backend, nextcarry, shifts, offsets, outlength, starts
+                    )
                 return ak.contents.NumpyArray(
                     nextcarry.data, parameters=None, backend=self._backend
                 )
