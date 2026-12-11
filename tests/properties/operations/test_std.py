@@ -135,8 +135,8 @@ def test_properties(data: st.DataObject) -> None:
 
     # `ak.std` silences only NumPy's `invalid` and `divide` warnings, so a
     # sum or a square that overflows (e.g., `1e308 + 1e308`) warns, and
-    # pytest's `filterwarnings` setting turns the warning into a failure; it comes from the drawn values, not from
-    # a failure of `ak.std`.
+    # pytest's `filterwarnings` setting turns the warning into a failure;
+    # it comes from the drawn values, not from a failure of `ak.std`.
     # TODO: draw `weight`, an array that broadcasts against `x`; it is
     # passed as data, so `test_kwargs_match_signature` leaves it out.
     with np.errstate(all="ignore"):
@@ -190,6 +190,8 @@ def _would_raise_from_known_issue(a: ak.Array, kwargs: Kwargs) -> bool:
             # mean whatever `keepdims`.
             if known_issues.has_issue_4676(a):
                 return True
+            if known_issues.has_issue_4691(a):
+                return True
         case int():
             if known_issues.has_issue_4264(a):
                 return True
@@ -224,9 +226,12 @@ def _reducible(form: ak.forms.Form) -> bool:
     `0` included; a union raises only in some configurations, and
     deciding them is left out, so both are refused and the accepted
     forms are single chains of list, option, and indexed nodes down
-    to a leaf. A `datetime64` or `timedelta64` leaf also makes `ak.std`
-    raise at every axis (no dtype holds a squared point in time or a
-    squared duration; NumPy's `std` refuses them too).
+    to a leaf. A `datetime64` leaf makes `ak.std` raise at every axis
+    (`ValueError`; no dtype holds a squared point in time). A
+    `timedelta64` leaf is refused too: `ak.std` raises at an integer
+    axis (`KeyError`, no kernel), and at `axis=None` it raises on an
+    empty array (`UFuncTypeError`) but returns a unitless float
+    otherwise; deciding that is left out.
     """
     node = form
     while True:
