@@ -195,7 +195,11 @@ def test_compute_module_exports_raw_reduction(monkeypatch):
     monkeypatch.setitem(sys.modules, "cuda", cuda)
     monkeypatch.setitem(sys.modules, "cuda.compute", compute)
     monkeypatch.setitem(sys.modules, "numba_cuda_mlir", mlir)
-    monkeypatch.setattr(Cupy, "instance", lambda: SimpleNamespace(_module=np))
+    fake_cupy = SimpleNamespace(
+        **vars(np),
+        cuda=SimpleNamespace(get_current_stream=lambda: SimpleNamespace(ptr=123)),
+    )
+    monkeypatch.setattr(Cupy, "instance", lambda: SimpleNamespace(_module=fake_cupy))
     source = Path(ak.__file__).parent / "_connect/cuda/_compute.py"
     spec = importlib.util.spec_from_file_location(
         "awkward._connect.cuda._compute", source
@@ -205,4 +209,6 @@ def test_compute_module_exports_raw_reduction(monkeypatch):
     spec.loader.exec_module(module)
     assert module._segmented_reduce_raw is raw_reduce
     assert module.segmented_reduce(num_segments=0) == "launched"
+    assert len(calls) == 1
+    assert calls[0].pop("stream").__cuda_stream__() == (0, 123)
     assert calls == [{"num_segments": 0, "max_segment_size": None}]
