@@ -416,7 +416,7 @@ def _validated_sort_offsets(offsets, offsetslength, length, kernel_name):
                 "offsets must be nondecreasing",
             )[int(summary[2]) - 1]
         )
-    return offsets.astype(cp.int64, copy=False), int(summary[0]), int(summary[3])
+    return offsets, int(summary[0]), int(summary[3])
 
 
 def _string_order(stringdata, stringstarts, stringstops, run_starts, length, ascending):
@@ -1062,13 +1062,17 @@ def segmented_argsort(
     )
 
     # Convert global indices to segment-local (CPU kernel does `j - start_off`).
-    seg_sizes = end_o - start_o
+    # CuPy repeat requires signed repeat counts. Bounds/monotonicity were
+    # checked before launch, so these differences fit in int64 even for uint64.
+    seg_sizes = cp.subtract(end_o, start_o, dtype=cp.int64)
     seg_start_per_position = cp.repeat(start_o, seg_sizes)
     if origin:
         toptr[:origin] = values_in[:origin]
-        toptr[origin:] -= seg_start_per_position
-    else:
-        toptr -= seg_start_per_position
+        toptr = toptr[origin:]
+    # Validation bounded every offset by the signed int64 length. Select the
+    # int64 arithmetic loop explicitly: int64/uint64 promotion must not use
+    # float64, and no converted offset buffer is needed for this subtraction.
+    cp.subtract(toptr, seg_start_per_position, out=toptr, dtype=cp.int64)
 
 
 def awkward_reduce_argmax(
