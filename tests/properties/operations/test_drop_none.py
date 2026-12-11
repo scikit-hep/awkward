@@ -132,8 +132,8 @@ def _should_not_raise(form: ak.forms.Form, kwargs: Kwargs) -> bool:
     - A record or a union anywhere: never `True`, whatever the axis.
       `ak.drop_none` pairs the missing values it removes with the
       lists that hold them, and a record or a union can break the
-      pairing (`IndexError` "pop from empty list", errors on offsets);
-      deciding which do is left out.
+      pairing (`IndexError` "pop from empty list", errors on offsets;
+      #4712); deciding which do is left out.
     - `axis=None`: always `True`.
     - Any other axis is first resolved against the depth (see
       `_normalize_axis`); an axis that stays negative is `False`.
