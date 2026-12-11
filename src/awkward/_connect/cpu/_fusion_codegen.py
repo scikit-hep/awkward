@@ -32,6 +32,7 @@ import numpy as np
 
 import awkward as ak
 from awkward._connect.lazy._fusion import py_scalar_literal
+from awkward._connect.lazy._ir import is_numeric_scalar
 from awkward._connect.lazy._layout import is_fusible_numeric_list
 
 
@@ -52,10 +53,10 @@ def _classify_leaf(value):
     """
     if isinstance(value, ak.Array):
         return "column", value
-    if isinstance(value, (int, float)):
+    if is_numeric_scalar(value):
         return "scalar", value
     if hasattr(value, "ndim") and getattr(value, "ndim", None) == 0:
-        return "scalar", value.item()
+        return "scalar", value[()]
     raise FusionUnsupported(f"unsupported fused leaf of type {type(value).__name__}")
 
 
@@ -97,7 +98,11 @@ def _compile_op(source: str):
     Returns a callable ``_fused(c)`` evaluating the expression.
     """
     ns: dict = {}
-    exec(f"def _fused(c):\n    return {source}\n", {"np": np}, ns)
+    exec(
+        f"def _fused(c):\n    return {source}\n",
+        {"np": np, "inf": float("inf"), "nan": float("nan")},
+        ns,
+    )
     return ns["_fused"]
 
 

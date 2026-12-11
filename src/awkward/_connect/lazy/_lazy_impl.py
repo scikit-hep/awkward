@@ -18,6 +18,7 @@ from ._ir import (
     OpType,
     ReduceNode,
     SelectListsNode,
+    is_numeric_scalar,
 )
 
 try:
@@ -329,8 +330,10 @@ class LazyAwkwardArray:
             return value.ir_node
         elif isinstance(value, ak.Array):
             return InputNode(value)
-        elif isinstance(value, (int, float, np.ndarray)) or (
-            cp is not None and isinstance(value, cp.ndarray)
+        elif (
+            is_numeric_scalar(value)
+            or isinstance(value, np.ndarray)
+            or (cp is not None and isinstance(value, cp.ndarray))
         ):
             return ConstantNode(value)
         else:
