@@ -736,3 +736,28 @@ def _overflowing_unit_span(form: ak.forms.Form) -> bool:
         for units in spans.values()
         if units
     )
+
+
+def has_issue_4690(a: ak.Array) -> bool:
+    """Return `True` if the array contains a `complex256` leaf.
+
+    `_reduce_extended` in `NumpyArray` reads `.real` and `.imag` of the
+    data without materializing it, so on a virtual (not yet loaded)
+    buffer `ak.argmin` and `ak.argmax` fail at every axis, and
+    `ak.min`, `ak.max`, and `ak.ptp` at the innermost axis of a ragged
+    array, with `AttributeError` ("'VirtualNDArray' object has no
+    attribute 'real'"). The trigger does not check whether the buffer
+    is virtual, so it also matches loaded `complex256` data. Reported:
+    https://github.com/scikit-hep/awkward/issues/4690
+    """
+    stack = [a.layout.form]
+    while stack:
+        node = stack.pop()
+        if node.is_numpy:
+            if node.primitive == "complex256":
+                return True
+        elif node.is_record or node.is_union:
+            stack.extend(node.contents)
+        elif not node.is_unknown:
+            stack.append(node.content)
+    return False
