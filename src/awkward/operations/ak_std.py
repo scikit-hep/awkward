@@ -232,10 +232,10 @@ def _impl(x, weight, ddof, axis, keepdims, mask_identity, highlevel, behavior, a
 
         if axis is None:
             if not keepdims:
-                out = out[(0,) * out.ndim]
+                out = out[(0,) * x.ndim]
         else:
             if not keepdims:
-                posaxis = maybe_posaxis(out.layout, axis, 1)
+                posaxis = maybe_posaxis(x.layout, axis, 1)
                 out = out[(slice(None, None),) * posaxis + (0,)]
 
         wrapped = ctx.without_attr(NAMED_AXIS_KEY).wrap(
