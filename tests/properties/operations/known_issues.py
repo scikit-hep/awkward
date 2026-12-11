@@ -593,6 +593,25 @@ def _contains_record_or_union(form: ak.forms.Form) -> bool:
     return False
 
 
+def _contains_regular(form: ak.forms.Form) -> bool:
+    """Return `True` if a regular list is in the tree.
+
+    A string node is a leaf, not structure: the descent stops there.
+    """
+    stack = [form]
+    while stack:
+        node = stack.pop()
+        if node.parameter("__array__") in ("string", "bytestring"):
+            continue
+        if node.is_regular:
+            return True
+        if node.is_record or node.is_union:
+            stack.extend(node.contents)
+        elif not (node.is_numpy or node.is_unknown):
+            stack.append(node.content)
+    return False
+
+
 def _leaf_families(form: ak.forms.Form) -> set[str]:
     """Return the merge families of the leaf types.
 
@@ -789,3 +808,25 @@ def has_issue_4673(a: ak.Array) -> bool:
         and part.length == 0
         for part in parts
     )
+
+
+def has_issue_4676(a: ak.Array) -> bool:
+    """Return `True` if the array has a regular list and no non-missing leaf values.
+
+    The caller applies the option conditions (for `ak.ptp`, `axis=None`
+    and `keepdims=False`). With `axis=None` and `keepdims=True`, which
+    `ak.ptp` passes to `ak.min` and `ak.max`,
+    `RegularArray._remove_structure` wraps each reduced part in a
+    `RegularArray` of size `len(part)` without `zeros_length=1`, so an
+    empty part gives a result of length 0 instead of 1. `ak.ptp` then
+    selects the element at index 0 in every dimension and fails with
+    `IndexError` ("cannot slice RegularArray (of length 1) with
+    array(0): index out of range ..."). Removing the missing entries of
+    the leaf as well over-matches: a regular list over a leaf whose
+    entries are all `None` (e.g., `1 * 2 * ?float64`) does not fail.
+    Reported: https://github.com/scikit-hep/awkward/issues/4676
+    """
+    if not _contains_regular(a.layout.form):
+        return False
+    parts = ak._do.remove_structure(a.layout, flatten_records=True, drop_nones=True)
+    return all(part.length == 0 for part in parts)
