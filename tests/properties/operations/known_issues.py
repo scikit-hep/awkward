@@ -593,31 +593,6 @@ def _contains_record_or_union(form: ak.forms.Form) -> bool:
     return False
 
 
-def _contains_regular(form: ak.forms.Form) -> bool:
-    """Return `True` if a regular list is in the tree.
-
-    A string node is a leaf, not structure: the descent stops there.
-    """
-    stack = [form]
-    while stack:
-        node = stack.pop()
-        if node.parameter("__array__") in ("string", "bytestring"):
-            continue
-        if node.is_regular:
-            return True
-        if node.is_record or node.is_union:
-            stack.extend(node.contents)
-        elif not (node.is_numpy or node.is_unknown):
-            stack.append(node.content)
-    return False
-
-
-def _has_no_leaf_values(a: ak.Array) -> bool:
-    """Return `True` if removing structure and missing entries leaves no values."""
-    parts = ak._do.remove_structure(a.layout, flatten_records=True, drop_nones=True)
-    return all(part.length == 0 for part in parts)
-
-
 def _leaf_families(form: ak.forms.Form) -> set[str]:
     """Return the merge families of the leaf types.
 
@@ -763,78 +738,6 @@ def _overflowing_unit_span(form: ak.forms.Form) -> bool:
     )
 
 
-def has_issue_4665(a: ak.Array) -> bool:
-    """Return `True` if the array contains a string or a bytestring.
-
-    The caller applies the option condition (for `ak.sum`,
-    `mask_identity=True`). When strings are reduced as a whole
-    (`axis=None`, or `axis=0` and `axis=-1` when the strings are the
-    outermost level), `AxisNoneSum`, `AxisNoneMin`, and `AxisNoneMax`
-    return one value, ignoring the requested output length: one per
-    character position, the longest string's length. With
-    `mask_identity=True`, `NumpyArray._reduce_next` then builds a
-    `ByteMaskedArray` mask of that length over the one value, and for
-    `["abc", "d"]` the call raises `ValueError` ("ByteMaskedArray
-    len(mask) (3) must be <= len(content) (1)"). Strings inside lists
-    or options fail at `axis=None` too, so the trigger is any string
-    or bytestring. Reported:
-    https://github.com/scikit-hep/awkward/issues/4665
-    """
-    stack = [a.layout.form]
-    while stack:
-        node = stack.pop()
-        if node.parameter("__array__") in ("string", "bytestring"):
-            return True
-        if node.is_record or node.is_union:
-            stack.extend(node.contents)
-        elif not (node.is_numpy or node.is_unknown):
-            stack.append(node.content)
-    return False
-
-
-def has_issue_4673(a: ak.Array) -> bool:
-    """Return `True` if a `datetime64` or `timedelta64` leaf has no reachable values.
-
-    The caller applies the option conditions (for `ak.min` and
-    `ak.max`, `initial=None`). When the values to reduce are empty,
-    `AxisNoneMin` and `AxisNoneMax` (used at `axis=None`, and at
-    `axis=0` and `axis=-1` on an array of depth 1) call
-    `_identity_for` with the data's own dtype, which fails with
-    `AssertionError` ("datetime64/timedelta64 should be converted to
-    int64 before reduction"). The trigger is a temporal leaf with no
-    values left once the structure and the missing entries are
-    removed (an empty array, all-empty lists, or all entries missing).
-    Reported:
-    https://github.com/scikit-hep/awkward/issues/4673
-    """
-    parts = ak._do.remove_structure(a.layout, flatten_records=True, drop_nones=True)
-    return any(
-        isinstance(part, ak.contents.NumpyArray)
-        and part.dtype.kind in "mM"
-        and part.length == 0
-        for part in parts
-    )
-
-
-def has_issue_4676(a: ak.Array) -> bool:
-    """Return `True` if the array has a regular list and no non-missing leaf values.
-
-    The caller applies the option conditions (for `ak.ptp`, `axis=None`
-    and `keepdims=False`). With `axis=None` and `keepdims=True`, which
-    `ak.ptp` passes to `ak.min` and `ak.max`,
-    `RegularArray._remove_structure` wraps each reduced part in a
-    `RegularArray` of size `len(part)` without `zeros_length=1`, so an
-    empty part gives a result of length 0 instead of 1. `ak.ptp` then
-    selects the element at index 0 in every dimension and fails with
-    `IndexError` ("cannot slice RegularArray (of length 1) with
-    array(0): index out of range ..."). Removing the missing entries of
-    the leaf as well over-matches: a regular list over a leaf whose
-    entries are all `None` (e.g., `1 * 2 * ?float64`) does not fail.
-    Reported: https://github.com/scikit-hep/awkward/issues/4676
-    """
-    return _contains_regular(a.layout.form) and _has_no_leaf_values(a)
-
-
 def has_issue_4690(a: ak.Array) -> bool:
     """Return `True` if the array contains a `complex256` leaf.
 
@@ -891,3 +794,70 @@ def has_issue_4691(a: ak.Array) -> bool:
         elif not (node.is_numpy or node.is_unknown):
             stack.append(node.content)
     return False
+
+
+def has_issue_4694(a: ak.Array) -> bool:
+    """Return `True` if strings that can be reduced together have no characters.
+
+    The caller applies the option conditions (for `ak.mean` and
+    `ak.ptp`, `keepdims=False`). A string array reduced as a whole
+    gives one value per character position, and `ak.mean`, `ak.ptp`,
+    `ak.var`, and `ak.std` select index 0 of that dimension; when the
+    strings reduced together have no characters, the dimension is
+    empty and the call fails with `IndexError` ("cannot slice
+    ListArray (of length 1) with array(0): index out of range"). The
+    trigger is a string or bytestring array in which the whole array,
+    or one innermost list of strings, has no characters (an empty
+    array or list, or only empty or missing strings). A record or a
+    union with a string matches without the check. Reported:
+    https://github.com/scikit-hep/awkward/issues/4694
+    """
+    has_string = False
+    stack = [a.layout.form]
+    while stack:
+        node = stack.pop()
+        if node.parameter("__array__") in ("string", "bytestring"):
+            has_string = True
+        elif node.is_record or node.is_union:
+            if _contains_string(node):
+                return True
+        elif not (node.is_numpy or node.is_unknown):
+            stack.append(node.content)
+    if not has_string:
+        return False
+    chars = ak.num(ak.without_parameters(a), axis=-1)
+    if ak.sum(chars, axis=None) == 0:
+        return True
+    most = ak.max(chars, axis=-1, mask_identity=True)
+    if not isinstance(most, ak.Array):
+        return most is None or most == 0
+    return not ak.all(ak.fill_none(most, 0) > 0, axis=None)
+
+
+def _contains_string(form: ak.forms.Form) -> bool:
+    """Return `True` if a string or bytestring is reachable in the form."""
+    stack = [form]
+    while stack:
+        node = stack.pop()
+        if node.parameter("__array__") in ("string", "bytestring"):
+            return True
+        if node.is_record or node.is_union:
+            stack.extend(node.contents)
+        elif not (node.is_numpy or node.is_unknown):
+            stack.append(node.content)
+    return False
+
+
+def has_issue_4695(a: ak.Array) -> bool:
+    """Return `True` if the array contains a string or a bytestring.
+
+    The caller applies the option conditions (for `ak.var` and
+    `ak.std`, `axis=None`). At `axis=None`, `ak.var` subtracts the
+    mean as a scalar from the data, and a ufunc whose array arguments
+    are all strings fails with `TypeError` ("numpy.subtract is not
+    implemented for string types"). The trigger is any string or
+    bytestring, so it also matches arrays whose strings have no
+    characters, which fail from #4694 first. Reported:
+    https://github.com/scikit-hep/awkward/issues/4695
+    """
+    return _contains_string(a.layout.form)

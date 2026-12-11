@@ -197,22 +197,12 @@ def _would_raise_from_known_issue(a: ak.Array, kwargs: Kwargs) -> bool:
     conditions.
     """
     axis = kwargs.get("axis", DEFAULTS["axis"])
-    mask_identity = kwargs.get("mask_identity", DEFAULTS["mask_identity"])
-    initial = kwargs.get("initial", DEFAULTS["initial"])
 
     match axis:
         case int():
             if known_issues.has_issue_4264(a):
                 return True
             if known_issues.has_issue_4690(a):
-                return True
-    match mask_identity:
-        case True:
-            if known_issues.has_issue_4665(a):
-                return True
-    match initial:
-        case None:
-            if known_issues.has_issue_4673(a):
                 return True
     return False
 

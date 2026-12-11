@@ -1355,7 +1355,12 @@ class RegularArray(RegularMeta[Content], Content):
             contents = content._remove_structure(backend, options)
             if options["keepdims"]:
                 return [
-                    RegularArray(c, size=c.length, parameters=self._parameters)
+                    RegularArray(
+                        c,
+                        size=c.length,
+                        zeros_length=1,
+                        parameters=self._parameters,
+                    )
                     for c in contents
                 ]
             else:
