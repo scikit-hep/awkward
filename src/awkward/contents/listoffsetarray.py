@@ -1941,10 +1941,7 @@ class ListOffsetArray(ListOffsetMeta[Content], Content):
             and none_indexes.nplike is self._backend.nplike
         )
 
-        if self._offsets.dtype == np.dtype(np.int64):
-            offsets = self._offsets
-        else:
-            offsets = self._offsets.to64()
+        offsets = self._offsets.to64()
 
         self._backend.maybe_kernel_error(
             self._backend[
