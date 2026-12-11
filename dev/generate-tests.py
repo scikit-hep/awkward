@@ -956,6 +956,8 @@ def gencpuunittests(specdict):
 
 
 cuda_kernels_tests = [
+    "awkward_NumpyArray_prepare_utf8_to_utf32_padded",
+    "awkward_NumpyArray_utf8_to_utf32_padded",
     "awkward_IndexedArray_simplify",
     "awkward_sort",
     "awkward_argsort",
