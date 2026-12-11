@@ -196,6 +196,8 @@ def _would_raise_from_known_issue(a: ak.Array, kwargs: Kwargs) -> bool:
         case int():
             if known_issues.has_issue_4264(a):
                 return True
+            if known_issues.has_issue_4690(a):
+                return True
     # `ak.ptp` fixes the conditions these issues need, whatever the
     # options: `mask_identity=True` on `ak.min` (#4665) and `initial=None`
     # on both `ak.min` and `ak.max` (#4673).
