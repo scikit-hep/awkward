@@ -10,6 +10,7 @@ from itertools import chain
 import numpy
 
 import awkward as ak
+import awkward._connect.matmul
 from awkward._attrs import attrs_of
 from awkward._backends.backend import Backend
 from awkward._backends.dispatch import backend_of, backend_of_obj, common_backend
@@ -383,6 +384,9 @@ def array_ufunc(ufunc, method: str, inputs, kwargs: dict[str, Any]):
 
     inputs = _array_ufunc_custom_cast(inputs, behavior, backend)
 
+    if ufunc is numpy.matmul and ak._connect.matmul.handles(inputs):
+        return ak._connect.matmul.matmul(inputs, kwargs, backend, behavior, attrs)
+
     def action(inputs, **ignore):
         contents = [x for x in inputs if isinstance(x, ak.contents.Content)]
         assert len(contents) >= 1
@@ -424,7 +428,9 @@ def array_ufunc(ufunc, method: str, inputs, kwargs: dict[str, Any]):
 
         if ufunc is numpy.matmul:
             raise NotImplementedError(
-                "matrix multiplication (`@` or `np.matmul`) is not yet implemented for Awkward Arrays"
+                "matrix multiplication (`@` or `np.matmul`) is only implemented for "
+                "Awkward Arrays of numbers in (possibly variable-length) lists, not "
+                "for arrays with missing values, records, unions, or strings"
             )
 
         # Do we have a custom generic ufunc override (a function that accepts _all_ ufuncs)?
