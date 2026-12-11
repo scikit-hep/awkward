@@ -79,6 +79,54 @@ def _kernel_unsupported_cast(dtype):
     return None
 
 
+def _argsort_rearrange_shifted(backend, nextcarry, shifts, offsets, outlength, starts):
+    """Turn the local positions in ``nextcarry``, which an argsort kernel
+    computed without the missing values that an option node above removed,
+    into positions that count those missing values, in place."""
+    # awkward_NumpyArray_rearrange_shifted's phase-2 loop walks
+    # `shifts.length` (independent of the bin count), and for each
+    # shift index it reads parents[i] to find the outer bin. We
+    # derive parents from offsets here.
+    nplike = backend.nplike
+    # Cast `counts` to np.intp because np.repeat enforces the
+    # 'safe' casting rule on its `repeats` parameter, and on
+    # platforms where np.intp is int32 (32-bit platforms) an int64
+    # counts array would raise
+    # "Cannot cast array data from dtype('int64') to dtype('int32')
+    # according to the rule 'safe'".
+    counts = offsets.data[1:] - offsets.data[:-1]
+    parents_data = nplike.repeat(
+        nplike.arange(nplike.shape_item_as_index(outlength), dtype=np.int64),
+        nplike.astype(counts, np.intp),
+    )
+    parents = ak.index.Index64(parents_data, nplike=nplike)
+    assert (
+        nextcarry.nplike is nplike
+        and shifts.nplike is nplike
+        and offsets.nplike is nplike
+        and parents.nplike is nplike
+        and starts.nplike is nplike
+    )
+    backend.maybe_kernel_error(
+        backend[
+            "awkward_NumpyArray_rearrange_shifted",
+            nextcarry.dtype.type,
+            shifts.dtype.type,
+            offsets.dtype.type,
+            parents.dtype.type,
+            starts.dtype.type,
+        ](
+            nextcarry.data,
+            shifts.data,
+            shifts.length,
+            offsets.data,
+            outlength,
+            parents.data,
+            starts.data,
+        )
+    )
+
+
 def _resolve_cast_ties(original, casted, local, offsets, parents, ascending):
     """Reorder runs of equal cast-down keys by their original values.
 
@@ -1152,49 +1200,8 @@ class NumpyArray(NumpyMeta, Content):
                 )
 
             if shifts is not None:
-                # awkward_NumpyArray_rearrange_shifted's phase-2 loop walks
-                # `shifts.length` (independent of the bin count), and for each
-                # shift index it reads parents[i] to find the outer bin. We
-                # derive parents from offsets here.
-                nplike = self._backend.nplike
-                # Cast `counts` to np.intp because np.repeat enforces the
-                # 'safe' casting rule on its `repeats` parameter, and on
-                # platforms where np.intp is int32 (32-bit platforms) an int64
-                # counts array would raise
-                # "Cannot cast array data from dtype('int64') to dtype('int32')
-                # according to the rule 'safe'".
-                counts = offsets.data[1:] - offsets.data[:-1]
-                parents_data = nplike.repeat(
-                    nplike.arange(
-                        nplike.shape_item_as_index(outlength), dtype=np.int64
-                    ),
-                    nplike.astype(counts, np.intp),
-                )
-                parents = ak.index.Index64(parents_data, nplike=nplike)
-                assert (
-                    nextcarry.nplike is self._backend.nplike
-                    and shifts.nplike is self._backend.nplike
-                    and offsets.nplike is self._backend.nplike
-                    and parents.nplike is self._backend.nplike
-                    and starts.nplike is self._backend.nplike
-                )
-                self._backend.maybe_kernel_error(
-                    self._backend[
-                        "awkward_NumpyArray_rearrange_shifted",
-                        nextcarry.dtype.type,
-                        shifts.dtype.type,
-                        offsets.dtype.type,
-                        parents.dtype.type,
-                        starts.dtype.type,
-                    ](
-                        nextcarry.data,
-                        shifts.data,
-                        shifts.length,
-                        offsets.data,
-                        outlength,
-                        parents.data,
-                        starts.data,
-                    )
+                _argsort_rearrange_shifted(
+                    self._backend, nextcarry, shifts, offsets, outlength, starts
                 )
             out = NumpyArray(nextcarry.data, parameters=None, backend=self._backend)
             return out

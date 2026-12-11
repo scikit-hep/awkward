@@ -1270,6 +1270,12 @@ class IndexedOptionArray(IndexedOptionMeta[Content], Content):
         branch, depth = self.branch_depth
         index_length = self._index.length
 
+        # The result holds positions, not values: it does not take the
+        # "__array__" parameter (e.g. "categorical") that describes the values.
+        parameters = {
+            k: v for k, v in (self._parameters or {}).items() if k != "__array__"
+        } or None
+
         next, nextoffsets, numnull, outindex = self._rearrange_prepare_next(
             offsets, outlength
         )
@@ -1350,11 +1356,11 @@ class IndexedOptionArray(IndexedOptionMeta[Content], Content):
                 )
             )
             out = out._carry(nextoutindex, False).copy(
-                parameters=parameters_union(out._parameters, self._parameters)
+                parameters=parameters_union(out._parameters, parameters)
             )
         else:
             out = ak.contents.IndexedOptionArray.simplified(
-                nextoutindex, out, parameters=self._parameters
+                nextoutindex, out, parameters=parameters
             )
 
         inject_nones = (
@@ -1369,7 +1375,7 @@ class IndexedOptionArray(IndexedOptionMeta[Content], Content):
 
         if inject_nones:
             return ak.contents.IndexedOptionArray.simplified(
-                outindex, out, parameters=self._parameters
+                outindex, out, parameters=parameters
             )
         else:
             return out
