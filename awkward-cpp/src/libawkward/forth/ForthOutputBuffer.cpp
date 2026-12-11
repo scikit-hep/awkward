@@ -11,87 +11,79 @@
 namespace awkward {
   ////////// helper functions
 
+  namespace {
+    template <typename WORD>
+    constexpr WORD byteswap_word(WORD word) noexcept {
+#if defined(__cpp_lib_byteswap)
+      return std::byteswap(word);
+#else
+      // C++17 fallback: GCC, Clang and MSVC recognize these patterns and
+      // emit a single bswap/rev instruction.
+      if constexpr (sizeof(WORD) == 2) {
+        return (WORD)((word >> 8) | (word << 8));
+      }
+      else if constexpr (sizeof(WORD) == 4) {
+        return ((word >> 24) & 0x000000ffu) |
+               ((word >>  8) & 0x0000ff00u) |
+               ((word <<  8) & 0x00ff0000u) |
+               ((word << 24) & 0xff000000u);
+      }
+      else {
+        static_assert(sizeof(WORD) == 8, "byteswap_word needs 2, 4 or 8 bytes");
+        return ((word >> 56) & 0x00000000000000ffull) |
+               ((word >> 40) & 0x000000000000ff00ull) |
+               ((word >> 24) & 0x0000000000ff0000ull) |
+               ((word >>  8) & 0x00000000ff000000ull) |
+               ((word <<  8) & 0x000000ff00000000ull) |
+               ((word << 24) & 0x0000ff0000000000ull) |
+               ((word << 40) & 0x00ff000000000000ull) |
+               ((word << 56) & 0xff00000000000000ull);
+      }
+#endif
+    }
+
+    // Reverse the bytes of num_items consecutive WORD-sized items starting
+    // at ptr. memcpy keeps this valid for float/double and for unaligned
+    // input; compilers lower it to plain loads/stores plus bswap.
+    template <typename WORD>
+    inline void byteswap_words(int64_t num_items, void* ptr) noexcept {
+      unsigned char* bytes = static_cast<unsigned char*>(ptr);
+      for (int64_t i = 0;  i < num_items;  i++) {
+        WORD word;
+        std::memcpy(&word, bytes, sizeof(WORD));
+        word = byteswap_word(word);
+        std::memcpy(bytes, &word, sizeof(WORD));
+        bytes += sizeof(WORD);
+      }
+    }
+  }
+
   template <typename T>
   void byteswap16(int64_t num_items, T& value) {
-    T* ptr = &value;
-    while (num_items != 0) {
-      uint16_t integer;
-      std::memcpy(&integer, ptr, sizeof(uint16_t));
-      uint16_t output = ((integer >> 8) & 0x00ff) |
-                        ((integer << 8) & 0xff00);
-      std::memcpy(ptr, &output, sizeof(T));
-      ptr = reinterpret_cast<T*>(reinterpret_cast<size_t>(ptr) + 2);
-      num_items--;
-    }
+    static_assert(sizeof(T) == 2, "byteswap16 needs a 2-byte type");
+    byteswap_words<uint16_t>(num_items, &value);
   }
 
   template <typename T>
   void byteswap32(int64_t num_items, T& value) {
-    T* ptr = &value;
-    while (num_items != 0) {
-      uint32_t integer;
-      std::memcpy(&integer, ptr, sizeof(uint32_t));
-      uint32_t output = ((integer >> 24) & 0x000000ff) |
-                        ((integer >>  8) & 0x0000ff00) |
-                        ((integer <<  8) & 0x00ff0000) |
-                        ((integer << 24) & 0xff000000);
-      std::memcpy(ptr, &output, sizeof(T));
-      ptr = reinterpret_cast<T*>(reinterpret_cast<size_t>(ptr) + 4);
-      num_items--;
-    }
+    static_assert(sizeof(T) == 4, "byteswap32 needs a 4-byte type");
+    byteswap_words<uint32_t>(num_items, &value);
   }
 
   template <typename T>
   void byteswap64(int64_t num_items, T& value) {
-    T* ptr = &value;
-    while (num_items != 0) {
-      uint64_t integer;
-      std::memcpy(&integer, ptr, sizeof(uint64_t));
-      uint64_t output = ((integer >> 56) & 0x00000000000000ff) |
-                        ((integer >> 40) & 0x000000000000ff00) |
-                        ((integer >> 24) & 0x0000000000ff0000) |
-                        ((integer >>  8) & 0x00000000ff000000) |
-                        ((integer <<  8) & 0x000000ff00000000) |
-                        ((integer << 24) & 0x0000ff0000000000) |
-                        ((integer << 40) & 0x00ff000000000000) |
-                        ((integer << 56) & 0xff00000000000000);
-      std::memcpy(ptr, &output, sizeof(T));
-      ptr = reinterpret_cast<T*>(reinterpret_cast<size_t>(ptr) + 8);
-      num_items--;
-    }
+    static_assert(sizeof(T) == 8, "byteswap64 needs an 8-byte type");
+    byteswap_words<uint64_t>(num_items, &value);
   }
 
   template <typename T>
   void byteswap_intp(int64_t num_items, T& value) {
-    T* ptr = &value;
-    if (sizeof(ssize_t) == 4) {
-      while (num_items != 0) {
-        uint32_t integer;
-        std::memcpy(&integer, ptr, sizeof(uint32_t));
-        uint32_t output = ((integer >> 24) & 0x000000ff) |
-                          ((integer >>  8) & 0x0000ff00) |
-                          ((integer <<  8) & 0x00ff0000) |
-                          ((integer << 24) & 0xff000000);
-        std::memcpy(ptr, &output, sizeof(T));
-        ptr = reinterpret_cast<T*>(reinterpret_cast<size_t>(ptr) + 4);
-        num_items--;
-      }
+    static_assert(sizeof(T) == sizeof(ssize_t), "byteswap_intp needs a pointer-sized type");
+    if constexpr (sizeof(T) == 4) {
+      byteswap_words<uint32_t>(num_items, &value);
     }
     else {
-      while (num_items != 0) {
-        uint64_t integer = *reinterpret_cast<uint64_t*>(ptr);
-        uint64_t output = ((integer >> 56) & 0x00000000000000ff) |
-                          ((integer >> 40) & 0x000000000000ff00) |
-                          ((integer >> 24) & 0x0000000000ff0000) |
-                          ((integer >>  8) & 0x00000000ff000000) |
-                          ((integer <<  8) & 0x000000ff00000000) |
-                          ((integer << 24) & 0x0000ff0000000000) |
-                          ((integer << 40) & 0x00ff000000000000) |
-                          ((integer << 56) & 0xff00000000000000);
-        std::memcpy(ptr, &output, sizeof(T));
-        ptr = reinterpret_cast<T*>(reinterpret_cast<size_t>(ptr) + 8);
-        num_items--;
-      }
+      byteswap_words<uint64_t>(num_items, &value);
     }
   }
 
@@ -127,10 +119,24 @@ namespace awkward {
 
   ////////// specialized
 
+  namespace {
+    template <typename OUT>
+    std::shared_ptr<OUT>
+    allocate_output(int64_t reserved) {
+      // malloc(0) may return nullptr; always ask for at least one item.
+      size_t items = reserved > 0 ? (size_t)reserved : 1;
+      OUT* raw = reinterpret_cast<OUT*>(std::malloc(sizeof(OUT) * items));
+      if (raw == nullptr) {
+        throw std::bad_alloc();
+      }
+      return std::shared_ptr<OUT>(raw, ForthOutputBufferDeleter());
+    }
+  }
+
   template <typename OUT>
   ForthOutputBufferOf<OUT>::ForthOutputBufferOf(int64_t initial, double resize)
     : ForthOutputBuffer(initial, resize)
-    , ptr_(new OUT[(size_t)initial], util::array_deleter<OUT>()) { }
+    , ptr_(allocate_output<OUT>(initial)) { }
 
   template <typename OUT>
   const std::shared_ptr<void>
@@ -242,12 +248,7 @@ namespace awkward {
   void
   ForthOutputBufferOf<OUT>::write_one_intp(ssize_t value, bool byteswap) noexcept {
     if (byteswap) {
-      if (sizeof(ssize_t) == 4) {
-        byteswap32(1, value);
-      }
-      else {
-        byteswap64(1, value);
-      }
+      byteswap_intp(1, value);
     }
     write_one(value);
   }
@@ -289,12 +290,7 @@ namespace awkward {
   void
   ForthOutputBufferOf<OUT>::write_one_uintp(size_t value, bool byteswap) noexcept {
     if (byteswap) {
-      if (sizeof(size_t) == 4) {
-        byteswap32(1, value);
-      }
-      else {
-        byteswap64(1, value);
-      }
+      byteswap_intp(1, value);
     }
     write_one(value);
   }
@@ -390,21 +386,11 @@ namespace awkward {
                                        ssize_t* values,
                                        bool byteswap) noexcept {
     if (byteswap) {
-      if (sizeof(ssize_t) == 4) {
-        byteswap32(num_items, *values);
-      }
-      else {
-        byteswap64(num_items, *values);
-      }
+      byteswap_intp(num_items, *values);
     }
     write_copy(num_items, values);
     if (byteswap) {
-      if (sizeof(ssize_t) == 4) {
-        byteswap32(num_items, *values);
-      }
-      else {
-        byteswap64(num_items, *values);
-      }
+      byteswap_intp(num_items, *values);
     }
   }
 
@@ -471,21 +457,11 @@ namespace awkward {
                                         size_t* values,
                                         bool byteswap) noexcept {
     if (byteswap) {
-      if (sizeof(size_t) == 4) {
-        byteswap32(num_items, *values);
-      }
-      else {
-        byteswap64(num_items, *values);
-      }
+      byteswap_intp(num_items, *values);
     }
     write_copy(num_items, values);
     if (byteswap) {
-      if (sizeof(size_t) == 4) {
-        byteswap32(num_items, *values);
-      }
-      else {
-        byteswap64(num_items, *values);
-      }
+      byteswap_intp(num_items, *values);
     }
   }
 
@@ -726,10 +702,34 @@ namespace awkward {
         }
         reservation = grown;
       }
-      std::shared_ptr<OUT> new_buffer = std::shared_ptr<OUT>(new OUT[(size_t)reservation],
-                                                             util::array_deleter<OUT>());
-      std::memcpy(new_buffer.get(), ptr_.get(), sizeof(OUT) * (size_t)reserved_);
-      ptr_ = new_buffer;
+      static_assert(std::is_trivially_copyable<OUT>::value,
+                    "ForthOutputBuffer storage must be trivially copyable");
+      ForthOutputBufferDeleter* deleter =
+        std::get_deleter<ForthOutputBufferDeleter>(ptr_);
+      if (ptr_.use_count() == 1  &&  deleter != nullptr) {
+        // Nobody else (e.g. a NumPy array from a previous output() call)
+        // holds this storage, so grow it in place: realloc can often extend
+        // the block or remap its pages instead of copying them.
+        OUT* old_raw = ptr_.get();
+        OUT* new_raw = reinterpret_cast<OUT*>(
+          std::realloc(old_raw, sizeof(OUT) * (size_t)reservation));
+        if (new_raw == nullptr) {
+          // old_raw is still valid and still owned by ptr_
+          throw std::bad_alloc();
+        }
+        deleter->released = true;   // realloc now owns old_raw
+        ptr_.reset();
+        ptr_ = std::shared_ptr<OUT>(new_raw, ForthOutputBufferDeleter());
+      }
+      else {
+        // Someone else shares the storage: leave it intact for them and
+        // copy only the items that have been written. (write_one and
+        // write_add bump length_ before resizing, so cap it at reserved_.)
+        int64_t filled = length_ < reserved_ ? length_ : reserved_;
+        std::shared_ptr<OUT> new_buffer = allocate_output<OUT>(reservation);
+        std::memcpy(new_buffer.get(), ptr_.get(), sizeof(OUT) * (size_t)filled);
+        ptr_ = new_buffer;
+      }
       reserved_ = reservation;
     }
   }

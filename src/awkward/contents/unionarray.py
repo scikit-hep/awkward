@@ -13,7 +13,6 @@ from awkward._layout import maybe_posaxis
 from awkward._meta.unionmeta import UnionMeta
 from awkward._nplikes.array_like import ArrayLike, maybe_materialize
 from awkward._nplikes.cupy import Cupy
-from awkward._nplikes.jax import Jax
 from awkward._nplikes.numpy import Numpy
 from awkward._nplikes.numpy_like import IndexType, NumpyMetadata
 from awkward._nplikes.placeholder import PlaceholderArray
@@ -284,6 +283,7 @@ class UnionArray(UnionMeta[Content], Content):
         tags = ak.index.Index8.empty(length, backend.nplike)
         index = ak.index.Index64.empty(length, backend.nplike)
         contents = []
+        merged_contents = False
 
         # For each outer union content
         for i, self_cont in enumerate(self_contents):
@@ -330,6 +330,7 @@ class UnionArray(UnionMeta[Content], Content):
                                 )
                             )
                             contents[k] = contents[k]._mergemany([inner_cont])
+                            merged_contents = True
                             unmerged = False
                             break
 
@@ -411,6 +412,7 @@ class UnionArray(UnionMeta[Content], Content):
                             )
                         )
                         contents[k] = contents[k]._mergemany([self_cont])
+                        merged_contents = True
                         unmerged = False
                         break
 
@@ -452,26 +454,13 @@ class UnionArray(UnionMeta[Content], Content):
                 # only want to affect the part of the UnionArray.index for this tag
                 selection = tags.data == tag
 
-                if isinstance(backend.nplike, Jax):
-                    # function-composition of this part of the UnionArray.index with the IndexedArray.index
-                    index._data = index.data.at[selection].set(
-                        content.index.data[index.data[selection]]
+                index.data[selection] = content.index.data[index.data[selection]]
+                # now we don't have an IndexedArray anymore, but we want to preserve its parameters
+                contents[tag] = content.content.copy(
+                    parameters=parameters_union(
+                        content.content.parameters, content.parameters
                     )
-                    # now we don't have an IndexedArray anymore, but we want to preserve its parameters
-                    contents[tag] = content.content.copy(
-                        parameters=parameters_union(
-                            content.content.parameters, content.parameters
-                        )
-                    )
-                else:
-                    # function-composition of this part of the UnionArray.index with the IndexedArray.index
-                    index.data[selection] = content.index.data[index.data[selection]]
-                    # now we don't have an IndexedArray anymore, but we want to preserve its parameters
-                    contents[tag] = content.content.copy(
-                        parameters=parameters_union(
-                            content.content.parameters, content.parameters
-                        )
-                    )
+                )
 
         # If any contents are options, ensure all contents are options!
         if any(c.is_option for c in contents):
@@ -483,6 +472,24 @@ class UnionArray(UnionMeta[Content], Content):
                 else ak.contents.UnmaskedArray(c)
                 for c in contents
             ]
+
+        # Mergeability can broaden after merging (for example, a list's
+        # content becomes a union). Reconsider earlier groups only when this
+        # pass merged contents. A further pass is needed only if it will reduce
+        # the number of branches, bounding the number of retries.
+        if merged_contents and any(
+            left._mergeable_next(right, mergebool, mergecastable)
+            for i, left in enumerate(contents)
+            for right in contents[i + 1 :]
+        ):
+            return cls.simplified(
+                tags,
+                index,
+                contents,
+                parameters=parameters,
+                mergebool=mergebool,
+                mergecastable=mergecastable,
+            )
 
         if len(contents) == 1:
             next = contents[0]._carry(index, True)
@@ -1733,10 +1740,7 @@ class UnionArray(UnionMeta[Content], Content):
                 new_index_values = self._backend.nplike.arange(
                     num_tag, dtype=index.dtype
                 )
-                if isinstance(self._backend.nplike, Jax):
-                    index = index.at[is_tag].set(new_index_values)
-                else:
-                    index[is_tag] = new_index_values
+                index[is_tag] = new_index_values
                 contents[tag] = self.project(tag)
 
             contents[tag] = (

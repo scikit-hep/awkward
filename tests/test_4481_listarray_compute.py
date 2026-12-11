@@ -205,8 +205,8 @@ def host_implementation():
         if isinstance(node, ast.FunctionDef)
         and node.name
         in (
-            "_int64_device_params",
             "_make_count_row",
+            "_int64_device_params",
             "awkward_ListArray_getitem_next_range_carrylength",
             "awkward_ListArray_rpad_and_clip_length_axis1",
         )

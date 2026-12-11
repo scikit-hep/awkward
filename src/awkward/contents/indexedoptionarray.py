@@ -10,7 +10,6 @@ from awkward._backends.backend import Backend
 from awkward._layout import maybe_posaxis
 from awkward._meta.indexedoptionmeta import IndexedOptionMeta
 from awkward._nplikes.array_like import ArrayLike, maybe_materialize
-from awkward._nplikes.jax import Jax
 from awkward._nplikes.numpy import Numpy
 from awkward._nplikes.numpy_like import IndexType, NumpyMetadata
 from awkward._nplikes.placeholder import PlaceholderArray
@@ -170,20 +169,25 @@ class IndexedOptionArray(IndexedOptionMeta[Content], Content):
                 inner = content.to_IndexedOptionArray64().index
             result = ak.index.Index64.empty(index.length, nplike=backend.nplike)
 
-            backend.maybe_kernel_error(
-                backend[
-                    "awkward_IndexedArray_simplify",
-                    result.dtype.type,
-                    index.dtype.type,
-                    inner.dtype.type,
-                ](
-                    result.data,
-                    index.data,
-                    index.length,
-                    inner.data,
-                    inner.length,
+            if backend.name == "cuda":
+                from awkward._connect.cuda._index_guard import simplify_index
+
+                result = simplify_index(backend, result, index, inner)
+            else:
+                backend.maybe_kernel_error(
+                    backend[
+                        "awkward_IndexedArray_simplify",
+                        result.dtype.type,
+                        index.dtype.type,
+                        inner.dtype.type,
+                    ](
+                        result.data,
+                        index.data,
+                        index.length,
+                        inner.data,
+                        inner.length,
+                    )
                 )
-            )
             return IndexedOptionArray(
                 result,
                 content.content,
@@ -1752,20 +1756,11 @@ class IndexedOptionArray(IndexedOptionMeta[Content], Content):
             is_none = original_index < 0
             num_none = nplike.index_as_shape_item(nplike.count_nonzero(is_none))
             new_index = nplike.empty(self._index.length, dtype=self._index.dtype)
-            if isinstance(nplike, Jax):
-                new_index = new_index.at[is_none].set(-1)
-                new_index = new_index.at[~is_none].set(
-                    nplike.arange(
-                        nplike.shape_item_as_index(new_index.size - num_none),
-                        dtype=self._index.dtype,
-                    )
-                )
-            else:
-                new_index[is_none] = -1
-                new_index[~is_none] = nplike.arange(
-                    nplike.shape_item_as_index(new_index.size - num_none),
-                    dtype=self._index.dtype,
-                )
+            new_index[is_none] = -1
+            new_index[~is_none] = nplike.arange(
+                nplike.shape_item_as_index(new_index.size - num_none),
+                dtype=self._index.dtype,
+            )
             projected = self.project()
             return ak.contents.IndexedOptionArray(
                 ak.index.Index(new_index, nplike=self._backend.nplike),
@@ -1794,6 +1789,9 @@ class IndexedOptionArray(IndexedOptionMeta[Content], Content):
         return out
 
     def _to_backend(self, backend: Backend) -> Self:
+        validate = getattr(self._index, "_validate_before_transfer", None)
+        if validate is not None:
+            validate(backend.nplike)
         content = self._content.to_backend(backend)
         index = self._index.to_nplike(backend.nplike)
         return IndexedOptionArray(index, content, parameters=self._parameters)

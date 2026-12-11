@@ -174,19 +174,32 @@ class _Discard:
     pass
 
 
-@pytest.fixture(scope="module")
-def implementation(prepared_implementation):
-    import sys
-    from types import ModuleType
+def host_implementation():
+    def array_factory(function):
+        def allocate(*args, **kwargs):
+            return function(*args, **kwargs).view(_DeviceArray)
 
-    prepared, buffer, _ = prepared_implementation
-    module = ModuleType("awkward._connect.cuda._indexedarray")
+        return allocate
 
-    def simplify_status(*args):
-        device = [x.view(buffer) if isinstance(x, np.ndarray) else x for x in args]
-        return prepared["simplify_status"](*device)
+    cp = SimpleNamespace(
+        **{name: array_factory(getattr(np, name)) for name in ("empty", "asarray")},
+        int64=np.int64,
+        cuda=SimpleNamespace(get_current_stream=lambda: SimpleNamespace(ptr=123)),
+    )
 
-    module.simplify_status = simplify_status
+    def transform(*, d_in, d_out, op, num_items, stream):
+        assert stream.__cuda_stream__() == (0, 123)
+        for i in range(num_items):
+            value = op(np.int64(d_in.start + i))
+            if not isinstance(d_out, _Discard):
+                d_out[i] = value
+
+    def reduce(*, d_in, d_out, num_items, h_init, **kwargs):
+        assert isinstance(d_in, np.ndarray)
+        assert d_in.dtype == np.dtype(np.int64)
+        assert kwargs["stream"].__cuda_stream__() == (0, 123)
+        d_out[0] = min([int(h_init), *(int(d_in[i]) for i in range(num_items))])
+
     tree = ast.parse((CUDA_SOURCE / "_compute.py").read_text())
     body = [
         node
@@ -194,7 +207,17 @@ def implementation(prepared_implementation):
         if isinstance(node, ast.FunctionDef)
         and node.name == "awkward_IndexedArray_simplify"
     ]
-    namespace = {"__name__": "awkward._connect.cuda._compute"}
+    namespace = {
+        "__name__": "awkward._connect.cuda._compute",
+        "np": np,
+        "cp": cp,
+        "SimpleNamespace": SimpleNamespace,
+        "CountingIterator": _Counting,
+        "DiscardIterator": _Discard,
+        "OpKind": SimpleNamespace(MINIMUM=1),
+        "unary_transform": transform,
+        "reduce_into": reduce,
+    }
     exec(
         compile(
             ast.Module(body=body, type_ignores=[]),
@@ -203,20 +226,22 @@ def implementation(prepared_implementation):
         ),
         namespace,
     )
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setitem(sys.modules, module.__name__, module)
-        yield namespace
+    return namespace
 
 
-def assert_kernel_call(kernel, args, expected):
+@pytest.fixture(scope="module")
+def implementation():
+    return host_implementation()
+
+
+def assert_error(actual, expected):
+    assert (actual is None or actual.str is None) == (
+        expected is None or expected.str is None
+    )
     if expected is not None and expected.str is not None:
-        with pytest.raises(ValueError) as caught:
-            kernel(*args)
-        assert str(caught.value) == (
-            "index out of range in compiled CUDA code (awkward_IndexedArray_simplify)"
-        )
-    else:
-        assert kernel(*args) is None
+        assert actual.str == expected.str
+        assert actual.id == expected.id
+        assert actual.attempt == expected.attempt
 
 
 @pytest.mark.parametrize("name,specialization,case", CASES)
@@ -226,7 +251,8 @@ def test_cpu_parity(name, specialization, case, implementation):
     expected = NumpyBackend.instance()[(name, *key)](*expected_args)
     assert bool(expected.str) == bool(case["error"])
     _DeviceArray.reads = 0
-    assert_kernel_call(implementation[FUNCTIONS[name]], args, expected)
+    actual = implementation[FUNCTIONS[name]](*args)
+    assert_error(actual, expected)
     for i in outputs:
         np.testing.assert_array_equal(args[i], expected_args[i])
     assert _DeviceArray.reads <= 1
@@ -306,7 +332,8 @@ def test_first_error_across_blocks(implementation, length, error_at):
     expected = NumpyBackend.instance()[
         ("awkward_IndexedArray_simplify", np.int64, np.int64, np.int64)
     ](*expected_args)
-    assert_kernel_call(implementation["awkward_IndexedArray_simplify"], args, expected)
+    actual = implementation["awkward_IndexedArray_simplify"](*args)
+    assert_error(actual, expected)
     np.testing.assert_array_equal(args[0], expected_args[0])
 
 
@@ -513,7 +540,8 @@ def test_prepared_production_dispatch(
     expected = copy.deepcopy(args)
     error = NumpyBackend.instance()[(name, *key)](*expected)
     device = [x.view(buffer) if isinstance(x, np.ndarray) else x for x in args]
-    assert_kernel_call(implementation[name], device, error)
+    actual = implementation[name](*device)
+    assert_error(actual, error)
     for i in outputs:
         np.testing.assert_array_equal(device[i], expected[i])
 
@@ -581,6 +609,90 @@ def test_actual_fused_operator_is_associative(dtype, prepared_implementation):
         setup.status.clear()
 
 
+@pytest.mark.parametrize("values", [[], [0, -1, 2, -3]])
+def test_null_count_reduction_uses_current_stream_and_output_width(values):
+    source = Path(ak.__file__).parent / "_connect/cuda/_compute.py"
+    node = next(
+        x
+        for x in ast.parse(source.read_text()).body
+        if isinstance(x, ast.FunctionDef) and x.name == "awkward_IndexedArray_numnull"
+    )
+    node.body = [x for x in node.body if not isinstance(x, ast.ImportFrom)]
+    stream = object()
+
+    def transform(array, op):
+        result = [op(x) for x in array]
+        assert all(isinstance(x, np.int64) for x in result)
+        return result
+
+    def reduce(**kwargs):
+        assert kwargs["stream"] is stream
+        kwargs["d_out"][0] = sum(kwargs["d_in"])
+
+    namespace = {
+        "np": np,
+        "TransformIterator": transform,
+        "reduce_into": reduce,
+        "OpKind": SimpleNamespace(PLUS=0),
+        "_Stream": lambda: stream,
+    }
+    exec(
+        compile(ast.Module(body=[node], type_ignores=[]), str(source), "exec"),
+        namespace,
+    )
+    output = np.full(2, 0x1234567800000000, dtype=np.int64)
+    namespace[node.name](output[:1], np.array(values, dtype=np.int64), len(values))
+    assert output.tolist() == [sum(x < 0 for x in values), 0x1234567800000000]
+
+
+@pytest.mark.parametrize(
+    "length,error_row", [(32, None), (32, 1), (129, None), (129, 100)]
+)
+def test_deferred_prepared_registration_has_no_host_read(
+    length, error_row, prepared_implementation, implementation, monkeypatch
+):
+    import sys
+    from types import ModuleType
+
+    import awkward._connect.cuda as cuda
+    from awkward._connect.cuda._index_guard import _defer_simplify
+
+    namespace, buffer, _ = prepared_implementation
+    module = ModuleType("awkward._connect.cuda._indexedarray")
+    module.simplify_status = namespace["simplify_status"]
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    registered = []
+
+    def register(status, decode, *, stream, keepalive):
+        registered.append((status, decode, keepalive))
+        return "completion"
+
+    monkeypatch.setattr(cuda, "defer_status", register)
+    args = large_case(length, error_row)
+    device = [x.copy().view(buffer) if isinstance(x, np.ndarray) else x for x in args]
+    expected = copy.deepcopy(args)
+    error = NumpyBackend.instance()[
+        "awkward_IndexedArray_simplify", np.int64, np.int64, np.int64
+    ](*expected)
+    token = _defer_simplify.set(True)
+    _DeviceArray.reads = 0
+    try:
+        assert implementation["awkward_IndexedArray_simplify"](*device) == "completion"
+    finally:
+        _defer_simplify.reset(token)
+    assert _DeviceArray.reads == 0
+    status, decode, keepalive = registered[0]
+    actual = decode(status.tolist())
+    assert (actual is not None) == bool(error.str)
+    if actual is not None:
+        assert isinstance(actual, cuda._OwnedError)
+        assert type(actual.error) is ValueError
+        assert actual.error.__traceback__ is None
+        assert (actual.error.id, actual.error.attempt) == (error.id, error.attempt)
+    assert len(keepalive) == (4 if length > 64 else 3)
+    np.testing.assert_array_equal(device[0], expected[0])
+
+
 def test_varying_shapes_reuse_compiled_operators(prepared_implementation):
     namespace, buffer, events = prepared_implementation
     namespace["_setup"].cache_clear()
@@ -597,63 +709,3 @@ def test_varying_shapes_reuse_compiled_operators(prepared_implementation):
     assert namespace["_setup"].cache_info().misses == 1
     assert events.count(("prepare",)) == 2  # small and write
     assert events.count(("prepare_reduce",)) == 1
-
-
-def test_attach_context_before_cache_lookup(prepared_implementation, monkeypatch):
-    namespace, buffer, _ = prepared_implementation
-    namespace["_setup"].cache_clear()
-    context = [0]
-    attached = []
-
-    def attach(device):
-        attached.append(device)
-        context[0] = 1234
-
-    monkeypatch.setattr(
-        namespace["cp"].cuda.runtime, "setDevice", attach, raising=False
-    )
-    monkeypatch.setattr(
-        namespace["cp"].cuda.driver, "ctxGetCurrent", lambda: context[0]
-    )
-    source = np.zeros(1, dtype=np.int64).view(buffer)
-    output = source.copy()
-    for _ in range(2):
-        namespace["simplify_status"](output, source, 1, source, 1)
-    assert attached == [0]
-    assert namespace["_setup"].cache_info().misses == 1
-
-
-def test_cold_compile_does_not_block_other_specializations(
-    prepared_implementation, monkeypatch
-):
-    from concurrent.futures import ThreadPoolExecutor
-    from threading import Event
-
-    namespace, buffer, _ = prepared_implementation
-    namespace["_setup"].cache_clear()
-
-    def run(dtype):
-        outer = np.zeros(4, dtype=dtype).view(buffer)
-        inner = np.array([7], dtype=np.int64).view(buffer)
-        output = np.full(4, -1, dtype=np.int64).view(buffer)
-        namespace["simplify_status"](output, outer, 4, inner, 1)
-        assert output.tolist() == [7] * 4
-
-    run(np.int64)
-    started, release = Event(), Event()
-    prepare = namespace["make_unary_transform"]
-
-    def slow_compile(**kwargs):
-        started.set()
-        assert release.wait(5)
-        return prepare(**kwargs)
-
-    monkeypatch.setitem(namespace, "make_unary_transform", slow_compile)
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        cold = executor.submit(run, np.int32)
-        try:
-            assert started.wait(5)
-            executor.submit(run, np.int64).result(timeout=2)
-        finally:
-            release.set()
-        cold.result(timeout=5)

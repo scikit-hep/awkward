@@ -21,6 +21,7 @@ from awkward._attrs import Attrs, attrs_of, without_transient_attrs
 from awkward._backends.dispatch import register_backend_lookup_factory
 from awkward._backends.numpy import NumpyBackend
 from awkward._behavior import behavior_of, get_array_class, get_record_class
+from awkward._experimental import experimental
 from awkward._layout import wrap_layout
 from awkward._namedaxis import (
     NAMED_AXIS_KEY,
@@ -180,10 +181,10 @@ class Array(NDArrayOperatorsMixin, Iterable, Sized):
         with_name (None or str): Gives tuples and records a name that can be
             used to override their behavior (see below).
         check_valid (bool): If True, verify that the #layout is valid.
-        backend (None, `"cpu"`, `"jax"`, `"cuda"`): If `"cpu"`, the Array will be placed in
+        backend (None, `"cpu"`, `"cuda"`): If `"cpu"`, the Array will be placed in
             main memory for use with other `"cpu"` Arrays and Records; if `"cuda"`,
-            the Array will be placed in GPU global memory using CUDA; if `"jax"`, the structure
-            is copied to the CPU for use with JAX. if None, the `data` are left untouched.
+            the Array will be placed in GPU global memory using CUDA. If None,
+            the `data` are left untouched.
 
     High-level array that can contain data of any type.
 
@@ -295,13 +296,9 @@ class Array(NDArrayOperatorsMixin, Iterable, Sized):
     JAX
     ********
 
-    Derivatives of a calculation on an #ak.Array (s) can be calculated with
-    [JAX](https://github.com/google/jax#readme), but only if the array
-    functions in `ak` / `numpy` are used, not the functions in the `jax`
-    library directly (apart from e.g. `jax.grad`).
+    JAX arrays can be exchanged with #ak.to_jax and #ak.from_jax. Awkward
+    Arrays do not support a JAX backend or JAX automatic differentiation.
 
-    Like NumPy ufuncs, the function and its derivatives are evaluated on the
-    numeric leaves of the data structure, maintaining structure in the output.
     """
 
     # lazily built caches, reset by `_update_class`
@@ -397,8 +394,6 @@ class Array(NDArrayOperatorsMixin, Iterable, Sized):
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
         cls._plain_setattr = _has_plain_setattr(cls)
-
-        ak.jax.register_behavior_class(cls)
 
     _histogram_module_ = awkward._connect.hist
 
@@ -1704,6 +1699,50 @@ class Array(NDArrayOperatorsMixin, Iterable, Sized):
         with ak._errors.OperationErrorContext(name, inputs, kwargs):
             return ak._connect.numpy.array_ufunc(ufunc, method, inputs, kwargs)
 
+    @experimental
+    def __cupy_override_elementwise_kernel__(self, kernel, *inputs, **kwargs):
+        """
+        Intercepts attempts to pass this Array to a CuPy
+        [universal function](https://docs.cupy.dev/en/stable/reference/ufunc.html)
+        or a user-defined
+        [cupy.ElementwiseKernel](https://docs.cupy.dev/en/stable/user_guide/kernel.html)
+        and passes it through the Array's structure, in the same way as
+        #ak.Array.__array_ufunc__ does for NumPy ufuncs.
+
+        The Array must have the `"cuda"` backend (see #ak.to_backend). For
+        example,
+
+            >>> import cupy as cp
+            >>> array = ak.to_backend(ak.Array([[1.1, -2.2, 3.3], [], [-4.4]]), "cuda")
+            >>> cp.abs(array).show()
+            [[1.1, 2.2, 3.3],
+             [],
+             [4.4]]
+
+            >>> squared_difference = cp.ElementwiseKernel(
+            ...     "float64 x, float64 y", "float64 z", "z = (x - y) * (x - y)", "sqdiff"
+            ... )
+            >>> squared_difference(array, 1.1).show()
+            [[0, 10.9, 4.84],
+             [],
+             [30.2]]
+
+        A CuPy ufunc that has a NumPy counterpart, such as `cp.add`, gives
+        the same result as the NumPy ufunc, such as `np.add`, including
+        behavior overloads registered for the NumPy ufunc. Overloads for a
+        custom kernel are registered under the kernel object itself.
+
+        Only input arguments can be passed: output arguments and `out=` are
+        not supported.
+
+        See also #__array_ufunc__.
+        """
+        name = ak._connect.numpy.cupy_kernel_name(kernel)
+        with ak._errors.OperationErrorContext(name, inputs, kwargs):
+            return ak._connect.numpy.array_cupy_elementwise_kernel(
+                kernel, inputs, kwargs
+            )
+
     def __array_function__(self, func, types, args, kwargs):
         """
         Intercepts attempts to pass this Array to those NumPy functions other
@@ -1881,10 +1920,10 @@ class Record(NDArrayOperatorsMixin):
         with_name (None or str): Gives the record type a name that can be
             used to override its behavior (see below).
         check_valid (bool): If True, verify that the #layout is valid.
-        backend (None, `"cpu"`, `"jax"`, `"cuda"`): If `"cpu"`, the Array will be placed in
+        backend (None, `"cpu"`, `"cuda"`): If `"cpu"`, the Array will be placed in
             main memory for use with other `"cpu"` Arrays and Records; if `"cuda"`,
-            the Array will be placed in GPU global memory using CUDA; if `"jax"`, the structure
-            is copied to the CPU for use with JAX. if None, the `data` are left untouched.
+            the Array will be placed in GPU global memory using CUDA. If None,
+            the `data` are left untouched.
 
     High-level record that can contain fields of any type.
 
@@ -1987,8 +2026,6 @@ class Record(NDArrayOperatorsMixin):
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
         cls._plain_setattr = _has_plain_setattr(cls)
-
-        ak.jax.register_behavior_class(cls)
 
     def _set_state(self, layout, behavior, attrs):
         # skip `__setattr__`'s per-name checks, see `_has_plain_setattr`
@@ -2587,6 +2624,21 @@ class Record(NDArrayOperatorsMixin):
         name = f"{type(ufunc).__module__}.{ufunc.__name__}.{method!s}"
         with ak._errors.OperationErrorContext(name, inputs, kwargs):
             return ak._connect.numpy.array_ufunc(ufunc, method, inputs, kwargs)
+
+    @experimental
+    def __cupy_override_elementwise_kernel__(self, kernel, *inputs, **kwargs):
+        """
+        Intercepts attempts to pass this Record to a CuPy ufunc or
+        `cupy.ElementwiseKernel` and passes it through the Record's structure.
+
+        See #ak.Array.__cupy_override_elementwise_kernel__ for a more complete
+        description.
+        """
+        name = ak._connect.numpy.cupy_kernel_name(kernel)
+        with ak._errors.OperationErrorContext(name, inputs, kwargs):
+            return ak._connect.numpy.array_cupy_elementwise_kernel(
+                kernel, inputs, kwargs
+            )
 
     @property
     def numba_type(self):

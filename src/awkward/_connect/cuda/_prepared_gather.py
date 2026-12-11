@@ -83,7 +83,7 @@ class _Gather:
         self.iterator = CountingIterator(np.int64(0))
         self.prepared = None
 
-    def __call__(self, output, outer, inner, length, stream):
+    def __call__(self, output, outer, inner, length, stream, *, keepalive=None):
         self.outer.bind(outer)
         self.inner.bind(inner)
         try:
@@ -195,11 +195,11 @@ def _first_error(left, right):
 
 
 class _Regular(_Gather):
-    # ``offsets`` is bound to ``offsetslength`` entries, so ``rows`` is read
-    # from its shape. ``chunk_size`` is a tuning constant, not an input size.
-    def __init__(self, offsets_dtype, chunk_size):
+    def __init__(self, offsets_dtype, chunk_size, capture_bounds=False):
         self.outer = size = _ArrayState(np.int64)
         self.inner = offsets = _ArrayState(offsets_dtype)
+        self.bounds = bounds = _ArrayState(np.int64)
+        self.capture_bounds = capture_bounds
 
         def check(i):
             rows = len(offsets) - 1
@@ -210,6 +210,11 @@ class _Regular(_Gather):
                 # Assignment targets the device array substituted by CCCL.
                 # pylint: disable-next=unsupported-assignment-operation
                 size[0] = -1 if first < 0 else first
+                if capture_bounds:
+                    # Extra boundary metadata is private scratch, not a new
+                    # canonical kernel output or a write past size[0].
+                    bounds[0] = np.int64(offsets[0])  # pylint: disable=unsupported-assignment-operation
+                    bounds[1] = np.int64(offsets[len(offsets) - 1])  # pylint: disable=unsupported-assignment-operation
             for row in range(start, stop):
                 count = np.int64(offsets[row + 1]) - np.int64(offsets[row])
                 if count < 0:
@@ -236,14 +241,24 @@ class _Regular(_Gather):
             self.outer.clear()
             self.inner.clear()
 
-    def validate(self, size, offsets, length, stream):
+    def validate(
+        self, size, offsets, length, stream, *, status=None, bounds=None, keepalive=None
+    ):
         chunks = (length - 1 + self.chunk_size - 1) // self.chunk_size
-        status = cp.empty(1, dtype=cp.int64)
-        if chunks == 1:
-            self(status, size, offsets, length, 1, stream)
-            return status
-        errors = cp.empty(chunks, dtype=cp.int64)
-        self(errors, size, offsets, length, chunks, stream)
+        if status is None:
+            status = cp.empty(1, dtype=cp.int64)
+        if self.capture_bounds:
+            self.bounds.bind(bounds)
+        try:
+            if chunks == 1:
+                self(status, size, offsets, length, 1, stream)
+                return status
+            errors = cp.empty(chunks, dtype=cp.int64)
+            if keepalive is not None:
+                keepalive.append(errors)
+            self(errors, size, offsets, length, chunks, stream)
+        finally:
+            self.bounds.clear()
         if self.reducer is None:
             self.reduce_operation = make_op_adapter(_first_error)
             self.reducer = make_reduce_into(
@@ -262,33 +277,55 @@ class _Regular(_Gather):
         }
         storage_bytes = self.reducer(temp_storage=None, **arguments)
         storage = cp.empty(storage_bytes, dtype=cp.uint8)
+        if keepalive is not None:
+            keepalive.append(storage)
         self.reducer(temp_storage=storage, **arguments)
         return status
 
 
 @lru_cache(maxsize=16)
-def _regular_setup(device, context, offsets_dtype, chunk_size):
-    return _Regular(offsets_dtype, chunk_size)
+def _regular_setup(device, context, offsets_dtype, chunk_size, capture_bounds=False):
+    return _Regular(offsets_dtype, chunk_size, capture_bounds)
 
 
-def regular_status(size, offsets, length, stream, *, chunk_size=64):
+def regular_status(
+    size,
+    offsets,
+    length,
+    stream,
+    *,
+    chunk_size=64,
+    status=None,
+    bounds=None,
+    keepalive=None,
+):
     # The A100 sweep favors 64-row chunks: bounded serial work, fewer error
     # values, and no reduction launch for inputs containing at most 64 rows.
     if chunk_size < 1:
         raise ValueError("chunk_size must be positive")
+    if bounds is not None:
+        # The trim endpoint belongs to the declared span, not spare capacity.
+        offsets = offsets[:length]
     with _lock:
         setup = _regular_setup(
             cp.cuda.runtime.getDevice(),
             cp.cuda.driver.ctxGetCurrent(),
             offsets.dtype.str,
             chunk_size,
+            bounds is not None,
         )
-        return setup.validate(size, offsets, length, stream)
+        return setup.validate(
+            size,
+            offsets,
+            length,
+            stream,
+            status=status,
+            bounds=bounds,
+            keepalive=keepalive,
+        )
 
 
 class _ParallelRanges(_Gather):
-    # ``starts`` is bound to ``groups`` entries and ``source`` to
-    # ``groups * width``; both sizes are read from those shapes.
     def __init__(self, starts_dtype, source_dtype):
         self.outer = starts = _ArrayState(starts_dtype)
         self.inner = source = _ArrayState(source_dtype)
@@ -378,7 +415,17 @@ class _DropCount(_Gather):
         self.iterator = CountingIterator(np.int64(0))
         self.prepared = None
 
-    def __call__(self, counts, offsets, indexes, length, length_indexes, stream):
+    def __call__(
+        self,
+        counts,
+        offsets,
+        indexes,
+        length,
+        length_indexes,
+        stream,
+        *,
+        keepalive=None,
+    ):
         self.outer.bind(offsets, length)
         self.inner.bind(indexes, length_indexes)
         try:
@@ -430,7 +477,17 @@ class _DropCountTiled(_Gather):
         self.initial = np.asarray(0, dtype=np.int64)
         self.lanes = lanes
 
-    def __call__(self, counts, offsets, indexes, length, length_indexes, stream):
+    def __call__(
+        self,
+        counts,
+        offsets,
+        indexes,
+        length,
+        length_indexes,
+        stream,
+        *,
+        keepalive=None,
+    ):
         partials = cp.empty(length * self.lanes, dtype=cp.int64)
         boundaries = cp.empty(length + 1, dtype=cp.int64)
         self.outer.bind(offsets, length)
@@ -466,6 +523,8 @@ class _DropCountTiled(_Gather):
         }
         storage_bytes = self.reducer(temp_storage=None, **arguments)
         storage = cp.empty(storage_bytes, dtype=cp.uint8)
+        if keepalive is not None:
+            keepalive.extend((partials, boundaries, storage))
         self.reducer(temp_storage=storage, **arguments)
 
 
@@ -508,10 +567,30 @@ class _Drop:
         self.operation = None
         self.initial = np.asarray(0, dtype=np.int64)
 
-    def __call__(self, output, indexes, offsets, length, length_indexes, stream):
+    def __call__(
+        self,
+        output,
+        indexes,
+        offsets,
+        length,
+        length_indexes,
+        stream,
+        *,
+        keepalive=None,
+    ):
         counts = cp.empty(length, dtype=cp.int64)
         prefix = cp.empty(length, dtype=cp.int64)
-        self.count(counts, offsets, indexes, length, length_indexes, stream)
+        if keepalive is not None:
+            keepalive.extend((counts, prefix))
+        self.count(
+            counts,
+            offsets,
+            indexes,
+            length,
+            length_indexes,
+            stream,
+            keepalive=keepalive,
+        )
         if self.scanner is None:
             self.operation = make_op_adapter(OpKind.PLUS)
             self.scanner = make_inclusive_scan(
@@ -527,6 +606,8 @@ class _Drop:
         }
         storage_bytes = self.scanner(temp_storage=None, **arguments)
         storage = cp.empty(storage_bytes, dtype=cp.uint8)
+        if keepalive is not None:
+            keepalive.append(storage)
         self.scanner(temp_storage=storage, **arguments)
         self.write(output, offsets, prefix, length, stream)
         # Reuse the first count as the error flag instead of allocating status.
@@ -538,9 +619,9 @@ def _drop_setup(device, context, dtype, tiled):
     return _Drop(dtype, tiled)
 
 
-def drop_status(output, indexes, offsets, length_offsets, length_indexes, stream):
-    # Select from host metadata; a content-size hint can overestimate work
-    # for sliced layouts, so the crossover must also be checked on a GPU.
+def drop_status(
+    output, indexes, offsets, length_offsets, length_indexes, stream, *, keepalive=None
+):
     tiled = length_indexes > 1024 * max(length_offsets - 1, 1)
     with _lock:
         setup = _drop_setup(
@@ -549,4 +630,12 @@ def drop_status(output, indexes, offsets, length_offsets, length_indexes, stream
             offsets.dtype.str,
             tiled,
         )
-        return setup(output, indexes, offsets, length_offsets, length_indexes, stream)
+        return setup(
+            output,
+            indexes,
+            offsets,
+            length_offsets,
+            length_indexes,
+            stream,
+            keepalive=keepalive,
+        )

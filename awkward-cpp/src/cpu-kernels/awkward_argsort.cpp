@@ -19,10 +19,19 @@ ERROR awkward_argsort(
   int64_t offsetslength,
   bool ascending,
   bool stable) {
+  bool only_trivial;
   const auto error = awkward::kernel::validate_sort_offsets(
-      offsets, offsetslength, length, FILENAME(__LINE__));
+      offsets, offsetslength, length, FILENAME(__LINE__), &only_trivial);
   if (error.str != nullptr) {
     return error;
+  }
+  if (only_trivial) {
+    const int64_t covered = offsetslength > 0 ? static_cast<int64_t>(offsets[offsetslength - 1]) : 0;
+    const int64_t origin = offsetslength > 0 ? static_cast<int64_t>(offsets[0]) : 0;
+    if (origin != 0) std::iota(toptr, toptr + origin, int64_t{0});
+    if (covered > origin) std::fill(toptr + origin, toptr + covered, int64_t{0});
+    if (covered < length) std::iota(toptr + covered, toptr + length, covered);
+    return success();
   }
   // The uncovered suffix retains global identity indices, including zero coverage.
   std::iota(toptr, toptr + length, int64_t{0});
@@ -126,3 +135,8 @@ ARGSORT_OFF(awkward_argsort_float64_int32, double, int32_t)
 ARGSORT_OFF(awkward_argsort_float64_uint32, double, uint32_t)
 ARGSORT_OFF(awkward_argsort_float64_uint64, double, uint64_t)
 ARGSORT_OFF(awkward_argsort_float64_int64, double, int64_t)
+
+ARGSORT_OFF(awkward_argsort_float128_int32, long double, int32_t)
+ARGSORT_OFF(awkward_argsort_float128_uint32, long double, uint32_t)
+ARGSORT_OFF(awkward_argsort_float128_uint64, long double, uint64_t)
+ARGSORT_OFF(awkward_argsort_float128_int64, long double, int64_t)

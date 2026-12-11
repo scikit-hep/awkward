@@ -12,6 +12,7 @@ from itertools import islice
 
 import numpy
 
+from awkward._connect.jax import is_jax_array
 from awkward._nplikes.numpy_like import NumpyMetadata
 from awkward._typing import Any, ParamSpec, TypeVar
 
@@ -43,7 +44,9 @@ class ErrorContext:
         return context
 
     @classmethod
-    def cuda_primary(cls):
+    def cuda_primary(cls, *, concise=False):
+        # `concise` is accepted for callers that predate metadata-only capture;
+        # capture is always concise now.
         """Capture bounded, host-only diagnostic metadata without retaining buffers."""
         context = cls.primary()
         if context is None:
@@ -95,9 +98,7 @@ class ErrorContext:
                 self._slate.__dict__.clear()
 
     def decorate_exception(self, cls: type[E], exception: E) -> E:
-        # CUDA dispatch already captured a host-only note. Reuse it for an
-        # immediate error too: formatting the original context would read device
-        # values while unwinding the public call.
+        # Reuse CUDA's metadata-only snapshot while unwinding an eager error.
         context = self.__dict__.get("_cuda_snapshot", self)
         note = context.note
         if issubclass(cls, (NotImplementedError, AssertionError)):
@@ -161,6 +162,17 @@ class ErrorContext:
                     last = valuestr[: last - 3].rfind("...") + 3
                 valuestr = valuestr[:last]
 
+            if len(valuestr) > width:
+                valuestr = valuestr[: width - 3] + "..."
+
+        elif is_jax_array(value):
+            # Conversions still accept JAX arrays/tracers, but they are no
+            # longer nplikes. Do not iterate, transfer, or take len() of a
+            # zero-dimensional array while decorating a conversion error.
+            valuestr = (
+                f"{type(value).__name__}(shape={getattr(value, 'shape', None)}, "
+                f"dtype={getattr(value, 'dtype', None)})"
+            )
             if len(valuestr) > width:
                 valuestr = valuestr[: width - 3] + "..."
 
@@ -446,7 +458,7 @@ def with_operation_context(func: Callable[P, T]) -> Callable[P, T]:
     return wrapper
 
 
-def _cuda_argument(value, *, depth=0):
+def _cuda_argument(value, *, depth=0, concise=False):
     """Never inspect array values: formatting a CUDA array can synchronize."""
     from awkward import contents, highlevel, index, record
 

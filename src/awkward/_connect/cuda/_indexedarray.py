@@ -142,11 +142,17 @@ class _Simplify:
             stream=stream,
         )
 
-    def __call__(self, output, outer, length, inner, innerlength, stream):
+    def __call__(
+        self, output, outer, length, inner, innerlength, stream, *, keepalive=None
+    ):
         with self.lock:
-            return self._launch(output, outer, length, inner, innerlength, stream)
+            return self._launch(
+                output, outer, length, inner, innerlength, stream, keepalive=keepalive
+            )
 
-    def _launch(self, output, outer, length, inner, innerlength, stream):
+    def _launch(
+        self, output, outer, length, inner, innerlength, stream, *, keepalive=None
+    ):
         # Status and reduction workspace belong to this invocation; cached
         # operators retain only descriptors. The small path remains fused.
         status = cp.asarray(
@@ -179,6 +185,8 @@ class _Simplify:
                 # Workspace requirements depend on the runtime item count.
                 storage_bytes = self.reducer(temp_storage=None, **arguments)
                 storage = cp.empty(storage_bytes, dtype=cp.uint8)
+                if keepalive is not None:
+                    keepalive.append(storage)
                 self.reducer(temp_storage=storage, **arguments)
                 self.transform("write", self.write, self.discard, length, stream)
         finally:
@@ -192,7 +200,7 @@ def _setup(device, context, output_dtype, outer_dtype, inner_dtype):
     return _Simplify(output_dtype, outer_dtype, inner_dtype)
 
 
-def simplify_status(output, outer, length, inner, innerlength):
+def simplify_status(output, outer, length, inner, innerlength, *, keepalive=None):
     device = cp.cuda.runtime.getDevice()
     context = cp.cuda.driver.ctxGetCurrent()
     if not context:
@@ -204,4 +212,6 @@ def simplify_status(output, outer, length, inner, innerlength):
         setup = _setup(
             device, context, output.dtype.str, outer.dtype.str, inner.dtype.str
         )
-    return setup(output, outer, length, inner, innerlength, _Stream())
+    return setup(
+        output, outer, length, inner, innerlength, _Stream(), keepalive=keepalive
+    )

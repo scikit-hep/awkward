@@ -17,10 +17,10 @@ from awkward._namedaxis import (
     _add_named_axis,
     _unify_named_axis,
 )
-from awkward._nplikes.jax import Jax
 from awkward._nplikes.numpy import Numpy
 from awkward._nplikes.numpy_like import NumpyMetadata
 from awkward._nplikes.shape import ShapeItem, unknown_length
+from awkward._nplikes.virtual import VirtualNDArray
 from awkward._parameters import (
     parameters_are_empty,
     parameters_are_equal,
@@ -355,6 +355,51 @@ def broadcast_regular_dim_size(contents: Sequence[ak.contents.Content]) -> Shape
     return dim_size
 
 
+def _validate_regular_shapes(inputs, options):
+    """Reject known inner-shape conflicts without expanding regular contents.
+
+    Only plain regular numeric layouts are eligible. Other structures and
+    nominal types need the normal recursive dispatch before they can be checked.
+    """
+    shapes = []
+    for layout in inputs:
+        if not isinstance(layout, Content):
+            continue
+        shape = []
+        while isinstance(layout, RegularArray):
+            if any(
+                layout.parameter(key) is not None
+                for key in ("__array__", "__list__", "__record__")
+            ):
+                return
+            shape.append(layout.size)
+            layout = layout.content
+        if not isinstance(layout, NumpyArray) or any(
+            layout.parameter(key) is not None
+            for key in ("__array__", "__list__", "__record__")
+        ):
+            return
+        # Resolving a virtual buffer's unknown shape can materialize data.
+        if isinstance(layout.data, VirtualNDArray) and not layout.data.is_materialized:
+            return
+        shape.extend(layout.inner_shape)
+        shapes.append(shape)
+    if len(shapes) < 2 or not all(len(shape) == len(shapes[0]) for shape in shapes):
+        return
+    for sizes in zip(*shapes, strict=True):
+        known = [size for size in sizes if size is not unknown_length]
+        # Preserve existing regular broadcasting: a zero dimension wins.
+        if not known or 0 in known:
+            continue
+        dim_size = max(known)
+        for size in known:
+            if size not in (1, dim_size):
+                raise ValueError(
+                    "cannot broadcast RegularArray of size "
+                    f"{size} with RegularArray of size {dim_size}{in_function(options)}"
+                )
+
+
 def broadcast_to_offsets_avoiding_carry(
     list_content: ak.contents.Content,
     offsets: ak.index.Index,
@@ -397,6 +442,19 @@ def broadcast_to_offsets_avoiding_carry(
 
     else:
         raise AssertionError
+
+
+def _has_nested_lists(content: Content) -> bool:
+    """
+    True if `content`, looking through option-types, is a list (other than a string)
+    or a multidimensional NumpyArray: a level below which ak.where still has to
+    broadcast before it can select elements.
+    """
+    while content.is_option or (content.is_indexed and not content.is_option):
+        content = content.content
+    if content.is_numpy:
+        return content.purelist_depth > 1
+    return (content.is_list or content.is_regular) and not is_string_like(content)
 
 
 def apply_step(
@@ -803,12 +861,7 @@ def apply_step(
         valid_positions = backend.nplike.nonzero(backend.nplike.logical_not(mask))[0]
         valid_count = backend.nplike.shape_item_as_index(valid_positions.shape[0])
         index = backend.nplike.full(mask.shape[0], np.int64(-1), dtype=np.int64)
-        if isinstance(backend.nplike, Jax):
-            index = index.at[valid_positions].set(
-                backend.nplike.arange(valid_count, dtype=np.int64)
-            )
-        else:
-            index[valid_positions] = backend.nplike.arange(valid_count, dtype=np.int64)
+        index[valid_positions] = backend.nplike.arange(valid_count, dtype=np.int64)
         index = Index64(index)
         valid_positions = Index64(valid_positions)
 
@@ -1034,18 +1087,10 @@ def apply_step(
         for tag, j_contents in enumerate(all_combos):
             combo = backend.nplike.asarray(j_contents, dtype=np.int64)
             mask = backend.nplike.all(combos == combo, axis=-1)
-            if isinstance(backend.nplike, Jax):
-                tags = tags.at[mask].set(tag)
-                index = index.at[mask].set(
-                    backend.nplike.arange(
-                        backend.nplike.count_nonzero(mask), dtype=np.int64
-                    )
-                )
-            else:
-                tags[mask] = tag
-                index[mask] = backend.nplike.arange(
-                    backend.nplike.count_nonzero(mask), dtype=np.int64
-                )
+            tags[mask] = tag
+            index[mask] = backend.nplike.arange(
+                backend.nplike.count_nonzero(mask), dtype=np.int64
+            )
             nextinputs = []
             it_j_contents = iter(j_contents)
             for x in inputs:
@@ -1154,7 +1199,14 @@ def apply_step(
         elif any(x.is_option for x in contents):
             if all(not x.is_option or isinstance(x, UnmaskedArray) for x in contents):
                 return broadcast_any_option_all_UnmaskedArray()
-            elif options["function_name"] == "ak.where":
+            elif options["function_name"] == "ak.where" and not any(
+                _has_nested_lists(x) for x in contents
+            ):
+                # ak.where selects element-by-element, so a missing value in the
+                # branch that is *not* selected must not mask the result. That only
+                # applies where the selection happens, at the innermost level. A
+                # missing value at an outer (list) level is a missing list, and it
+                # propagates the same way as in every other broadcast (see #3560).
                 return broadcast_any_option_akwhere()
             else:
                 return broadcast_any_option()

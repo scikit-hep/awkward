@@ -297,4 +297,4 @@ def test_public_drop_none_rejects_offsets_beyond_content():
     for backend in ("cpu", "cuda"):
         array = ak.to_backend(ak.Array(layout), backend)
         with pytest.raises(ValueError, match=r"offsets\[i\] > len\(content\)"):
-            ak.drop_none(array, axis=1)
+            ak.drop_none(array, axis=1).to_list()

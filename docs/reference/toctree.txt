@@ -16,6 +16,7 @@
     :caption: Converting rectangular arrays
 
     generated/ak.from_numpy
+    generated/ak.to_dense
     generated/ak.to_numpy
     generated/ak.from_cupy
     generated/ak.to_cupy
@@ -183,10 +184,13 @@
 
     generated/ak.from_regular
     generated/ak.to_regular
+    generated/ak.tuples_to_lists
+    generated/ak.lists_to_tuples
 
 .. toctree::
     :caption: Broadcasting
 
+    generated/ak.broadcast_slice
     generated/ak.broadcast_arrays
     generated/ak.broadcast_fields
 
@@ -348,10 +352,6 @@
     :caption: Third-party integration
 
     generated/ak.numba.register_and_check
-    generated/ak.jax.assert_registered
-    generated/ak.jax.import_jax
-    generated/ak.jax.register_and_check
-    generated/ak.jax.register_behavior_class
 
 .. toctree::
     :caption: Warnings

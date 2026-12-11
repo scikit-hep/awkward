@@ -184,13 +184,14 @@ def _make_widening_cast(in_type, out_type):
 
     Returned with a stable identity (cached per dtype pair) so cuda.compute
     builds one kernel per pair instead of recompiling a fresh closure each call.
-    cuda.compute uses the return annotation to pick the output type. Explicit
-    integer casts preserve modular signed-to-unsigned conversion when widening.
+    cuda.compute uses the return annotation to pick the output type.
+    The explicit float64 cast handles boolean inputs; integer widening
+    preserves modular signed-to-unsigned conversion.
     """
     if np.dtype(out_type).kind == "f":
 
         def _cast(x):
-            return float(x)
+            return np.float64(x)
 
     else:
 
@@ -212,7 +213,7 @@ def _make_square_to_float64(in_type):
     """
 
     def _sq(x):
-        v = float(x)
+        v = np.float64(x)
         return v * v
 
     _sq.__annotations__ = {"x": in_type, "return": np.float64}
@@ -238,12 +239,12 @@ def _make_power_to_float64(in_type, n):
     if n_int < 0:
         # Unusual; keep the generic path.
         def _pow(x):
-            return float(x) ** n_int
+            return np.float64(x) ** n_int
 
     else:
 
         def _pow(x):
-            base = float(x)
+            base = np.float64(x)
             result = 1.0
             e = n_int
             while e > 0:
@@ -416,7 +417,7 @@ def _validated_sort_offsets(offsets, offsetslength, length, kernel_name):
                 "offsets must be nondecreasing",
             )[int(summary[2]) - 1]
         )
-    return offsets.astype(cp.int64, copy=False), int(summary[0]), int(summary[3])
+    return offsets, int(summary[0]), int(summary[3])
 
 
 def _string_order(stringdata, stringstarts, stringstops, run_starts, length, ascending):
@@ -1062,13 +1063,17 @@ def segmented_argsort(
     )
 
     # Convert global indices to segment-local (CPU kernel does `j - start_off`).
-    seg_sizes = end_o - start_o
+    # CuPy repeat requires signed repeat counts. Bounds/monotonicity were
+    # checked before launch, so these differences fit in int64 even for uint64.
+    seg_sizes = cp.subtract(end_o, start_o, dtype=cp.int64)
     seg_start_per_position = cp.repeat(start_o, seg_sizes)
     if origin:
         toptr[:origin] = values_in[:origin]
-        toptr[origin:] -= seg_start_per_position
-    else:
-        toptr -= seg_start_per_position
+        toptr = toptr[origin:]
+    # Validation bounded every offset by the signed int64 length. Select the
+    # int64 arithmetic loop explicitly: int64/uint64 promotion must not use
+    # float64, and no converted offset buffer is needed for this subtraction.
+    cp.subtract(toptr, seg_start_per_position, out=toptr, dtype=cp.int64)
 
 
 def awkward_reduce_argmax(
@@ -1326,9 +1331,14 @@ def awkward_reduce_centered_sumofsquares(
     # PLUS segmented_reduce -- the subtraction is done in float64 (means is
     # double), so integer/float32 inputs neither overflow nor lose precision, and
     # no (x - mean) deviation buffer feeds the reduction. `result` is float64.
-    counts = offsets_data[1:] - offsets_data[:-1]
-    segment_ids = cp.repeat(cp.arange(outlength, dtype=offsets_data.dtype), counts)
-    mean_per_element = means[segment_ids]
+    if outlength == 0:
+        return
+    segment_ids = cp.searchsorted(
+        offsets_data[1:],
+        cp.arange(input_data.size, dtype=offsets_data.dtype),
+        side="right",
+    )
+    mean_per_element = means[cp.minimum(segment_ids, outlength - 1)]
 
     def _centered_square(pair):
         # field_0 is x (its dtype); field_1 is the float64 mean, so the
@@ -1484,6 +1494,37 @@ def awkward_reduce_sum_int64_bool_64(
         end_offsets_in=end_o,
         op=OpKind.PLUS,
         h_init=h_init,
+    )
+
+
+def awkward_reduce_nansum_count_complex(
+    result, counts, input_data, offsets_data, outlength
+):
+    if outlength == 0:
+        return
+    dtype = input_data.dtype.type
+
+    def sum_row(row):
+        real = dtype(0)
+        imag = dtype(0)
+        count = np.int64(0)
+        for i in range(offsets_data[row], offsets_data[row + 1]):
+            re = input_data[2 * i]
+            im = input_data[2 * i + 1]
+            # IEEE NaNs compare unequal to themselves; preserve infinities.
+            if re == re and im == im:  # pylint: disable=comparison-with-itself
+                real += re
+                imag += im
+                count += 1
+        result[2 * row] = real
+        result[2 * row + 1] = imag
+        return count
+
+    unary_transform(
+        d_in=CountingIterator(np.int64(0)),
+        d_out=counts,
+        op=sum_row,
+        num_items=outlength,
     )
 
 
@@ -2480,26 +2521,9 @@ def awkward_RegularArray_getitem_next_range_spreadadvanced(
 def awkward_RegularArray_getitem_next_range(
     tocarry, regular_start, step, length, size, nextsize
 ):
-    if length == 0 or nextsize == 0:
-        return
+    from awkward._connect.cuda._regular_prepared import next_range
 
-    # Vectorised CuPy (minimal allocation): a fresh `fill` closure each call
-    # leaked `tocarry` via unary_transform's op-identity-keyed cache. Computes the
-    # carry in place; the common nextsize==1 case needs a single buffer.
-    dtype = tocarry.dtype.type
-    n = length * nextsize
-    out = cp.arange(n, dtype=dtype)
-    if nextsize == 1:
-        out *= dtype(size)
-        out += dtype(regular_start)
-    else:
-        j = out % nextsize
-        out //= nextsize
-        out *= dtype(size)
-        out += dtype(regular_start)
-        j *= dtype(step)
-        out += j
-    tocarry[:n] = out
+    return next_range(tocarry, regular_start, step, length, size, nextsize)
 
 
 # Used when a RegularArray is indexed by two simultaneous advanced indices.
@@ -2545,21 +2569,9 @@ def awkward_RegularArray_getitem_next_array_advanced(
 def awkward_RegularArray_getitem_next_array(
     tocarry, toadvanced, fromarray, length, lenarray, size
 ):
-    if length == 0 or lenarray == 0:
-        return
+    from awkward._connect.cuda._regular_prepared import next_array
 
-    # Vectorised CuPy (minimal allocation): the per-call `fill_both` closure
-    # leaked via unary_transform's op-identity-keyed cache. Reuses one arange
-    # buffer in place (i = k // lenarray) to stay within the per-call budget.
-    dtype = tocarry.dtype.type
-    n = length * lenarray
-    k = cp.arange(n, dtype=dtype)
-    j = k % lenarray
-    toadvanced[:n] = j
-    k //= lenarray
-    k *= dtype(size)
-    k += fromarray[j].astype(dtype, copy=False)
-    tocarry[:n] = k
+    return next_array(tocarry, toadvanced, fromarray, length, lenarray, size)
 
 
 # Expands a carry index over a RegularArray of fixed-size sublists.
@@ -2567,18 +2579,9 @@ def awkward_RegularArray_getitem_next_array(
 # tocarry[i*size + j] = fromcarry[i]*size + j
 # Example: fromcarry=[2, 0], size=3 → tocarry=[6, 7, 8, 0, 1, 2]
 def awkward_RegularArray_getitem_carry(tocarry, fromcarry, lencarry, size):
-    if lencarry == 0 or size == 0:
-        return
+    from awkward._connect.cuda._regular_prepared import carry
 
-    # Vectorised CuPy: the `fill` closure captured the device array `fromcarry`,
-    # defeating cuda.compute's cache and leaking `tocarry` per call.
-    dtype = tocarry.dtype.type
-    k = cp.arange(lencarry * size, dtype=dtype)
-    i = k // size
-    j = k % size
-    tocarry[: lencarry * size] = (
-        fromcarry[i].astype(dtype, copy=False) * dtype(size) + j
-    )
+    return carry(tocarry, fromcarry, lencarry, size)
 
 
 # Checks whether any two subranges of tmpptr (defined by fromstarts/fromstops) are equal.
@@ -4283,7 +4286,7 @@ def awkward_ListArray_getitem_jagged_numvalid(
 
 # Counts the number of null (missing) entries in an indexed array.
 def awkward_IndexedArray_numnull(numnull, fromindex, lenindex):
-    from awkward._connect.cuda._listoffsetarray import _Stream
+    from awkward._connect.cuda._indexedarray import _Stream
 
     index_dtype = numnull.dtype
     scalar_type = index_dtype.type
@@ -4304,59 +4307,120 @@ def awkward_IndexedArray_numnull(numnull, fromindex, lenindex):
     )
 
 
-@numba_cuda.jit(device=True)
-def _atomic_umin_u64(word, value):
-    # Unsigned 64-bit atomic min via CAS: numba-cuda-mlir's atomic.min on
-    # uint64 compares as signed, which would never replace NO_ERROR (2**64-1).
-    old = word[0]
-    while value < old:
-        prev = numba_cuda.atomic.cas(word, 0, old, value)
-        if prev == old:
-            break
-        old = prev
-
-
-def _async_error_slot(kernel_name, messages):
-    """Return (error_word, error_value) for reporting a kernel error
-    asynchronously through the per-stream error word, like the raw CUDA
-    kernels do (``atomicMin(err_code, invocation_index << ERROR_BITS | code)``).
-
-    ``error_value`` is a 1-element device array (captured arrays don't trigger
-    a cuda.compute rebuild; captured ints are keyed by value). Returns
-    ``(None, None)`` when the kernel wasn't launched through the
-    CudaComputeKernel dispatcher (no pending Invocation to blame), so the
-    caller can fall back to a synchronous check.
-    """
-    import awkward._connect.cuda as ak_cuda
-
-    ak_cuda.kernel_errors.setdefault(kernel_name, list(messages))
-    context = ak_cuda.cuda_streamptr_to_contexts.get(cp.cuda.get_current_stream().ptr)
-    if context is None or len(context[1]) == 0 or context[1][-1].name != kernel_name:
-        return None, None
-    invocation_index = len(context[1]) - 1
-    error_value = cp.full(
-        1, invocation_index * (1 << ak_cuda.ERROR_BITS), dtype=cp.uint64
-    )
-    return context[0].reshape(1), error_value
-
-
 def awkward_IndexedArray_simplify(
     toindex, outerindex, outerlength, innerindex, innerlength
 ):
     if outerlength == 0:
         return None
-    from awkward._connect.cuda._indexedarray import simplify_status
+    if hasattr(outerindex, "__cuda_array_interface__"):
+        from awkward._connect.cuda._index_guard import _defer_simplify
+        from awkward._connect.cuda._indexedarray import simplify_status
 
-    # This migration reports bounds errors eagerly. Reading the status is an
-    # explicit host synchronization, unlike the former deferred RawKernel path.
-    row, _attempt = (
-        simplify_status(toindex, outerindex, outerlength, innerindex, innerlength)
-        .get()
-        .tolist()
+        if _defer_simplify.get():
+            from awkward._connect.cuda import _OwnedError, defer_status
+
+            scratch = []
+            status = simplify_status(
+                toindex,
+                outerindex,
+                outerlength,
+                innerindex,
+                innerlength,
+                keepalive=scratch,
+            )
+
+            def decode(values):
+                row, attempt = values
+                if row >= outerlength:
+                    return None
+                error = ValueError(
+                    f"index out of range while attempting to get index {attempt} "
+                    "(in compiled code: cuda.compute (awkward_IndexedArray_simplify))"
+                )
+                error.id = row
+                error.attempt = attempt
+                return _OwnedError(error)
+
+            return defer_status(
+                status,
+                decode,
+                stream=cp.cuda.get_current_stream(),
+                keepalive=(toindex, outerindex, innerindex, *scratch),
+            )
+        row, attempt = (
+            simplify_status(toindex, outerindex, outerlength, innerindex, innerlength)
+            .get()
+            .tolist()
+        )
+        if row < outerlength:
+            return SimpleNamespace(
+                str=b"index out of range",
+                id=row,
+                attempt=attempt,
+                filename=b"cuda.compute (awkward_IndexedArray_simplify)",
+            )
+        return None
+    outer = outerindex[:outerlength]
+    inner = innerindex[:innerlength]
+    parameters = cp.asarray([innerlength], dtype=cp.int64)
+    current_stream = cp.cuda.get_current_stream()
+    # Adapt older CuPy streams to the CUDA Stream Protocol as well.
+    stream = SimpleNamespace(__cuda_stream__=lambda: (0, current_stream.ptr))
+
+    def error_position(i):
+        index = np.int64(outer[i])
+        return i if index >= 0 and index >= parameters[0] else np.int64(outer.size)
+
+    indices = CountingIterator(np.int64(0))
+    # Plain array input avoids stateful TransformIterator launch failures.
+    positions = cp.empty(outerlength, dtype=cp.int64)
+    unary_transform(
+        d_in=indices,
+        d_out=positions,
+        op=error_position,
+        num_items=outerlength,
+        stream=stream,
     )
+    first = cp.empty(1, dtype=cp.int64)
+    reduce_into(
+        d_in=positions,
+        d_out=first,
+        op=OpKind.MINIMUM,
+        num_items=outerlength,
+        h_init=np.asarray(outerlength, dtype=np.int64),
+        stream=stream,
+    )
+
+    status = cp.empty(2, dtype=cp.int64)
+
+    def write(i):
+        # Match the CPU's sequential output prefix, without ever reading an
+        # invalid inner index. Leave the error row and remaining capacity alone.
+        if i < first[0]:
+            index = np.int64(outer[i])
+            toindex[i] = -1 if index < 0 else np.int64(inner[index])
+        if i == 0:
+            row = first[0]
+            status[0] = row
+            status[1] = (
+                outer[row] if row < outer.size else np.int64(9223372036854775807)
+            )
+        return np.int8(0)
+
+    unary_transform(
+        d_in=CountingIterator(np.int64(0)),
+        d_out=DiscardIterator(),
+        op=write,
+        num_items=outerlength,
+        stream=stream,
+    )
+    row, attempt = status.get().tolist()
     if row < outerlength:
-        raise ValueError(
-            "index out of range in compiled CUDA code (awkward_IndexedArray_simplify)"
+        return SimpleNamespace(
+            str=b"index out of range",
+            id=row,
+            attempt=attempt,
+            filename=b"cuda.compute (awkward_IndexedArray_simplify)",
         )
     return None
 
@@ -4836,6 +4900,134 @@ def awkward_ListArray_getitem_jagged_shrink(
     )
 
 
+def _add_complex_values(a, b):
+    return a + b
+
+
+@functools.cache
+def _make_complex_power(dtype, n):
+    component = np.float32 if dtype == np.complex64 else np.float64
+    one, zero = component(1), component(0)
+    power = abs(int(n))
+    negative = n < 0
+
+    def transform(value):
+        if n == 1:
+            return value
+        br, bi = value.real, value.imag
+        if negative:
+            if br == zero and bi == zero:
+                br, bi = component(np.nan), component(np.nan)
+            elif abs(br) >= abs(bi):
+                ratio = bi / br
+                denom = br + bi * ratio
+                br, bi = one / denom, -ratio / denom
+            else:
+                ratio = br / bi
+                denom = bi + br * ratio
+                br, bi = ratio / denom, -one / denom
+        pr, pi = one, zero
+        exponent = power
+        while exponent:
+            if exponent & 1:
+                pr, pi = pr * br - pi * bi, pr * bi + pi * br
+            exponent >>= 1
+            if exponent:
+                br, bi = br * br - bi * bi, component(2) * br * bi
+        return dtype(complex(pr, pi))
+
+    transform.__annotations__ = {"value": dtype, "return": dtype}
+    return transform
+
+
+@functools.cache
+def _make_complex_square(dtype):
+    def transform(value):
+        a, b = value.real, value.imag
+        return dtype(complex(a * a - b * b, a * b + a * b))
+
+    transform.__annotations__ = {"value": dtype, "return": dtype}
+    return transform
+
+
+def _complex_transform_reduce(result, input_data, offsets_data, outlength, transform):
+    dtype = infer_complex_dtype(input_data.dtype)
+    start_o, end_o = make_segment_views(offsets_data)
+    segmented_reduce(
+        d_in=TransformIterator(input_data.view(dtype), transform),
+        d_out=result.view(dtype),
+        num_segments=outlength,
+        start_offsets_in=start_o,
+        end_offsets_in=end_o,
+        op=_add_complex_values,
+        h_init=np.asarray(0, dtype=dtype),
+    )
+
+
+def awkward_reduce_sumofpowers_complex(result, input_data, offsets_data, outlength, n):
+    dtype = infer_complex_dtype(input_data.dtype)
+    _complex_transform_reduce(
+        result, input_data, offsets_data, outlength, _make_complex_power(dtype, int(n))
+    )
+
+
+def awkward_reduce_sumofsquares_complex(result, input_data, offsets_data, outlength):
+    dtype = infer_complex_dtype(input_data.dtype)
+    _complex_transform_reduce(
+        result, input_data, offsets_data, outlength, _make_complex_square(dtype)
+    )
+
+
+def _centered_complex_magnitude(pair):
+    difference = pair.field_0 - pair.field_1
+    return difference.real * difference.real + difference.imag * difference.imag
+
+
+def awkward_reduce_centered_sumofsquares_complex(
+    result, input_data, offsets_data, outlength, means
+):
+    if outlength == 0:
+        return
+    dtype = infer_complex_dtype(input_data.dtype)
+    values = input_data.view(dtype)
+    complex_means = means.view(dtype)
+    # Keep all indexing on device. Prefix/suffix elements outside the bins are
+    # ignored by segmented_reduce, but still need valid ZipIterator operands.
+    segment_ids = cp.searchsorted(
+        offsets_data[1:], cp.arange(values.size, dtype=offsets_data.dtype), side="right"
+    )
+    mean_values = complex_means[cp.minimum(segment_ids, outlength - 1)]
+
+    start_o, end_o = make_segment_views(offsets_data)
+    segmented_reduce(
+        d_in=TransformIterator(
+            ZipIterator(values, mean_values), _centered_complex_magnitude
+        ),
+        d_out=result,
+        num_segments=outlength,
+        start_offsets_in=start_o,
+        end_offsets_in=end_o,
+        op=OpKind.PLUS,
+        h_init=np.asarray(0, dtype=result.dtype),
+    )
+
+
+def awkward_NumpyArray_prepare_utf8_to_utf32_padded(
+    fromptr, fromoffsets, offsetslength, outmaxcodepoints
+):
+    from awkward._connect.cuda._utf8 import prepare
+
+    return prepare(fromptr, fromoffsets, offsetslength, outmaxcodepoints)
+
+
+def awkward_NumpyArray_utf8_to_utf32_padded(
+    fromptr, fromoffsets, offsetslength, maxcodepoints, toptr
+):
+    from awkward._connect.cuda._utf8 import decode
+
+    return decode(fromptr, fromoffsets, offsetslength, maxcodepoints, toptr)
+
+
 def awkward_ListOffsetArray_reduce_nonlocal_outstartsstops_64(
     outstarts, outstops, distincts, lendistincts, outlength
 ):
@@ -4844,3 +5036,82 @@ def awkward_ListOffsetArray_reduce_nonlocal_outstartsstops_64(
     return _listoffsetarray.nonlocal_ranges(
         outstarts, outstops, distincts, lendistincts, outlength
     )
+
+
+# Matrix multiplication of a batch of variable-shape matrices (np.matmul on
+# ragged Awkward Arrays), one output element per item:
+#
+#     out[t] = sum_{s < length[t]} a[left_first[t] + s] * b[right_first[t] + s * stride[t]]
+#
+# left_first[t] is where the output element's row starts in the (flat,
+# row-major) left matrix, right_first[t] is where its column starts in the
+# right matrix, length[t] is the inner dimension and stride[t] the number of
+# columns of the right matrix. `a`, `b` and `out` have the same dtype.
+# Example (one 2x2 @ 2x2 product):
+# a = [1, 2, 3, 4], b = [5, 6, 7, 8]
+# left_first = [0, 0, 2, 2], right_first = [0, 1, 0, 1], length = 2, stride = 2
+# out = [19, 22, 43, 50]
+def awkward_matmul_ragged(
+    out, a, b, left_first, right_first, length, stride, outlength
+):
+    if outlength == 0:
+        return
+
+    zero = out.dtype.type(0)
+
+    def dot(t):
+        acc = zero
+        left = left_first[t]
+        right = right_first[t]
+        step = stride[t]
+        s = 0
+        n = length[t]
+        while s < n:
+            acc += a[left + s] * b[right + s * step]
+            s += 1
+        return acc
+
+    unary_transform(
+        d_in=CountingIterator(np.int64(0)),
+        d_out=out,
+        op=dot,
+        num_items=outlength,
+    )
+
+
+@numba_cuda.jit(device=True)
+def _atomic_umin_u64(word, value):
+    # Unsigned 64-bit atomic min via CAS: numba-cuda-mlir's atomic.min on
+    # uint64 compares as signed, which would never replace NO_ERROR (2**64-1).
+    old = word[0]
+    while value < old:
+        prev = numba_cuda.atomic.cas(word, 0, old, value)
+        if prev == old:
+            break
+        old = prev
+
+
+def _async_error_slot(kernel_name, messages):
+    """Return (error_word, error_value) for reporting a kernel error
+    asynchronously through the per-stream error word, like the raw CUDA
+    kernels do (``atomicMin(err_code, invocation_index << ERROR_BITS | code)``).
+
+    ``error_value`` is a 1-element device array (captured arrays don't trigger
+    a cuda.compute rebuild; captured ints are keyed by value). Returns
+    ``(None, None)`` when the kernel wasn't launched through the
+    CudaComputeKernel dispatcher (no pending Invocation to blame), so the
+    caller can fall back to a synchronous check.
+    """
+    import awkward._connect.cuda as ak_cuda
+
+    ak_cuda.kernel_errors.setdefault(kernel_name, list(messages))
+    context = ak_cuda.cuda_streamptr_to_contexts.get(cp.cuda.get_current_stream().ptr)
+    if context is None or len(context[1]) == 0 or context[1][-1].name != kernel_name:
+        return None, None
+    # This compute kernel writes the shared error word; include it in draining.
+    context[1][-1].legacy = True
+    invocation_index = len(context[1]) - 1
+    error_value = cp.full(
+        1, invocation_index * (1 << ak_cuda.ERROR_BITS), dtype=cp.uint64
+    )
+    return context[0].reshape(1), error_value

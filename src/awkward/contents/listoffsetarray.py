@@ -277,6 +277,14 @@ class ListOffsetArray(ListOffsetMeta[Content], Content):
             )
 
     def to_RegularArray(self):
+        if self._backend.name == "cuda":
+            from awkward._connect.cuda._listoffset_boundary import regular_shape
+
+            size, start, stop = regular_shape(self._backend, self._offsets)
+            content = self._content._getitem_range(start, stop)
+            return ak.contents.RegularArray(
+                content, size, self._offsets.length - 1, parameters=self._parameters
+            )
         start, stop = (
             self._offsets[0],
             self._offsets[
@@ -1941,25 +1949,28 @@ class ListOffsetArray(ListOffsetMeta[Content], Content):
             and none_indexes.nplike is self._backend.nplike
         )
 
-        if self._offsets.dtype == np.dtype(np.int64):
-            offsets = self._offsets
+        if self._backend.name == "cuda":
+            from awkward._connect.cuda._listoffset_boundary import drop_none_offsets
+
+            new_offsets = drop_none_offsets(
+                self._backend, new_offsets, self._offsets, none_indexes
+            )
         else:
             offsets = self._offsets.to64()
-
-        self._backend.maybe_kernel_error(
-            self._backend[
-                "awkward_ListOffsetArray_drop_none_indexes",
-                new_offsets.dtype.type,
-                none_indexes.dtype.type,
-                offsets.dtype.type,
-            ](
-                new_offsets.data,
-                none_indexes.data,
-                offsets.data,
-                offsets.length,
-                none_indexes.length,
+            self._backend.maybe_kernel_error(
+                self._backend[
+                    "awkward_ListOffsetArray_drop_none_indexes",
+                    new_offsets.dtype.type,
+                    none_indexes.dtype.type,
+                    offsets.dtype.type,
+                ](
+                    new_offsets.data,
+                    none_indexes.data,
+                    offsets.data,
+                    offsets.length,
+                    none_indexes.length,
+                )
             )
-        )
         return ak.contents.ListOffsetArray(new_offsets, new_content)
 
     def _recursively_apply(
@@ -2090,6 +2101,9 @@ class ListOffsetArray(ListOffsetMeta[Content], Content):
             return out
 
     def _to_backend(self, backend: Backend) -> Self:
+        validate = getattr(self._offsets, "_validate_before_transfer", None)
+        if validate is not None:
+            validate(backend.nplike)
         content = self._content.to_backend(backend)
         offsets = self._offsets.to_nplike(backend.nplike)
         return ListOffsetArray(offsets, content, parameters=self._parameters)

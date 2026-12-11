@@ -1,0 +1,102 @@
+# BSD 3-Clause License; see https://github.com/scikit-hep/awkward/blob/main/LICENSE
+
+import numpy as np
+import pytest
+
+import awkward as ak
+import awkward._connect.cuda as cuda
+from awkward._nplikes.virtual import VirtualNDArray
+
+cp = pytest.importorskip("cupy")
+pytest.importorskip("cuda.compute")
+
+
+@pytest.mark.parametrize("dtype", [np.int32, np.uint32, np.int64])
+@pytest.mark.parametrize("values", [[5], [0, 0, 0], [2, 4, 6], [0, 2, 5], [4, 2, 3]])
+def test_regular_shape_and_errors_without_offset_scalar_reads(
+    dtype, values, monkeypatch
+):
+    cpu = ak.contents.ListOffsetArray(
+        ak.index.Index(np.asarray(values, dtype=dtype)),
+        ak.contents.NumpyArray(np.arange(10)),
+        parameters={"custom": "preserved"},
+    )
+    try:
+        expected = cpu.to_RegularArray()
+        message = None
+    except ValueError as error:
+        expected = None
+        message = str(error).split(" (in compiled code:")[0]
+    with cp.cuda.Stream(non_blocking=True) as stream:
+        gpu = ak.to_backend(cpu, "cuda", highlevel=False)
+        original = ak.index.Index.__getitem__
+
+        def no_scalar(self, where):
+            if self is gpu.offsets:
+                raise AssertionError("to_regular read an offset scalar separately")
+            return original(self, where)
+
+        monkeypatch.setattr(ak.index.Index, "__getitem__", no_scalar)
+        if message is not None:
+            with pytest.raises(ValueError, match=r"monotonically|cannot convert"):
+                gpu.to_RegularArray()
+        else:
+            actual = gpu.to_RegularArray()
+            assert actual.size == expected.size
+            assert actual.length == expected.length
+            assert actual.parameters == expected.parameters
+            assert ak.to_list(actual) == ak.to_list(expected)
+        cuda.synchronize_cuda(stream)
+
+
+@pytest.mark.parametrize("invalid", [False, True])
+@pytest.mark.parametrize("external_drain", [False, True])
+@pytest.mark.parametrize("width", [2, 2048])
+def test_drop_offsets_are_guarded_and_survive_external_drain(
+    invalid, external_drain, width
+):
+    values = np.asarray([0, width, 2 * width], dtype=np.int64)
+    indexes = np.where(np.arange(2 * width) % 2 == 0, -1, 0).astype(np.int64)
+    if invalid:
+        values[-1] += 1
+    with cp.cuda.Stream(non_blocking=True) as stream:
+        source = ak.contents.ListOffsetArray(
+            ak.index.Index64(cp.asarray(values)),
+            ak.contents.NumpyArray(cp.arange(2 * width)),
+        )
+        result = source._rebuild_without_nones(
+            ak.index.Index64(cp.asarray(indexes)),
+            ak.contents.NumpyArray(cp.arange(width)),
+        )
+        assert isinstance(result.offsets.data, VirtualNDArray)
+        assert result.length == 2
+        if external_drain:
+            if invalid:
+                with pytest.raises(ValueError, match=r"offsets\[i\] > len\(content\)"):
+                    cuda.synchronize_cuda(stream)
+            else:
+                cuda.synchronize_cuda(stream)
+        for _ in range(2):
+            if invalid:
+                with pytest.raises(ValueError, match="offsets") as caught:
+                    ak.to_backend(result, "cpu")
+                assert caught.value.id == 2
+                assert caught.value.attempt == ak._util.kSliceNone
+            else:
+                assert cp.asnumpy(cp.asarray(result.offsets.data)).tolist() == [
+                    0,
+                    width // 2,
+                    width,
+                ]
+        cuda.synchronize_cuda(stream)
+
+
+def test_drop_none_public_matches_cpu():
+    source = ak.Array([[1, None, 2], [], [None, 3]])
+    expected = ak.drop_none(source, axis=1)
+    with cp.cuda.Stream(non_blocking=True) as stream:
+        gpu = ak.to_backend(source, "cuda")
+        result = ak.drop_none(gpu, axis=1)
+        assert result.type == expected.type
+        assert ak.to_list(result) == ak.to_list(expected)
+        cuda.synchronize_cuda(stream)

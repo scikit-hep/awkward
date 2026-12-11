@@ -24,15 +24,12 @@ CURRENT_DIR = os.path.dirname(os.path.realpath(__file__))
 # this set must be updated to match, or the generated CUDA unit tests will
 # wrap `pytest.raises` around the wrong statement.
 CUDA_COMPUTE_KERNELS = {
-    "awkward_IndexedArray_simplify",
-    "awkward_ListArray_validity",
-    "awkward_ListArray_getitem_next_at",
-    "awkward_ListArray_getitem_next_array",
-    "awkward_ListArray_getitem_next_array_advanced",
-    "awkward_ListArray_getitem_jagged_expand",
-    "awkward_ListArray_getitem_jagged_apply",
+    "awkward_NumpyArray_utf8_to_utf32_padded",
     "awkward_sort",
     "awkward_argsort",
+    "awkward_ListOffsetArray_toRegularArray",
+    "awkward_ListOffsetArray_drop_none_indexes",
+    "awkward_IndexedArray_simplify",
     "awkward_ListOffsetArray_reduce_nonlocal_outstartsstops_64",
     "awkward_IndexedArray_unique_next_index_and_offsets_64",
     "awkward_NumpyArray_unique_strings",
@@ -42,8 +39,6 @@ CUDA_COMPUTE_KERNELS = {
     "awkward_ListOffsetArray_argsort_strings",
     "awkward_NumpyArray_sort_asstrings_uint8",
     "awkward_RegularArray_getitem_next_array_regularize",
-    "awkward_ListOffsetArray_toRegularArray",
-    "awkward_ListOffsetArray_drop_none_indexes",
     "awkward_ListArray_compact_offsets",
     "awkward_ListArray_broadcast_tooffsets",
     "awkward_RegularArray_getitem_next_at",
@@ -54,21 +49,29 @@ CUDA_COMPUTE_KERNELS = {
     "awkward_ListArray_getitem_jagged_descend",
     "awkward_ListArray_getitem_jagged_numvalid",
     "awkward_UnionArray_validity",
-}
-
-
-# These compute kernels return the CPU KernelError protocol. High-level callers
-# consume that record; standalone generated tests turn it into an exception.
-CUDA_RETURN_ERROR_KERNELS = {
-    "awkward_RegularArray_getitem_next_array_regularize",
-    "awkward_ListOffsetArray_drop_none_indexes",
-    "awkward_ListOffsetArray_toRegularArray",
     "awkward_ListArray_validity",
     "awkward_ListArray_getitem_next_at",
     "awkward_ListArray_getitem_next_array",
     "awkward_ListArray_getitem_next_array_advanced",
     "awkward_ListArray_getitem_jagged_expand",
     "awkward_ListArray_getitem_jagged_apply",
+}
+
+
+# These compute kernels return the CPU KernelError protocol. High-level callers
+# consume that record; standalone generated tests turn it into an exception.
+CUDA_RETURN_ERROR_KERNELS = {
+    "awkward_NumpyArray_utf8_to_utf32_padded",
+    "awkward_ListOffsetArray_drop_none_indexes",
+    "awkward_ListOffsetArray_toRegularArray",
+    "awkward_IndexedArray_simplify",
+    "awkward_ListArray_validity",
+    "awkward_ListArray_getitem_next_at",
+    "awkward_ListArray_getitem_next_array",
+    "awkward_ListArray_getitem_next_array_advanced",
+    "awkward_ListArray_getitem_jagged_expand",
+    "awkward_ListArray_getitem_jagged_apply",
+    "awkward_RegularArray_getitem_next_array_regularize",
 }
 
 # Of those, the kernels whose KernelError carries a "(cuda.compute: name)"
@@ -336,7 +339,7 @@ def gettype(arg, args):
     typename = remove_const(
         next(argument for argument in args if argument.name == arg).typename
     )
-    return typename
+    return typename.replace(" ", "")
 
 
 def checkuint(test_args, args):
@@ -391,7 +394,7 @@ def gettypename(spectype):
     typename = spectype.replace("List", "").replace("[", "").replace("]", "")
     if typename.endswith("_t"):
         typename = typename[:-2]
-    return typename
+    return typename.replace(" ", "")
 
 
 def genpykernels():
@@ -599,7 +602,7 @@ def genspectests(specdict):
 def remove_const(typename):
     if "Const[" in typename:
         typename = typename.replace("Const[", "", 1).rstrip("]")
-    return typename
+    return typename.replace(" ", "")
 
 
 def gencpukerneltests(specdict):
@@ -956,7 +959,12 @@ def gencpuunittests(specdict):
 
 
 cuda_kernels_tests = [
-    "awkward_IndexedArray_simplify",
+    "awkward_reduce_sumofsquares",
+    "awkward_reduce_centered_sumofsquares",
+    "awkward_reduce_sumofpowers",
+    "awkward_reduce_sumofsquares_complex",
+    "awkward_reduce_centered_sumofsquares_complex",
+    "awkward_reduce_sumofpowers_complex",
     "awkward_sort",
     "awkward_argsort",
     "awkward_IndexedArray_unique_next_index_and_offsets_64",
@@ -1003,6 +1011,8 @@ cuda_kernels_tests = [
     "awkward_RegularArray_getitem_next_range_spreadadvanced",
     "awkward_RegularArray_getitem_next_array",
     "awkward_RegularArray_getitem_next_array_regularize",
+    "awkward_NumpyArray_prepare_utf8_to_utf32_padded",
+    "awkward_NumpyArray_utf8_to_utf32_padded",
     "awkward_RegularArray_reduce_local_nextparents_64",
     "awkward_RegularArray_reduce_nonlocal_preparenext_64",
     "awkward_missing_repeat",
@@ -1081,6 +1091,7 @@ cuda_kernels_tests = [
     "awkward_reduce_sum_bool",
     "awkward_reduce_sum_bool_complex",
     "awkward_reduce_sum_complex",
+    "awkward_reduce_nansum_count_complex",
     "awkward_reduce_sum_int32_bool_64",
     "awkward_reduce_sum_int64_bool_64",
     "awkward_reduce_prod",
@@ -1115,6 +1126,9 @@ def gencudakerneltests(specdict):
         )
 
     for spec in specdict.values():
+        # CUDA cannot represent extended-precision floating buffers.
+        if any("long double" in arg.typename for arg in spec.args):
+            continue
         if spec.templatized_kernel_name in cuda_kernels_tests:
             with open(
                 os.path.join(tests_cuda_kernels, "test_cuda" + spec.name + ".py"), "w"
@@ -1244,6 +1258,9 @@ def gencudaunittests_new(specdict):
         )
 
     for spec in specdict.values():
+        # CUDA cannot represent extended-precision floating buffers.
+        if any("long double" in arg.typename for arg in spec.args):
+            continue
         if (
             spec.templatized_kernel_name not in cuda_kernels_tests
             or spec.templatized_kernel_name not in unit_test_map
@@ -1461,15 +1478,6 @@ def gencudaunittests_new(specdict):
                     "        with pytest.raises(ValueError, match=error_message):\n"
                     f"            funcC_{spec.name}({args_str})\n"
                     "        return\n"
-                    f"""
-    if case['error']:
-        error_message = re.escape(
-            case['message'] + " in compiled CUDA code ({spec.templatized_kernel_name})"
-        )
-        with pytest.raises(ValueError, match=error_message):
-            funcC_{spec.name}({args_str})
-        return
-"""
                 )
             f.write(f"\n    funcC_{spec.name}({args_str})\n")
 
@@ -1571,6 +1579,9 @@ def gencudaunittests(specdict):
         )
 
     for spec in specdict.values():
+        # CUDA cannot represent extended-precision floating buffers.
+        if any("long double" in arg.typename for arg in spec.args):
+            continue
         if (
             spec.templatized_kernel_name in cuda_kernels_tests
             and spec.templatized_kernel_name in list(unit_test_map.keys())

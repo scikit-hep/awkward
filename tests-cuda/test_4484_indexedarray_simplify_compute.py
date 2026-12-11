@@ -36,7 +36,8 @@ def _cuda_cpu_parity(name, specialization, case):
     expected = NumpyBackend.instance()[(name, *key)](*args)
     kernel = CupyBackend.instance()[(name, *key)]
     assert isinstance(kernel, ak._kernels.CudaComputeKernel)
-    contract.assert_kernel_call(kernel, gpu_args, expected)
+    actual = kernel(*gpu_args)
+    contract.assert_error(actual, expected)
     for i in outputs:
         np.testing.assert_array_equal(cp.asnumpy(gpu_args[i]), args[i])
 
@@ -69,7 +70,7 @@ def test_public_simplification(outer_dtype, inner_dtype, option):
         with pytest.raises(ValueError, match="index out of range"):
             outer_class.simplified(
                 ak.index.Index(cp.asarray([1, 3], dtype=outer_dtype)), gpu_inner
-            )
+            ).to_list()
         ak._connect.cuda.synchronize_cuda(stream)
         assert outer_class.simplified(outer, gpu_inner).to_list() == expected
 
@@ -83,7 +84,8 @@ def test_first_error_across_blocks(length, error_at):
     with cp.cuda.Stream(non_blocking=True):
         gpu_args = [cp.asarray(x) if isinstance(x, np.ndarray) else x for x in args]
         expected = NumpyBackend.instance()[key](*args)
-        contract.assert_kernel_call(CupyBackend.instance()[key], gpu_args, expected)
+        actual = CupyBackend.instance()[key](*gpu_args)
+        contract.assert_error(actual, expected)
         np.testing.assert_array_equal(cp.asnumpy(gpu_args[0]), args[0])
 
 
@@ -145,13 +147,25 @@ def test_fused_dtype_stream_and_rebinding(outer_dtype, inner_dtype, length, nond
                 expected = np.full(length + 3, 123, dtype=np.int64)
                 error = NumpyBackend.instance()[key](expected, outer, length, inner, 3)
                 output = cp.full(length + 3, 123, dtype=cp.int64)
-                contract.assert_kernel_call(
-                    kernel,
-                    [output, cp.asarray(outer), length, cp.asarray(inner), 3],
-                    error,
-                )
+                actual = kernel(output, cp.asarray(outer), length, cp.asarray(inner), 3)
+                contract.assert_error(actual, error)
                 np.testing.assert_array_equal(cp.asnumpy(output), expected)
         ak._connect.cuda.synchronize_cuda(stream)
+
+
+@pytest.mark.parametrize("values", [[], [0, -1, 2, -3]])
+def test_null_count_reduction_on_nondefault_stream(values):
+    with cp.cuda.Stream(non_blocking=True):
+        source = cp.asarray(values, dtype=cp.int64)
+        output = cp.full(3, 0x1234567800000000, dtype=cp.int64)
+        kernel = CupyBackend.instance()[
+            "awkward_IndexedArray_numnull", np.int64, np.int64
+        ]
+        kernel(output[1:2], source, len(values))
+        np.testing.assert_array_equal(
+            cp.asnumpy(output),
+            [0x1234567800000000, sum(x < 0 for x in values), 0x1234567800000000],
+        )
 
 
 def test_varying_shapes_share_one_prepared_specialization():

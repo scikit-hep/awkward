@@ -195,11 +195,12 @@ def test_compute_module_exports_raw_reduction(monkeypatch):
     monkeypatch.setitem(sys.modules, "cuda", cuda)
     monkeypatch.setitem(sys.modules, "cuda.compute", compute)
     monkeypatch.setitem(sys.modules, "numba_cuda_mlir", mlir)
-    fake_cupy = SimpleNamespace(
-        **vars(np),
-        cuda=SimpleNamespace(get_current_stream=lambda: SimpleNamespace(ptr=123)),
+    stream = SimpleNamespace(ptr=7)
+    cupy = SimpleNamespace(
+        ndarray=np.ndarray,
+        cuda=SimpleNamespace(get_current_stream=lambda: stream),
     )
-    monkeypatch.setattr(Cupy, "instance", lambda: SimpleNamespace(_module=fake_cupy))
+    monkeypatch.setattr(Cupy, "instance", lambda: SimpleNamespace(_module=cupy))
     source = Path(ak.__file__).parent / "_connect/cuda/_compute.py"
     spec = importlib.util.spec_from_file_location(
         "awkward._connect.cuda._compute", source
@@ -209,6 +210,7 @@ def test_compute_module_exports_raw_reduction(monkeypatch):
     spec.loader.exec_module(module)
     assert module._segmented_reduce_raw is raw_reduce
     assert module.segmented_reduce(num_segments=0) == "launched"
-    assert len(calls) == 1
-    assert calls[0].pop("stream").__cuda_stream__() == (0, 123)
-    assert calls == [{"num_segments": 0, "max_segment_size": None}]
+    # Module-level launches default to the caller's current CuPy stream.
+    (call,) = calls
+    assert call.pop("stream").__cuda_stream__() == (0, 7)
+    assert call == {"num_segments": 0, "max_segment_size": None}

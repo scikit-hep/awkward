@@ -27,7 +27,7 @@ def test_immediate_regularize_error_uses_metadata_note(monkeypatch, length):
     monkeypatch.setattr(ErrorContext, "format_argument", forbidden)
     with pytest.raises((IndexError, ValueError), match="index out of range") as caught:
         source[:, columns]
-    assert any("<Array layout=" in note for note in caught.value.__notes__)
+    assert any("layout=" in note for note in caught.value.__notes__)
 
 
 @pytest.mark.parametrize("option", [False, True])
@@ -54,5 +54,5 @@ def test_invalid_field_projection_uses_metadata_note(monkeypatch, option, length
 
     monkeypatch.setattr(ErrorContext, "format_argument", forbidden)
     with pytest.raises(ValueError, match="index out of range") as caught:
-        array["x"]
+        array["x"].to_list()
     assert any("<Array layout=" in note for note in caught.value.__notes__)

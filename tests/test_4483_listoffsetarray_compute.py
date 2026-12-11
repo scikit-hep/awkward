@@ -162,7 +162,7 @@ def host_implementation():
             d_out[row] = max([int(h_init), *values])
 
     tree = ast.parse(
-        (Path(ak.__file__).parent / "_connect/cuda/_listoffsetarray.py").read_text()
+        (ROOT / "src/awkward/_connect/cuda/_listoffsetarray.py").read_text()
     )
     body = [
         node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.ClassDef))
@@ -184,7 +184,7 @@ def host_implementation():
     exec(
         compile(
             ast.Module(body=body, type_ignores=[]),
-            str(Path(ak.__file__).parent / "_connect/cuda/_listoffsetarray.py"),
+            str(ROOT / "src/awkward/_connect/cuda/_listoffsetarray.py"),
             "exec",
         ),
         namespace,
@@ -311,7 +311,7 @@ def test_pad_none_offset_widths(dtype, offsets, target):
 @pytest.mark.parametrize("dtype", [np.int32, np.uint32, np.int64])
 @pytest.mark.parametrize("rows", [0, 3])
 def test_padding_length_scan_uses_current_stream(dtype, rows):
-    source = Path(ak.__file__).parent / "_connect/cuda/_compute.py"
+    source = ROOT / "src/awkward/_connect/cuda/_compute.py"
     node = next(
         x
         for x in ast.parse(source.read_text()).body
@@ -468,7 +468,7 @@ def test_prepared_offset_transforms_reuse_setup_without_retaining_buffers():
         "lru_cache": lru_cache,
         "_lock": RLock(),
     }
-    path = Path(ak.__file__).parent / "_connect/cuda/_prepared_gather.py"
+    path = ROOT / "src/awkward/_connect/cuda/_prepared_gather.py"
     tree = ast.parse(path.read_text())
     exec(
         compile(
@@ -611,9 +611,31 @@ def test_prepared_offset_transforms_reuse_setup_without_retaining_buffers():
             del offsets, size, status
             gc.collect()
             assert all(reference() is None for reference in references)
-    # One check transform per offsets dtype, independent of the row count.
     assert len(builds) - initial_builds == 3
 
+    for values, expected_code, expected_size in (
+        ([5, 7, 9], 0, 2),
+        ([0, 2, 5, 1], 2, 2),
+        ([5, 3, 4], -1, -1),
+        (list(range(130)), 0, 1),
+    ):
+        offsets = np.asarray([*values, 999], dtype=np.int64).view(Buffer)
+        packed = np.full(6, 123, dtype=np.int64).view(Buffer)
+        scratch = []
+        namespace["regular_status"](
+            packed[:1],
+            offsets,
+            len(values),
+            None,
+            status=packed[1:2],
+            bounds=packed[2:4],
+            keepalive=scratch,
+        )
+        np.testing.assert_array_equal(
+            packed, [expected_size, expected_code, values[0], values[-1], 123, 123]
+        )
+        if len(values) > 65:
+            assert len(scratch) == 2  # chunk errors and reduction workspace
     # More than the cache capacity of distinct sizes must reuse the same
     # prepared operators. Ignore trailing capacity when binding the offsets.
     before = len(builds)
@@ -741,3 +763,36 @@ def test_prepared_offset_transforms_reuse_setup_without_retaining_buffers():
 
     with ThreadPoolExecutor(max_workers=4) as executor:
         list(executor.map(concurrent_tiled_drop, [-1, -2, 0, 7] * 3))
+
+    offsets = np.asarray([0, 4096, 8192], dtype=np.int64).view(Buffer)
+    indexes = np.ones(8192, dtype=np.int64).view(Buffer)
+    output = np.full(5, 123, dtype=np.int64).view(Buffer)
+    scratch = []
+    status = namespace["drop_status"](
+        output, indexes, offsets, 3, 8192, None, keepalive=scratch
+    )
+    assert int(status[0]) >= 0
+    np.testing.assert_array_equal(output, [0, 4096, 8192, 123, 123])
+    # counts/prefix, tiled partials/boundaries/reduce storage, scan storage
+    assert len(scratch) == 6
+    retained = [weakref.ref(x) for x in scratch[1:]]
+    scratch.clear()
+    gc.collect()
+    assert all(ref() is None for ref in retained)
+
+
+def test_drop_boundary_rejects_before_content_transfer():
+    from awkward._connect.cuda._index_guard import PendingValidation, guard_index
+
+    class NeverTransfer(ak.contents.NumpyArray):
+        def _to_backend(self, backend):
+            raise AssertionError("invalid offsets reached content transfer")
+
+    def fail():
+        raise ValueError("offsets[i] > len(content)")
+
+    offsets = guard_index(ak.index.Index64(np.array([0, 999])), PendingValidation(fail))
+    layout = ak.contents.ListOffsetArray(offsets, NeverTransfer(np.array([10, 20])))
+    for _ in range(2):
+        with pytest.raises(ValueError, match="offsets"):
+            layout._to_backend(NumpyBackend.instance())

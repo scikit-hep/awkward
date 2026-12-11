@@ -15,6 +15,7 @@ from awkward.operations.ak_array_equal import *
 from awkward.operations.ak_backend import *
 from awkward.operations.ak_broadcast_arrays import *
 from awkward.operations.ak_broadcast_fields import *
+from awkward.operations.ak_broadcast_slice import *
 from awkward.operations.ak_cartesian import *
 from awkward.operations.ak_categories import *
 from awkward.operations.ak_centered_sumofsquares import *
@@ -59,6 +60,7 @@ from awkward.operations.ak_is_tuple import *
 from awkward.operations.ak_is_valid import *
 from awkward.operations.ak_isclose import *
 from awkward.operations.ak_linear_fit import *
+from awkward.operations.ak_lists_to_tuples import *
 from awkward.operations.ak_local_index import *
 from awkward.operations.ak_mask import *
 from awkward.operations.ak_materialize import *
@@ -96,6 +98,7 @@ from awkward.operations.ak_to_buffers import *
 from awkward.operations.ak_to_cudf import *
 from awkward.operations.ak_to_cupy import *
 from awkward.operations.ak_to_dataframe import *
+from awkward.operations.ak_to_dense import *
 from awkward.operations.ak_to_feather import *
 from awkward.operations.ak_to_jax import *
 from awkward.operations.ak_to_json import *
@@ -116,6 +119,7 @@ from awkward.operations.ak_top_k import *
 from awkward.operations.ak_top_k_indices import *
 from awkward.operations.ak_top_k_values import *
 from awkward.operations.ak_transform import *
+from awkward.operations.ak_tuples_to_lists import *
 from awkward.operations.ak_type import *
 from awkward.operations.ak_unflatten import *
 from awkward.operations.ak_unzip import *
