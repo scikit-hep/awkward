@@ -36,9 +36,6 @@ def write_if_changed(path):
 # dispatch through the canonical signature table to cuda.compute.
 cuda_kernels_impl = [
     "awkward_ListOffsetArray_reduce_local_nextparents_64",
-    "awkward_UnionArray_flatten_length",
-    "awkward_UnionArray_flatten_combine",
-    "awkward_UnionArray_nestedfill_tags_index",
     "awkward_ListOffsetArray_reduce_nonlocal_nextshifts_64",
     # Numeric value reducers without compiled CUDA sources are emitted as None
     # and dispatched through the canonical table to cuda.compute.
