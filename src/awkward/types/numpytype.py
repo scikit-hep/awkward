@@ -148,7 +148,7 @@ class NumpyType(Type):
     def _str(self, indent: str, compact: bool, behavior: Mapping | None) -> list[str]:
         typestr = self._get_typestr(behavior)
         if typestr is not None:
-            out = [typestr]
+            out = [self._str_keyword(typestr, behavior)]
 
         else:
             if (unit := cast(str, self.parameter("__unit__"))) is not None:
