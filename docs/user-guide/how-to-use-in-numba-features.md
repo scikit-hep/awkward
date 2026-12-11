@@ -137,7 +137,7 @@ One-dimensional Awkward Arrays of numbers, which are completely equivalent to Nu
 For flat numeric layouts, common NumPy functions perform this conversion
 implicitly: `np.sum`, `np.prod`, `np.min`, `np.max`, `np.mean`, `np.std`,
 `np.var`, `np.median`, `np.argmin`, `np.argmax`, `np.all`, `np.any`,
-`np.cumsum`, `np.cumprod`, `np.sort`, and `np.argsort`. This also applies to
+`np.cumsum`, `np.cumprod`, `np.sort`, `np.argsort`, and `np.unique`. This also applies to
 flat subarrays encountered while iterating through ragged data:
 
 ```{code-cell} ipython3
