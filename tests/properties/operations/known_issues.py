@@ -765,3 +765,27 @@ def has_issue_4665(a: ak.Array) -> bool:
         elif not (node.is_numpy or node.is_unknown):
             stack.append(node.content)
     return False
+
+
+def has_issue_4673(a: ak.Array) -> bool:
+    """Return `True` if a `datetime64` or `timedelta64` leaf has no reachable values.
+
+    The caller applies the option conditions (for `ak.min` and
+    `ak.max`, `initial=None`). When the values to reduce are empty,
+    `AxisNoneMin` and `AxisNoneMax` (used at `axis=None`, and at
+    `axis=0` and `axis=-1` on an array of depth 1) call
+    `_identity_for` with the data's own dtype, which fails with
+    `AssertionError` ("datetime64/timedelta64 should be converted to
+    int64 before reduction"). The trigger is a temporal leaf with no
+    values left once the structure and the missing entries are
+    removed (an empty array, all-empty lists, or all entries missing).
+    Reported:
+    https://github.com/scikit-hep/awkward/issues/4673
+    """
+    parts = ak._do.remove_structure(a.layout, flatten_records=True, drop_nones=True)
+    return any(
+        isinstance(part, ak.contents.NumpyArray)
+        and part.dtype.kind in "mM"
+        and part.length == 0
+        for part in parts
+    )
