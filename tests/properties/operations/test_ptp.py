@@ -188,23 +188,16 @@ def _would_raise_from_known_issue(a: ak.Array, kwargs: Kwargs) -> bool:
     axis = kwargs.get("axis", DEFAULTS["axis"])
     keepdims = kwargs.get("keepdims", DEFAULTS["keepdims"])
 
-    match axis, keepdims:
-        case None, False:
-            if known_issues.has_issue_4676(a):
-                return True
     match axis:
         case int():
             if known_issues.has_issue_4264(a):
                 return True
             if known_issues.has_issue_4690(a):
                 return True
-    # `ak.ptp` fixes the conditions these issues need, whatever the
-    # options: `mask_identity=True` on `ak.min` (#4665) and `initial=None`
-    # on both `ak.min` and `ak.max` (#4673).
-    if known_issues.has_issue_4665(a):
-        return True
-    if known_issues.has_issue_4673(a):
-        return True
+    match keepdims:
+        case False:
+            if known_issues.has_issue_4694(a):
+                return True
     return False
 
 
