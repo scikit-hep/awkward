@@ -10,7 +10,11 @@ import pytest
 
 import awkward as ak
 from awkward._nplikes.numpy import Numpy
-from awkward.contents.numpyarray import _check_temporal_merge_range
+from awkward._nplikes.virtual import VirtualNDArray
+from awkward.contents.numpyarray import (
+    _check_temporal_merge_range,
+    _temporal_merge_bounds,
+)
 
 # ak.ravel, ak.flatten(axis=None), and axis=None reductions merge the leaves they
 # collect, and merging temporal leaves of one family converts every value to the
@@ -271,6 +275,36 @@ def test_not_a_time_in_a_calendar_leaf():
     )
     merged = ak.ravel(array).to_numpy()
     assert np.isnat(merged).tolist() == [True, False, False, False, False, False]
+
+
+def test_generic_unit_has_no_bounds():
+    # The deprecated generic unit has no fixed size so nothing is checked
+    assert _temporal_merge_bounds(np.dtype("m8"), np.dtype("m8[us]")) is None
+
+
+def test_same_step_in_another_unit_always_fits():
+    # One week is seven days so every value converts by a factor of 1
+    array = record_of(np.array([2**62], "m8[W]"), np.array([0], "m8[7D]"))
+    assert ak.ravel(array).to_numpy().view(np.int64).tolist() == [2**62, 0]
+
+
+def test_unloaded_virtual_leaf_is_not_read():
+    # The merge stays lazy here so the check must not load the leaf
+    data = VirtualNDArray(
+        Numpy.instance(),
+        shape=(1,),
+        dtype=np.dtype("m8[us]"),
+        generator=lambda: np.array([US_PS_LIMIT + 1], "m8[us]"),
+    )
+    layout = ak.contents.RecordArray(
+        [
+            ak.contents.NumpyArray(data),
+            ak.contents.NumpyArray(np.array([0], "m8[ps]")),
+        ],
+        ["x", "y"],
+    )
+    ak.ravel(ak.Array(layout))
+    assert not data.is_materialized
 
 
 def test_reductions_with_axis_none_are_refused_before_the_merge():

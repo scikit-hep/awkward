@@ -91,19 +91,18 @@ def _temporal_merge_bounds(
     if dtype.kind == "M" and unit in _MONTHS_PER_TIME_UNIT:
         # NumPy turns a year or month date into the base unit of the merged
         # dtype before it divides by the multiplier. Weeks go through days.
-        base = np.dtype(f"M8[{'D' if merged_unit == 'W' else merged_unit}]")
+        base_unit = "D" if merged_unit == "W" else merged_unit
+        if base_unit in _MONTHS_PER_TIME_UNIT:
+            months = count * _MONTHS_PER_TIME_UNIT[unit]
+            limit = edge * _MONTHS_PER_TIME_UNIT[base_unit] // months
+            return -limit, limit
+        base = np.dtype(f"M8[{base_unit}]")
         highest = numpy.astype(numpy.asarray(edge, dtype=base), dtype)
         lowest = numpy.astype(numpy.asarray(-edge, dtype=base), dtype)
-        try:
-            back = int(numpy.astype(numpy.astype(lowest, base), np.int64))
-        except OverflowError:
-            back = None
-        highest = int(numpy.astype(highest, np.int64))
-        lowest = int(numpy.astype(lowest, np.int64))
-        # The cast rounds down so the lowest value can start before the edge
-        if back != -edge:
-            lowest += 1
-        return lowest, highest
+        # The cast rounds down and the lowest edge is never the first of a
+        # month. So the lowest value that fits is one more.
+        lowest = int(numpy.astype(lowest, np.int64)) + 1
+        return lowest, int(numpy.astype(highest, np.int64))
 
     for steps in (_ATTOSECONDS_PER_TIME_UNIT, _MONTHS_PER_TIME_UNIT):
         if unit in steps and merged_unit in steps:
@@ -137,8 +136,6 @@ def _check_temporal_merge_range(arrays: Sequence[ArrayLike], nplike: NumpyLike) 
         merged_dtype = np.result_type(*dtypes)
     except Exception:
         # No common type so the merge itself will raise
-        return
-    if merged_dtype.kind not in "mM":
         return
 
     for array in arrays:
