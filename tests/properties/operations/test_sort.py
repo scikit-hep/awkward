@@ -226,8 +226,8 @@ def _sortable(form: ak.forms.Form) -> bool:
     A union raises `ValueError` ("cannot sort an irreducible
     UnionArray") in some configurations, and deciding them is left
     out. A record is left out too: `ak.sort` sorts each field
-    separately and fails on a record without fields. Both are
-    refused. A complex leaf makes `ak.sort` raise `TypeError`
+    separately and fails on a record without fields (#4711). Both
+    are refused. A complex leaf makes `ak.sort` raise `TypeError`
     ("sorting complex numbers is not supported").
     """
     node = form
