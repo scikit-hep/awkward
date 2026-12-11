@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Mapping
 from importlib.resources import files
 
@@ -14,6 +15,23 @@ from awkward._util import STDOUT, UNSET, Sentinel
 from awkward.types._awkward_datashape_parser import Lark_StandAlone, Transformer
 
 np = NumpyMetadata.instance()
+
+
+def _json_dumps(value: JSONSerializable) -> str:
+    # json.dumps writes infinities as Infinity and -Infinity, which are not
+    # JSON; 1e999 and -1e999 are JSON numbers that read back as infinities
+    if isinstance(value, float) and math.isinf(value):
+        return "1e999" if value > 0 else "-1e999"
+    elif isinstance(value, (list, tuple)):
+        return "[" + ", ".join(_json_dumps(x) for x in value) + "]"
+    elif isinstance(value, dict) and all(isinstance(k, str) for k in value):
+        return (
+            "{"
+            + ", ".join(json.dumps(k) + ": " + _json_dumps(v) for k, v in value.items())
+            + "}"
+        )
+    else:
+        return json.dumps(value)
 
 
 class Type:
@@ -71,7 +89,7 @@ class Type:
                     continue
                 if k in self._str_parameters_exclude:
                     continue
-                out.append(json.dumps(k) + ": " + json.dumps(v))
+                out.append(json.dumps(k) + ": " + _json_dumps(v))
 
         if len(out) == 0:
             return None
