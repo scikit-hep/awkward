@@ -38,6 +38,7 @@ CUDA_COMPUTE_KERNELS = {
     "awkward_unique_ranges_bool",
     "awkward_ListOffsetArray_argsort_strings",
     "awkward_NumpyArray_sort_asstrings_uint8",
+    "awkward_RegularArray_getitem_next_array_regularize",
     "awkward_ListArray_compact_offsets",
     "awkward_ListArray_broadcast_tooffsets",
     "awkward_RegularArray_getitem_next_at",
@@ -54,7 +55,6 @@ CUDA_COMPUTE_KERNELS = {
     "awkward_ListArray_getitem_next_array_advanced",
     "awkward_ListArray_getitem_jagged_expand",
     "awkward_ListArray_getitem_jagged_apply",
-    "awkward_RegularArray_getitem_next_array_regularize",
 }
 
 

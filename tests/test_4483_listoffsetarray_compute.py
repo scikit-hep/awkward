@@ -636,6 +636,21 @@ def test_prepared_offset_transforms_reuse_setup_without_retaining_buffers():
         )
         if len(values) > 65:
             assert len(scratch) == 2  # chunk errors and reduction workspace
+    # More than the cache capacity of distinct sizes must reuse the same
+    # prepared operators. Ignore trailing capacity when binding the offsets.
+    before = len(builds)
+    for rows in [*range(70, 95), 1001, 1003, 2000, 70]:
+        offsets = (
+            np.concatenate((np.arange(rows + 1) * 2, [-99, -99]))
+            .astype(np.int64)
+            .view(Buffer)
+        )
+        size = np.full(3, 123, dtype=np.int64).view(Buffer)
+        status = namespace["regular_status"](size, offsets, rows + 1, None)
+        assert int(status[0]) == 0
+        np.testing.assert_array_equal(size, [2, 123, 123])
+        # Only the first multi-chunk call adds the final status reducer.
+        assert len(builds) == before + 1
 
     seen_drop_setups = set()
     for dtype in (np.int32, np.int64):

@@ -264,7 +264,7 @@ def regularize(toarray, fromarray, lenarray, size):
             b"index out of range",
             _SLICE_NONE,
             attempt,
-            b"cuda.compute (awkward_RegularArray_getitem_next_array_regularize)",
+            b"cuda.compute (awkward_RegularArray_getitem_next_array_regularize))",
         )
     return None
 

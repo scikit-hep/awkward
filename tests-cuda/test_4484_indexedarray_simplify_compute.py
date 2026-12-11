@@ -166,3 +166,20 @@ def test_null_count_reduction_on_nondefault_stream(values):
             cp.asnumpy(output),
             [0x1234567800000000, sum(x < 0 for x in values), 0x1234567800000000],
         )
+
+
+def test_varying_shapes_share_one_prepared_specialization():
+    from awkward._connect.cuda._indexedarray import _setup, simplify_status
+
+    _setup.cache_clear()
+    with cp.cuda.Stream(non_blocking=True):
+        for length in [1, 64, 65, *range(66, 110), 32, 4097, 65]:
+            innerlength = length % 11 + 1
+            inner = cp.arange(innerlength, dtype=cp.int64)
+            outer = cp.arange(length, dtype=cp.int64) % innerlength
+            output = cp.full(length + 2, -123, dtype=cp.int64)
+            status = simplify_status(output, outer, length, inner, innerlength)
+            assert status.get().tolist() == [length, np.iinfo(np.int64).max]
+            np.testing.assert_array_equal(output[:length].get(), inner[outer].get())
+            assert output[length:].get().tolist() == [-123, -123]
+    assert _setup.cache_info().misses == 1

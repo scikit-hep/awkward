@@ -284,3 +284,17 @@ def test_tiled_drop_none_decreasing_offsets_and_dispatch(
             tiled,
         )
         assert isinstance(setup.count, _DropCountTiled) == tiled
+
+
+def test_public_drop_none_rejects_offsets_beyond_content():
+    layout = ak.contents.ListOffsetArray(
+        ak.index.Index64(np.array([0, 2, 5], dtype=np.int64)),
+        ak.contents.IndexedOptionArray(
+            ak.index.Index64(np.array([0, -1, 1], dtype=np.int64)),
+            ak.contents.NumpyArray(np.array([0.0, 1.0])),
+        ),
+    )
+    for backend in ("cpu", "cuda"):
+        array = ak.to_backend(ak.Array(layout), backend)
+        with pytest.raises(ValueError, match=r"offsets\[i\] > len\(content\)"):
+            ak.drop_none(array, axis=1).to_list()

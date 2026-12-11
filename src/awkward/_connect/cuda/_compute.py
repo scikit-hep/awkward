@@ -961,7 +961,7 @@ def segmented_sort(
             start_offsets_in=start_o,
             end_offsets_in=end_o,
             order=order,
-            stream=None,
+            stream=_current_stream(),
         )
         if origin:
             toptr[:origin] = fromptr[:origin]
@@ -977,7 +977,7 @@ def segmented_sort(
         start_offsets_in=start_o,
         end_offsets_in=end_o,
         order=order,
-        stream=None,
+        stream=_current_stream(),
     )
     if origin:
         toptr[:origin] = fromptr[:origin]
@@ -1059,7 +1059,7 @@ def segmented_argsort(
         start_offsets_in=start_o,
         end_offsets_in=end_o,
         order=order,
-        stream=None,
+        stream=_current_stream(),
     )
 
     # Convert global indices to segment-local (CPU kernel does `j - start_off`).
@@ -2966,8 +2966,19 @@ def awkward_ListArray_getitem_next_at(tocarry, fromstarts, fromstops, lenstarts,
 _kSliceNone = 9223372036854775807
 
 
+def _int64_device_params(*values):
+    # Small int64 device array of per-call scalars for ops to read at run time
+    # (captured device arrays are cache-keyed by dtype/ndim, captured ints by
+    # value). A small pageable host->device copy is staged without waiting for
+    # the stream (measured: ~10 us, does not block behind queued GPU work).
+    return cp.asarray(np.array([int(v) for v in values], dtype=np.int64))
+
+
 # an analogy of what is used in raw cuda kernels (awkward_regularize_rangeslice() inside cuda_common.cu)
 def _make_count_row(fromstarts, fromstops, slice_params, dtype):
+    # slice_params is a 3-element int64 device array (start, stop, step): the
+    # slice is read at run time so each distinct slice reuses the same build
+    # (capturing them as Python ints would JIT a new kernel per slice).
     def count_row(i):
         length = np.int64(fromstops[i]) - np.int64(fromstarts[i])
         rs = slice_params[0]
@@ -5104,11 +5115,3 @@ def _async_error_slot(kernel_name, messages):
         1, invocation_index * (1 << ak_cuda.ERROR_BITS), dtype=cp.uint64
     )
     return context[0].reshape(1), error_value
-
-
-def _int64_device_params(*values):
-    # Small int64 device array of per-call scalars for ops to read at run time
-    # (captured device arrays are cache-keyed by dtype/ndim, captured ints by
-    # value). A small pageable host->device copy is staged without waiting for
-    # the stream (measured: ~10 us, does not block behind queued GPU work).
-    return cp.asarray(np.array([int(v) for v in values], dtype=np.int64))

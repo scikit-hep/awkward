@@ -15,6 +15,7 @@ import awkward as ak
 def load_callbacks(monkeypatch):
     source = Path(ak.__file__).parent / "_connect/cuda/_compute.py"
     names = {
+        "_current_stream",
         "_string_order",
         "awkward_ListOffsetArray_argsort_strings",
         "awkward_NumpyArray_sort_asstrings_uint8",
@@ -30,7 +31,9 @@ def load_callbacks(monkeypatch):
         n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names
     ]
 
-    def merge_sort(*, d_in_keys, d_out_keys, num_items, op, stream=None):
+    def merge_sort(*, d_in_keys, d_out_keys, num_items, op, stream):
+        assert stream.__cuda_stream__() == (0, 123)
+
         def compare(a, b):
             return -1 if op(a, b) else 1 if op(b, a) else 0
 
@@ -56,8 +59,11 @@ def load_callbacks(monkeypatch):
     namespace = {
         "__name__": "awkward._connect.cuda._compute",
         "np": np,
-        "cp": np,
-        "_current_stream": lambda: None,
+        "cp": SimpleNamespace(
+            **vars(np),
+            cuda=SimpleNamespace(get_current_stream=lambda: SimpleNamespace(ptr=123)),
+        ),
+        "SimpleNamespace": SimpleNamespace,
         "OpKind": SimpleNamespace(PLUS="sum", MAXIMUM="max"),
         "CountingIterator": lambda start: start,
         "DiscardIterator": lambda: None,

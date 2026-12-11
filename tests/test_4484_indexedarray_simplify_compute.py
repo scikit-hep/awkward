@@ -396,10 +396,14 @@ def prepared_implementation():
         events.append(("allocate", length, np.dtype(dtype).str))
         return np.empty(length, dtype=dtype).view(Buffer)
 
+    buffer_type = Buffer
     namespace = {
         "np": np,
         "cp": SimpleNamespace(
             empty=empty,
+            asarray=lambda values, dtype: np.asarray(values, dtype=dtype).view(
+                buffer_type
+            ),
             int64=np.int64,
             uint8=np.uint8,
             cuda=SimpleNamespace(
@@ -409,7 +413,8 @@ def prepared_implementation():
             ),
         ),
         "lru_cache": lru_cache,
-        "_lock": RLock(),
+        "RLock": RLock,
+        "_setup_lock": RLock(),
         "CountingIterator": _Counting,
         "DiscardIterator": _Discard,
         "OpKind": SimpleNamespace(MINIMUM=1),
@@ -481,7 +486,7 @@ def test_prepared_partial_output_and_scratch(
     else:
         assert transforms == [("transform", length)]
         assert ("reduce", length) in events
-        assert ("allocate", 2, np.dtype(np.int64).str) in events
+        assert not any(event[:2] == ("allocate", length) for event in events)
 
 
 def test_prepared_reuse_lifetimes_and_concurrent_calls(prepared_implementation):
@@ -562,22 +567,21 @@ def test_compact_scratch_and_workspace_sizing_reuse(length, prepared_implementat
     outer = (np.arange(length, dtype=np.int64) % 3).view(buffer)
     inner = np.array([-7, 10, 20], dtype=np.int64).view(buffer)
     output = np.full(length + 3, 123, dtype=np.int64).view(buffer)
-    for iteration in range(2):
+    for _ in range(2):
         events.clear()
         status = namespace["simplify_status"](output, outer, length, inner, len(inner))
         assert status.shape == (2,)
         assert status.get().tolist() == [length, np.iinfo(np.int64).max]
         allocations = [event for event in events if event[0] == "allocate"]
         assert allocations == (
-            [("allocate", 2, np.dtype(np.int64).str)]
+            []
             if length <= 64
             else [
-                ("allocate", 2, np.dtype(np.int64).str),
                 ("allocate", 64, np.dtype(np.uint8).str),
             ]
         )
         queries = [event for event in events if event[0] == "workspace_query"]
-        assert len(queries) == (1 if length > 64 and iteration == 0 else 0)
+        assert len(queries) == (1 if length > 64 else 0)
         np.testing.assert_array_equal(output[:length], inner[outer])
         np.testing.assert_array_equal(output[length:], [123, 123, 123])
 
@@ -590,7 +594,9 @@ def test_actual_fused_operator_is_associative(dtype, prepared_implementation):
     values = np.array([0, 1, 3, 0, 99, 2], dtype=dtype).view(buffer)
     if dtype is not np.uint32:
         values[1] = -1
-    setup = namespace["_Simplify"](np.int64, dtype, np.int64, len(values), 3)
+    setup = namespace["_Simplify"](np.int64, dtype, np.int64)
+    status = np.array([0, 0, len(values), 3], dtype=np.int64).view(buffer)
+    setup.status.bind(status)
     setup.outer.bind(values)
     try:
         domain = range(len(values) + 1)
@@ -600,6 +606,7 @@ def test_actual_fused_operator_is_associative(dtype, prepared_implementation):
             assert op(a, b) == op(b, a)
     finally:
         setup.outer.clear()
+        setup.status.clear()
 
 
 @pytest.mark.parametrize("values", [[], [0, -1, 2, -3]])
@@ -684,3 +691,21 @@ def test_deferred_prepared_registration_has_no_host_read(
         assert (actual.error.id, actual.error.attempt) == (error.id, error.attempt)
     assert len(keepalive) == (4 if length > 64 else 3)
     np.testing.assert_array_equal(device[0], expected[0])
+
+
+def test_varying_shapes_reuse_compiled_operators(prepared_implementation):
+    namespace, buffer, events = prepared_implementation
+    namespace["_setup"].cache_clear()
+    events.clear()
+    for length in [1, 64, 65, *range(66, 110), 32, 4097, 65]:
+        innerlength = length % 11 + 1
+        inner = np.arange(innerlength, dtype=np.int64).view(buffer)
+        outer = (np.arange(length, dtype=np.int64) % innerlength).view(buffer)
+        output = np.full(length + 2, -123, dtype=np.int64).view(buffer)
+        status = namespace["simplify_status"](output, outer, length, inner, innerlength)
+        assert status.get().tolist() == [length, np.iinfo(np.int64).max]
+        np.testing.assert_array_equal(output[:length], inner[outer])
+        assert output[length:].tolist() == [-123, -123]
+    assert namespace["_setup"].cache_info().misses == 1
+    assert events.count(("prepare",)) == 2  # small and write
+    assert events.count(("prepare_reduce",)) == 1

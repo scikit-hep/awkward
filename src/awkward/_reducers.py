@@ -992,7 +992,7 @@ class AxisNoneMin(Min):
             val = (
                 self.initial
                 if self.initial is not None
-                else self._identity_for(data.dtype)
+                else self._identity_for(self._dtype_for_kernel(data.dtype))
             )
             result_scalar = nplike.asarray(val, dtype=data.dtype)
         else:
@@ -1130,7 +1130,7 @@ class AxisNoneMax(Max):
             val = (
                 self.initial
                 if self.initial is not None
-                else self._identity_for(data.dtype)
+                else self._identity_for(self._dtype_for_kernel(data.dtype))
             )
             result_scalar = nplike.asarray(val, dtype=data.dtype)
         else:

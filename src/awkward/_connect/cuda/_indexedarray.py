@@ -18,7 +18,7 @@ from awkward._nplikes.numpy import Numpy
 
 cp = Cupy.instance()._module
 np = Numpy.instance()._module
-_lock = RLock()
+_setup_lock = RLock()
 
 
 class _Stream:
@@ -64,7 +64,8 @@ class _ArrayState:
 
 
 class _Simplify:
-    def __init__(self, output_dtype, outer_dtype, inner_dtype, length, innerlength):
+    def __init__(self, output_dtype, outer_dtype, inner_dtype):
+        self.lock = RLock()
         self.output = output = _ArrayState(output_dtype)
         self.outer = outer = _ArrayState(outer_dtype)
         self.inner = inner = _ArrayState(inner_dtype)
@@ -73,6 +74,7 @@ class _Simplify:
         def small(_):
             # CCCL substitutes device arrays for metadata proxies.
             # pylint: disable=unsupported-assignment-operation
+            length, innerlength = status[2], status[3]
             status[0] = length
             status[1] = np.int64(9223372036854775807)
             for row in range(length):
@@ -88,6 +90,7 @@ class _Simplify:
             # Map valid row numbers to the length sentinel, then take MIN.
             # The map is idempotent, making this associative/commutative on
             # row numbers plus the sentinel. No stateful iterator is needed.
+            length, innerlength = status[2], status[3]
             a = np.int64(length)
             if left < length:
                 index = np.int64(outer[left])
@@ -102,6 +105,7 @@ class _Simplify:
 
         def write(row):
             # pylint: disable=unsupported-assignment-operation
+            length = status[2]
             first = status[0]
             if row < first:
                 index = np.int64(outer[row])
@@ -115,14 +119,12 @@ class _Simplify:
             return np.int8(0)
 
         self.small, self.combine, self.write = small, combine, write
-        self.length = length
         self.iterator = CountingIterator(np.int64(0))
         self.discard = DiscardIterator()
         self.transforms = {}
         self.reducer = None
-        self.reduce_storage_bytes = None
         self.reduce_operation = None
-        self.initial = np.asarray(length, dtype=np.int64)
+        self.initial = np.asarray(9223372036854775807, dtype=np.int64)
 
     def transform(self, name, operation, output, length, stream):
         if name not in self.transforms:
@@ -140,15 +142,27 @@ class _Simplify:
             stream=stream,
         )
 
-    def __call__(self, output, outer, inner, stream, keepalive=None):
+    def __call__(
+        self, output, outer, length, inner, innerlength, stream, *, keepalive=None
+    ):
+        with self.lock:
+            return self._launch(
+                output, outer, length, inner, innerlength, stream, keepalive=keepalive
+            )
+
+    def _launch(
+        self, output, outer, length, inner, innerlength, stream, *, keepalive=None
+    ):
         # Status and reduction workspace belong to this invocation; cached
         # operators retain only descriptors. The small path remains fused.
-        status = cp.empty(2, dtype=cp.int64)
+        status = cp.asarray(
+            [length, 9223372036854775807, length, innerlength], dtype=cp.int64
+        )
         states = (self.output, self.outer, self.inner, self.status)
         for state, array in zip(states, (output, outer, inner, status), strict=True):
             state.bind(array)
         try:
-            if self.length <= 64:
+            if length <= 64:
                 self.transform("small", self.small, self.discard, 1, stream)
             else:
                 first = status[:1]
@@ -163,44 +177,41 @@ class _Simplify:
                 arguments = {
                     "d_in": self.iterator,
                     "d_out": first,
-                    "num_items": self.length,
+                    "num_items": length,
                     "op": self.reduce_operation,
                     "h_init": self.initial,
                     "stream": stream,
                 }
-                # The cache key fixes device/context, dtypes and item count.
-                # Only sizing is reused; workspace itself remains per-call.
-                if self.reduce_storage_bytes is None:
-                    self.reduce_storage_bytes = self.reducer(
-                        temp_storage=None, **arguments
-                    )
-                storage = cp.empty(self.reduce_storage_bytes, dtype=cp.uint8)
+                # Workspace requirements depend on the runtime item count.
+                storage_bytes = self.reducer(temp_storage=None, **arguments)
+                storage = cp.empty(storage_bytes, dtype=cp.uint8)
                 if keepalive is not None:
                     keepalive.append(storage)
                 self.reducer(temp_storage=storage, **arguments)
-                self.transform("write", self.write, self.discard, self.length, stream)
+                self.transform("write", self.write, self.discard, length, stream)
         finally:
             for state in states:
                 state.clear()
-        return status
+        return status[:2]
 
 
 @lru_cache(maxsize=32)
-def _setup(
-    device, context, output_dtype, outer_dtype, inner_dtype, length, innerlength
-):
-    return _Simplify(output_dtype, outer_dtype, inner_dtype, length, innerlength)
+def _setup(device, context, output_dtype, outer_dtype, inner_dtype):
+    return _Simplify(output_dtype, outer_dtype, inner_dtype)
 
 
 def simplify_status(output, outer, length, inner, innerlength, *, keepalive=None):
-    with _lock:
+    device = cp.cuda.runtime.getDevice()
+    context = cp.cuda.driver.ctxGetCurrent()
+    if not context:
+        cp.cuda.runtime.setDevice(device)
+        context = cp.cuda.driver.ctxGetCurrent()
+    # Construction only creates metadata and closures. Compilation and launch
+    # take the per-specialization lock, so unrelated cached calls can proceed.
+    with _setup_lock:
         setup = _setup(
-            cp.cuda.runtime.getDevice(),
-            cp.cuda.driver.ctxGetCurrent(),
-            output.dtype.str,
-            outer.dtype.str,
-            inner.dtype.str,
-            length,
-            innerlength,
+            device, context, output.dtype.str, outer.dtype.str, inner.dtype.str
         )
-        return setup(output, outer, inner, _Stream(), keepalive=keepalive)
+    return setup(
+        output, outer, length, inner, innerlength, _Stream(), keepalive=keepalive
+    )
