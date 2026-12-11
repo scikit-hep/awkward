@@ -953,3 +953,56 @@ def _forms(form: ak.forms.Form) -> list[ak.forms.Form]:
         elif not (node.is_numpy or node.is_unknown):
             stack.append(node.content)
     return out
+
+
+def has_issue_2919(a: ak.Array) -> bool:
+    """Return `True` if a list is stored as a `ListArray`.
+
+    The caller applies the option conditions (for `ak.drop_none`, an
+    integer `axis` other than 0). `ak.drop_none` shortens the content
+    of a list before it rebuilds the list's offsets, and
+    `ListArray._rebuild_without_nones` converts the list with its old
+    starts and stops against the shortened content, so a `ListArray`
+    whose starts and stops are not compact fails with `ValueError`
+    ("stops[i] > len(content)"). The trigger is any `ListArray`,
+    compact or not. Reported:
+    https://github.com/scikit-hep/awkward/issues/2919
+    """
+    return any(isinstance(node, ak.forms.ListForm) for node in _forms(a.layout.form))
+
+
+def has_issue_4700(a: ak.Array) -> bool:
+    """Return `True` if a list holds an `IndexedOptionArray` with a 32-bit index.
+
+    The caller applies the option conditions (for `ak.drop_none`, an
+    `axis` other than 0, `None` included).
+    `ListOffsetArray._rebuild_without_nones` looks up the kernel
+    `awkward_ListOffsetArray_drop_none_indexes` by the dtypes of its
+    new offsets (always `int64`), of the indexes of the missing
+    values, and of its own offsets, and the kernel exists only with
+    all three `int32` or all three `int64`. An `IndexedOptionArray`
+    returns the indexes with the dtype of its own index, so with an
+    `Index32` the call fails with `KeyError`. The trigger is any list
+    whose content is such an `IndexedOptionArray`. Reported:
+    https://github.com/scikit-hep/awkward/issues/4700
+    """
+    return any(
+        node.is_list
+        and isinstance(node.content, ak.forms.IndexedOptionForm)
+        and node.content.index == "i32"
+        for node in _forms(a.layout.form)
+    )
+
+
+def has_issue_4699(a: ak.Array) -> bool:
+    """Return `True` if a regular list is in the array.
+
+    The caller applies the option conditions (for `ak.drop_none`, an
+    integer `axis` other than 0). At such an axis, `ak.drop_none`
+    rebuilds each list at the axis with `_rebuild_without_nones`,
+    which `RegularArray` does not define, so the call fails with
+    `AttributeError`. The trigger is any regular list, at any depth
+    (over-matching one away from the axis).
+    Reported: https://github.com/scikit-hep/awkward/issues/4699
+    """
+    return any(isinstance(node, ak.forms.RegularForm) for node in _forms(a.layout.form))
