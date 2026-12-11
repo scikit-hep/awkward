@@ -5,8 +5,8 @@
 The operation modules (`test_flatten.py`, `test_all.py`,
 `test_any.py`, `test_ravel.py`, `test_sum.py`, `test_prod.py`,
 `test_count.py`, `test_count_nonzero.py`, `test_argmin.py`,
-`test_argmax.py`, `test_min.py`, `test_max.py`) follow one template,
-and each is a complete example to copy. The identifiers
+`test_argmax.py`, `test_min.py`, `test_max.py`, `test_ptp.py`) follow
+one template, and each is a complete example to copy. The identifiers
 are operation-invariant — only the module name and the called
 operation say what is under test. `Kwargs`, `DEFAULTS`, and
 `RelatedKwargs` declare the operation's options;
