@@ -286,7 +286,7 @@ def _impl(array, counts, axis, highlevel, behavior, attrs):
                     - 1
                 )
                 if backend.nplike.known_data and not backend.nplike.array_equal(
-                    inneroffsets.data[positions], outeroffsets
+                    inneroffsets.data[positions], outeroffsets.data
                 ):
                     raise ValueError(
                         "structure imposed by 'counts' does not fit in the array or partition "
