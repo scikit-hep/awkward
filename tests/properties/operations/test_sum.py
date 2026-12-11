@@ -126,7 +126,7 @@ def test_properties(data: st.DataObject) -> None:
     a = data.draw(st_ak.constructors.arrays(), label="a")
     kwargs = data.draw(st_kwargs(a), label="kwargs")
 
-    assume(_should_not_raise(a.layout.form, kwargs))
+    assume(_should_not_raise(a, kwargs))
 
     assume(not _would_raise_from_known_issue(a, kwargs))
 
@@ -140,16 +140,17 @@ def test_properties(data: st.DataObject) -> None:
     # TODO: assert properties
 
 
-def _should_not_raise(form: ak.forms.Form, kwargs: Kwargs) -> bool:
+def _should_not_raise(a: ak.Array, kwargs: Kwargs) -> bool:
     """Return `True` if the operation should be successful.
 
     Conservative: `False` makes no statement — the call may still
     succeed; a rule shown too permissive by a failure is narrowed
-    toward `False`. Only `axis` decides: the other options, as they
-    are drawn, never affect whether `ak.sum` raises.
+    toward `False`. Of the options, only `axis` decides: the others,
+    as they are drawn, never affect whether `ak.sum` raises.
 
     The rules, written against `ak.sum`'s deliberate error paths
-    (records, irreducible unions, `datetime64` leaves, axis beyond depth):
+    (records, irreducible unions, `datetime64` leaves, axis beyond
+    depth, `timedelta64` overflow):
 
     - A form `ak.sum` refuses to run on (see `_reducible`): never
       `True`, whatever the axis.
@@ -158,8 +159,14 @@ def _should_not_raise(form: ak.forms.Form, kwargs: Kwargs) -> bool:
       `0 <= axis < depth`. No level type is excluded: a string is a
       reducible leaf — `ak.sum` runs over its characters, and
       `minmax_depth` counts it as one level.
+    - `timedelta64` values whose sum can leave int64 (see
+      `util.temporal_sums_fit_int64`): never `True`, whatever the
+      axis.
     """
+    form = a.layout.form
     if not _reducible(form):
+        return False
+    if not util.temporal_sums_fit_int64(a):
         return False
     axis = kwargs.get("axis", DEFAULTS["axis"])
     if axis is None:
