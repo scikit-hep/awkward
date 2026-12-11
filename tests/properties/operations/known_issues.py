@@ -593,12 +593,6 @@ def _contains_record_or_union(form: ak.forms.Form) -> bool:
     return False
 
 
-def _has_no_leaf_values(a: ak.Array) -> bool:
-    """Return `True` if removing structure and missing entries leaves no values."""
-    parts = ak._do.remove_structure(a.layout, flatten_records=True, drop_nones=True)
-    return all(part.length == 0 for part in parts)
-
-
 def _leaf_families(form: ak.forms.Form) -> set[str]:
     """Return the merge families of the leaf types.
 
@@ -742,23 +736,6 @@ def _overflowing_unit_span(form: ak.forms.Form) -> bool:
         for units in spans.values()
         if units
     )
-
-
-def has_issue_4678(a: ak.Array) -> bool:
-    """Return `True` if the array has no non-missing leaf values.
-
-    The caller applies the option conditions (for `ak.moment`,
-    `mask_identity=True` and `keepdims=False`). `ak.moment` passes
-    `keepdims` and `mask_identity` to `ak.sum` and `ak.count` and
-    divides their results; when everything is reduced to one value
-    (`axis=None`, or `axis=0` or `axis=-1` on an array of depth 1)
-    and no values are left, both results are `None`, and the call
-    fails with `TypeError` ("unsupported operand type(s) for /:
-    'NoneType' and 'NoneType'"). The axis is not checked, so the
-    predicate over-matches at axes that do not reduce to one value. Reported:
-    https://github.com/scikit-hep/awkward/issues/4678
-    """
-    return _has_no_leaf_values(a)
 
 
 def has_issue_4690(a: ak.Array) -> bool:

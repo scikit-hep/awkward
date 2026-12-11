@@ -187,30 +187,16 @@ def _would_raise_from_known_issue(a: ak.Array, n: int, kwargs: Kwargs) -> bool:
     conditions.
     """
     axis = kwargs.get("axis", DEFAULTS["axis"])
-    keepdims = kwargs.get("keepdims", DEFAULTS["keepdims"])
-    mask_identity = kwargs.get("mask_identity", DEFAULTS["mask_identity"])
 
     match axis:
         case int():
             if known_issues.has_issue_4264(a):
                 return True
     if n == 2:
-        # Only `n=2` calls `ak_sumofsquares`, whose `AxisNoneSumOfSquares`
-        # gives one value for strings, from the same cause as #4665. It
-        # fails whatever `mask_identity`: without it, with `keepdims=True`,
-        # `ak.count` gives one value per character position, and the
-        # division fails ("cannot broadcast NumpyArray of length 1 with
-        # NumpyArray of length 3 in divide").
-        if known_issues.has_issue_4665(a):
-            return True
         # `ak.moment` calls `ak_sumofsquares` on the input, at every axis
         # on a flat array.
         if known_issues.has_issue_4691(a):
             return True
-    match mask_identity, keepdims:
-        case True, False:
-            if known_issues.has_issue_4678(a):
-                return True
     return False
 
 
