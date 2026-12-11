@@ -134,7 +134,7 @@ def test_properties(data: st.DataObject) -> None:
 
     assume(_should_not_raise(a.layout.form, kwargs))
 
-    assume(not _would_raise_from_known_issue(a, kwargs))
+    assume(not _would_raise_from_known_issue(a, n, kwargs))
 
     # `ak.moment` silences only NumPy's `invalid` and `divide` warnings, so a
     # sum or a power that overflows (e.g., `1e308 + 1e308`) warns, and
@@ -179,7 +179,7 @@ def _should_not_raise(form: ak.forms.Form, kwargs: Kwargs) -> bool:
     return axis < form.minmax_depth[1]
 
 
-def _would_raise_from_known_issue(a: ak.Array, kwargs: Kwargs) -> bool:
+def _would_raise_from_known_issue(a: ak.Array, n: int, kwargs: Kwargs) -> bool:
     """Return `True` if an open issue affects the operation.
 
     One clause per issue; the predicates and their descriptions are
@@ -194,13 +194,19 @@ def _would_raise_from_known_issue(a: ak.Array, kwargs: Kwargs) -> bool:
         case int():
             if known_issues.has_issue_4264(a):
                 return True
-    # Strings fail whatever `mask_identity`: without it, with
-    # `keepdims=True`, `ak.sum` gives one value and `ak.count` one per
-    # character position, and the division fails ("cannot broadcast
-    # NumpyArray of length 1 with NumpyArray of length 3 in divide"), from
-    # the same cause as #4665.
-    if known_issues.has_issue_4665(a):
-        return True
+    if n == 2:
+        # Only `n=2` calls `ak_sumofsquares`, whose `AxisNoneSumOfSquares`
+        # gives one value for strings, from the same cause as #4665. It
+        # fails whatever `mask_identity`: without it, with `keepdims=True`,
+        # `ak.count` gives one value per character position, and the
+        # division fails ("cannot broadcast NumpyArray of length 1 with
+        # NumpyArray of length 3 in divide").
+        if known_issues.has_issue_4665(a):
+            return True
+        # `ak.moment` calls `ak_sumofsquares` on the input, at every axis
+        # on a flat array.
+        if known_issues.has_issue_4691(a):
+            return True
     match mask_identity, keepdims:
         case True, False:
             if known_issues.has_issue_4678(a):
@@ -232,10 +238,14 @@ def _reducible(form: ak.forms.Form) -> bool:
     `0` included; a union raises only in some configurations, and
     deciding them is left out, so both are refused and the accepted
     forms are single chains of list, option, and indexed nodes down
-    to a leaf. A `datetime64` or `timedelta64` leaf also makes
-    `ak.moment` raise at every axis, for any `n` (`KeyError` for the
-    missing `awkward_reduce_sumofpowers` or `awkward_reduce_sumofsquares`
-    kernel of these dtypes).
+    to a leaf. A `datetime64` leaf makes `ak.moment` raise at every
+    axis, for any `n` (`ValueError`, "cannot compute the
+    sum-of-powers"). A `timedelta64` leaf is refused too: `ak.moment`
+    raises for `n` other than 2 (`KeyError`, no
+    `awkward_reduce_sumofpowers` kernel for the dtype), and for `n=2` it
+    raises at an integer axis of a nested array (`KeyError`, no
+    `awkward_reduce_sumofsquares` kernel) but returns a unitless float
+    otherwise; deciding that is left out.
     """
     node = form
     while True:
