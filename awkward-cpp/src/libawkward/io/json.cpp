@@ -284,7 +284,7 @@ namespace awkward {
                     neginf_string);
 
     if (read_one) {
-      bool fully_parsed = reader.Parse(stream, handler);
+      bool fully_parsed = reader.Parse<rj::kParseFullPrecisionFlag>(stream, handler);
       if (!fully_parsed) {
         throw std::invalid_argument(
           std::string("JSON syntax error at char ")
@@ -298,7 +298,8 @@ namespace awkward {
     else {
       while (stream.Peek() != 0) {
         handler.reset_moved();
-        bool fully_parsed = reader.Parse<rj::kParseStopWhenDoneFlag>(stream, handler);
+        bool fully_parsed = reader.Parse<rj::kParseStopWhenDoneFlag |
+                                        rj::kParseFullPrecisionFlag>(stream, handler);
         if (handler.moved()) {
           if (!fully_parsed) {
             if (stream.Peek() == 0) {
@@ -1316,7 +1317,7 @@ namespace awkward {
                           neginf_string);
 
     if (read_one) {
-      bool fully_parsed = reader.Parse(stream, handler);
+      bool fully_parsed = reader.Parse<rj::kParseFullPrecisionFlag>(stream, handler);
       if (!fully_parsed) {
         std::string reason(handler.schema_failure() ? "JSON schema mismatch before char " : "JSON syntax error at char ");
         throw std::invalid_argument(
@@ -1334,7 +1335,8 @@ namespace awkward {
     else {
       while (stream.Peek() != 0) {
         handler.reset_moved();
-        bool fully_parsed = reader.Parse<rj::kParseStopWhenDoneFlag>(stream, handler);
+        bool fully_parsed = reader.Parse<rj::kParseStopWhenDoneFlag |
+                                        rj::kParseFullPrecisionFlag>(stream, handler);
         if (handler.moved()) {
           if (!fully_parsed) {
             if (stream.Peek() == 0) {
