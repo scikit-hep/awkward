@@ -1,8 +1,12 @@
 # BSD 3-Clause License; see https://github.com/scikit-hep/awkward/blob/main/LICENSE
 
-"""UTF-8 to padded UTF-32 conversion with the CPU kernel's byte semantics."""
+"""UTF-8 to padded UTF-32 conversion with the CPU kernel's byte semantics.
 
-from dataclasses import dataclass
+Each row decodes only its own ``[start, stop)`` bytes. An invalid leading byte
+becomes U+FFFD and consumes one byte; a code point truncated by the end of the
+row becomes U+FFFD and consumes the rest of the row. Continuation bytes are
+masked, not validated, so valid UTF-8 decodes exactly as before.
+"""
 
 from cuda.compute import (
     CountingIterator,
@@ -41,14 +45,6 @@ class _Stream:
         return (0, self.stream.ptr)
 
 
-@dataclass
-class _Error:
-    str: bytes
-    id: int
-    attempt: int
-    filename: bytes
-
-
 def _transform(op, length, output=None):
     if length:
         unary_transform(
@@ -73,10 +69,10 @@ def prepare(fromptr, fromoffsets, offsetslength, outmaxcodepoints):
         result = np.int64(0)
         while position < stop:
             width = _width(fromptr[position])
-            # The canonical preparation contract requires valid leading bytes;
-            # the CPU makes no progress on a zero-width byte. Avoid a GPU hang.
             if width == 0:
-                break
+                width = 1
+            elif width > stop - position:
+                width = stop - position
             position += width
             result += 1
         return result
@@ -96,62 +92,33 @@ def decode(fromptr, fromoffsets, offsetslength, maxcodepoints, toptr):
     rows = max(0, offsetslength - 1)
     if not rows:
         return None
-    bad = cp.empty(rows, dtype=cp.int64)
-    parameters = cp.asarray([maxcodepoints, rows], dtype=cp.int64)
-
-    def check(row):
-        position = np.int64(fromoffsets[row])
-        stop = np.int64(fromoffsets[row + 1])
-        while position < stop:
-            width = _width(fromptr[position])
-            if width == 0:
-                return row
-            position += width
-        return parameters[1]
-
-    _transform(check, rows, bad)
-    first = cp.empty(1, dtype=cp.int64)
-    reduce_into(
-        d_in=bad,
-        d_out=first,
-        op=OpKind.MINIMUM,
-        num_items=rows,
-        h_init=np.asarray(rows, dtype=np.int64),
-        stream=_Stream(),
-    )
-    status = cp.zeros(2, dtype=cp.int64)
+    parameters = cp.asarray([maxcodepoints], dtype=cp.int64)
 
     def fill(row):
-        if row <= first[0]:
-            position = np.int64(fromoffsets[row])
-            stop = np.int64(fromoffsets[row + 1])
-            output = row * parameters[0]
-            end = output + parameters[0]
-            while position < stop:
-                byte = np.int64(fromptr[position])
-                width = _width(byte)
-                if width == 0:
-                    status[0] = 1
-                    status[1] = byte
-                    return np.int8(0)
+        position = np.int64(fromoffsets[row])
+        stop = np.int64(fromoffsets[row + 1])
+        output = row * parameters[0]
+        while position < stop:
+            byte = np.int64(fromptr[position])
+            width = _width(byte)
+            if width == 0:
+                toptr[output] = 0xFFFD  # U+FFFD REPLACEMENT CHARACTER
+                position += 1
+            elif width > stop - position:
+                toptr[output] = 0xFFFD  # U+FFFD REPLACEMENT CHARACTER
+                position = stop
+            else:
                 value = byte & (0x7F if width == 1 else (1 << (7 - width)) - 1)
                 for j in range(1, width):
                     value = (value << 6) | (np.int64(fromptr[position + j]) & 0x3F)
                 toptr[output] = value
-                output += 1
                 position += width
-            while output < end:
-                toptr[output] = 0
-                output += 1
+            output += 1
         return np.int8(0)
 
+    # Zero the padding with one coalesced memset instead of a per-row loop:
+    # rows are maxcodepoints apart, so per-thread padding stores don't coalesce
+    # and dominated the run time when one long row sets a large padding width.
+    toptr[: rows * maxcodepoints].fill(0)
     _transform(fill, rows)
-    failed, byte = status.get().tolist()
-    if failed:
-        return _Error(
-            b"could not convert UTF8 code point to UTF32: invalid byte in UTF8 string",
-            9223372036854775807,
-            byte,
-            b"cuda.compute (awkward_NumpyArray_utf8_to_utf32_padded)",
-        )
     return None
