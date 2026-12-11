@@ -30,3 +30,15 @@ def test_join_with_missing_separator():
         result.layout.form
         == ak.str.join(ak.to_backend(array, "typetracer"), separator).layout.form
     )
+
+
+def test_join_with_missing_item_and_separator():
+    array = ak.Array([["a", None], ["b"]])
+    separator = ak.Array(["-", None])
+    result = ak.str.join(array, separator)
+    assert result.tolist() == [None, None]
+    assert str(result.type) == "2 * ?string"
+    assert (
+        result.layout.form
+        == ak.str.join(ak.to_backend(array, "typetracer"), separator).layout.form
+    )
