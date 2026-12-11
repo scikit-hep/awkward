@@ -186,18 +186,16 @@ def _would_raise_from_known_issue(a: ak.Array, kwargs: Kwargs) -> bool:
     axis = kwargs.get("axis", DEFAULTS["axis"])
     match axis:
         case None:
-            # At `axis=None`, `ak.std` selects the first element of the
-            # mean whatever `keepdims`.
-            if known_issues.has_issue_4676(a):
-                return True
             if known_issues.has_issue_4691(a):
+                return True
+            if known_issues.has_issue_4695(a):
                 return True
         case int():
             if known_issues.has_issue_4264(a):
                 return True
-    # `ak.std` calls `ak.sum` and `ak.count` with `keepdims=True` and
-    # `mask_identity=True`, whatever the options.
-    if known_issues.has_issue_4665(a):
+    # At `axis=None`, `ak.std` selects the first element of the mean
+    # whatever `keepdims`.
+    if known_issues.has_issue_4694(a):
         return True
     return False
 
