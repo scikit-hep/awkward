@@ -919,3 +919,37 @@ def has_issue_4697(a: ak.Array) -> bool:
         elif not (node.is_numpy or node.is_unknown):
             stack.append(node.content)
     return False
+
+
+def has_issue_4701(a: ak.Array) -> bool:
+    """Return `True` if a categorical node is an `IndexedOptionArray`.
+
+    `IndexedOptionArray._argsort_next` merges the option node's
+    parameters into its result, an integer `NumpyArray` of positions,
+    and a `NumpyArray` rejects the `categorical` parameter, so
+    `ak.argsort` fails with `TypeError` ("NumpyArray is not allowed to
+    have parameters["__array__"] = "categorical"") at every axis. The
+    trigger is any categorical `IndexedOptionArray`, over-matching one
+    over lists (on which the call succeeds with positions labeled
+    categorical). Reported:
+    https://github.com/scikit-hep/awkward/issues/4701
+    """
+    return any(
+        isinstance(node, ak.forms.IndexedOptionForm)
+        and node.parameter("__array__") == "categorical"
+        for node in _forms(a.layout.form)
+    )
+
+
+def _forms(form: ak.forms.Form) -> list[ak.forms.Form]:
+    """Return every node of the form."""
+    out = []
+    stack = [form]
+    while stack:
+        node = stack.pop()
+        out.append(node)
+        if node.is_record or node.is_union:
+            stack.extend(node.contents)
+        elif not (node.is_numpy or node.is_unknown):
+            stack.append(node.content)
+    return out
