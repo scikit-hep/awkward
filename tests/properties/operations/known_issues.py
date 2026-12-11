@@ -736,32 +736,3 @@ def _overflowing_unit_span(form: ak.forms.Form) -> bool:
         for units in spans.values()
         if units
     )
-
-
-def has_issue_4665(a: ak.Array) -> bool:
-    """Return `True` if the array contains a string or a bytestring.
-
-    The caller applies the option condition (for `ak.sum`,
-    `mask_identity=True`). When strings are reduced as a whole
-    (`axis=None`, or `axis=0` and `axis=-1` when the strings are the
-    outermost level), `AxisNoneSum`, `AxisNoneMin`, and `AxisNoneMax`
-    return one value, ignoring the requested output length: one per
-    character position, the longest string's length. With
-    `mask_identity=True`, `NumpyArray._reduce_next` then builds a
-    `ByteMaskedArray` mask of that length over the one value, and for
-    `["abc", "d"]` the call raises `ValueError` ("ByteMaskedArray
-    len(mask) (3) must be <= len(content) (1)"). Strings inside lists
-    or options fail at `axis=None` too, so the trigger is any string
-    or bytestring. Reported:
-    https://github.com/scikit-hep/awkward/issues/4665
-    """
-    stack = [a.layout.form]
-    while stack:
-        node = stack.pop()
-        if node.parameter("__array__") in ("string", "bytestring"):
-            return True
-        if node.is_record or node.is_union:
-            stack.extend(node.contents)
-        elif not (node.is_numpy or node.is_unknown):
-            stack.append(node.content)
-    return False
