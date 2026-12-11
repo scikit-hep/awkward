@@ -761,3 +761,55 @@ def has_issue_4690(a: ak.Array) -> bool:
         elif not node.is_unknown:
             stack.append(node.content)
     return False
+
+
+def has_issue_4694(a: ak.Array) -> bool:
+    """Return `True` if strings that can be reduced together have no characters.
+
+    The caller applies the option conditions (for `ak.mean` and
+    `ak.ptp`, `keepdims=False`). A string array reduced as a whole
+    gives one value per character position, and `ak.mean`, `ak.ptp`,
+    `ak.var`, and `ak.std` select index 0 of that dimension; when the
+    strings reduced together have no characters, the dimension is
+    empty and the call fails with `IndexError` ("cannot slice
+    ListArray (of length 1) with array(0): index out of range"). The
+    trigger is a string or bytestring array in which the whole array,
+    or one innermost list of strings, has no characters (an empty
+    array or list, or only empty or missing strings). A record or a
+    union with a string matches without the check. Reported:
+    https://github.com/scikit-hep/awkward/issues/4694
+    """
+    has_string = False
+    stack = [a.layout.form]
+    while stack:
+        node = stack.pop()
+        if node.parameter("__array__") in ("string", "bytestring"):
+            has_string = True
+        elif node.is_record or node.is_union:
+            if _contains_string(node):
+                return True
+        elif not (node.is_numpy or node.is_unknown):
+            stack.append(node.content)
+    if not has_string:
+        return False
+    chars = ak.num(ak.without_parameters(a), axis=-1)
+    if ak.sum(chars, axis=None) == 0:
+        return True
+    most = ak.max(chars, axis=-1, mask_identity=True)
+    if not isinstance(most, ak.Array):
+        return most is None or most == 0
+    return not ak.all(ak.fill_none(most, 0) > 0, axis=None)
+
+
+def _contains_string(form: ak.forms.Form) -> bool:
+    """Return `True` if a string or bytestring is reachable in the form."""
+    stack = [form]
+    while stack:
+        node = stack.pop()
+        if node.parameter("__array__") in ("string", "bytestring"):
+            return True
+        if node.is_record or node.is_union:
+            stack.extend(node.contents)
+        elif not (node.is_numpy or node.is_unknown):
+            stack.append(node.content)
+    return False

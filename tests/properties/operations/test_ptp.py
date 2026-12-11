@@ -186,12 +186,17 @@ def _would_raise_from_known_issue(a: ak.Array, kwargs: Kwargs) -> bool:
     conditions.
     """
     axis = kwargs.get("axis", DEFAULTS["axis"])
+    keepdims = kwargs.get("keepdims", DEFAULTS["keepdims"])
 
     match axis:
         case int():
             if known_issues.has_issue_4264(a):
                 return True
             if known_issues.has_issue_4690(a):
+                return True
+    match keepdims:
+        case False:
+            if known_issues.has_issue_4694(a):
                 return True
     return False
 
