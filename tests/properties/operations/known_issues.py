@@ -861,3 +861,61 @@ def has_issue_4695(a: ak.Array) -> bool:
     https://github.com/scikit-hep/awkward/issues/4695
     """
     return _contains_string(a.layout.form)
+
+
+def has_issue_4696(a: ak.Array) -> bool:
+    """Return `True` if the innermost list is regular, or a flat array has no values.
+
+    The caller applies the option conditions (for `ak.softmax`,
+    `keepdims=False`). `ak.softmax` divides the exponentials by their
+    sums, and with `keepdims=False` the sums lose the reduced
+    dimension. With a regular innermost list, the division broadcasts
+    the sums against the innermost dimension and fails with
+    `ValueError` ("cannot broadcast RegularArray of size 2 with
+    RegularArray of size 3 in divide") unless the sizes agree. On a
+    flat array without values (empty, or only missing values) with
+    `mask_identity=True`, the sum is `None`, and the division fails
+    with `TypeError`
+    ("Encountered a None value, but None conversion/promotion is disabled").
+    The trigger is a regular innermost list, whatever lists are above
+    it (over-matching when one is variable-length), or a flat array
+    without values, whatever `mask_identity` (over-matching when it is
+    `False`); a record or a union matches without the check.
+    Reported: https://github.com/scikit-hep/awkward/issues/4696
+    """
+    form = a.layout.form
+    innermost_list = None
+    node = form
+    while not (node.is_numpy or node.is_unknown):
+        if node.is_record or node.is_union:
+            return True
+        if node.is_list:
+            innermost_list = node
+        node = node.content
+    if innermost_list is None:
+        return not ak.any(~ak.is_none(a, axis=0))
+    return isinstance(innermost_list, ak.forms.RegularForm)
+
+
+def has_issue_4697(a: ak.Array) -> bool:
+    """Return `True` if a categorical node is an option.
+
+    A NumPy ufunc on a categorical array applies to the projected
+    array (`project()`), which drops the missing values: on a flat
+    array the result is empty, and in lists the values move into the
+    wrong lists. `ak.softmax` then fails with `ValueError`
+    ("cannot broadcast NumpyArray of length 2 with NumpyArray of length 3 in divide").
+    The trigger is any categorical node of option type, with or
+    without missing values (over-matching without them). Reported:
+    https://github.com/scikit-hep/awkward/issues/4697
+    """
+    stack = [a.layout.form]
+    while stack:
+        node = stack.pop()
+        if node.parameter("__array__") == "categorical" and node.is_option:
+            return True
+        if node.is_record or node.is_union:
+            stack.extend(node.contents)
+        elif not (node.is_numpy or node.is_unknown):
+            stack.append(node.content)
+    return False
