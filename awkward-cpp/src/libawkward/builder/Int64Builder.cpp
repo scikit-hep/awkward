@@ -98,6 +98,17 @@ namespace awkward {
   }
 
   const BuilderPtr
+  Int64Builder::number(const NumberValue& x) {
+    if (promote_number_types(NumberType::int64, x.type) == NumberType::int64) {
+      buffer_.append(x.as<int64_t>());
+      return nullptr;
+    }
+    BuilderPtr out = Float64Builder::fromint64(options_, buffer_);
+    out.get()->number(x);
+    return out;
+  }
+
+  const BuilderPtr
   Int64Builder::datetime(int64_t x, const std::string& unit) {
     BuilderPtr out = UnionBuilder::fromsingle(options_, shared_from_this());
     out.get()->datetime(x, unit);

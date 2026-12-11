@@ -104,6 +104,12 @@ namespace awkward {
   }
 
   const BuilderPtr
+  Float64Builder::number(const NumberValue& x) {
+    buffer_.append(x.as<double>());
+    return nullptr;
+  }
+
+  const BuilderPtr
   Float64Builder::datetime(int64_t x, const std::string& unit) {
     BuilderPtr out = UnionBuilder::fromsingle(options_, shared_from_this());
     out.get()->datetime(x, unit);

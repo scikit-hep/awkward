@@ -5,6 +5,7 @@
 #include <pybind11/numpy.h>
 #include <pybind11/complex.h>
 #include <pybind11/chrono.h>
+#include <iterator>
 #include <math.h>
 
 #include "awkward/python/content.h"
@@ -121,6 +122,90 @@ struct builder_fromiter_depth_guard {
   }
 };
 
+// NumPy scalar types whose dtype the builder keeps, in the same order as
+// builder_fromiter_number_types. Looked up once, because every iterable
+// element is checked against them.
+static const ak::NumberType builder_fromiter_number_types[] = {
+  ak::NumberType::int8, ak::NumberType::int16, ak::NumberType::int32,
+  ak::NumberType::int64, ak::NumberType::uint8, ak::NumberType::uint16,
+  ak::NumberType::uint32, ak::NumberType::uint64, ak::NumberType::float16,
+  ak::NumberType::float32, ak::NumberType::float64
+};
+
+static PyObject*
+builder_fromiter_numpy_number_types() {
+  PYBIND11_CONSTINIT static py::gil_safe_call_once_and_store<py::tuple> storage;
+  return storage.call_once_and_store_result([]() {
+    py::module numpy = py::module::import("numpy");
+    py::tuple out(std::size(builder_fromiter_number_types));
+    for (size_t i = 0;  i < std::size(builder_fromiter_number_types);  i++) {
+      out[i] = numpy.attr(ak::number_type_name(builder_fromiter_number_types[i]));
+    }
+    return out;
+  }).get_stored().ptr();
+}
+
+static void
+builder_fromiter_append_number(ak::ArrayBuilder& self,
+                               const py::handle& obj,
+                               ak::NumberType type) {
+  py::object value = py::reinterpret_borrow<py::object>(obj);
+  if (type <= ak::NumberType::int64) {
+    self.number(ak::NumberValue::from_signed(type, py::int_(value).cast<int64_t>()));
+  }
+  else if (type <= ak::NumberType::uint64) {
+    self.number(ak::NumberValue::from_unsigned(type, py::int_(value).cast<uint64_t>()));
+  }
+  else {
+    self.number(ak::NumberValue::from_floating(type, py::float_(value).cast<double>()));
+  }
+}
+
+// Appends `obj` and returns true if its type is exactly one of the NumPy
+// scalar types in builder_fromiter_number_types.
+static bool
+builder_fromiter_numpy_number(ak::ArrayBuilder& self, const py::handle& obj) {
+  PyObject* types = builder_fromiter_numpy_number_types();
+  PyObject* type = reinterpret_cast<PyObject*>(Py_TYPE(obj.ptr()));
+  for (size_t i = 0;  i < std::size(builder_fromiter_number_types);  i++) {
+    if (type == PyTuple_GET_ITEM(types, (Py_ssize_t)i)) {
+      builder_fromiter_append_number(self, obj, builder_fromiter_number_types[i]);
+      return true;
+    }
+  }
+  return false;
+}
+
+// Appends any other np.integer or np.floating scalar (such as np.longlong
+// or a subclass), choosing its NumberType from its dtype.
+static void
+builder_fromiter_number(ak::ArrayBuilder& self, const py::handle& obj) {
+  py::object dtype = obj.attr("dtype");
+  std::string kind = dtype.attr("kind").cast<std::string>();
+  int64_t itemsize = dtype.attr("itemsize").cast<int64_t>();
+  if (kind == "f"  &&  itemsize > 8) {
+    // extended precision (np.longdouble) has no builder; keep it as float64
+    self.real(py::float_(py::reinterpret_borrow<py::object>(obj)).cast<double>());
+    return;
+  }
+  ak::NumberType type;
+  if (kind == "i") {
+    type = itemsize == 1 ? ak::NumberType::int8 :
+           itemsize == 2 ? ak::NumberType::int16 :
+           itemsize == 4 ? ak::NumberType::int32 : ak::NumberType::int64;
+  }
+  else if (kind == "u") {
+    type = itemsize == 1 ? ak::NumberType::uint8 :
+           itemsize == 2 ? ak::NumberType::uint16 :
+           itemsize == 4 ? ak::NumberType::uint32 : ak::NumberType::uint64;
+  }
+  else {
+    type = itemsize == 2 ? ak::NumberType::float16 :
+           itemsize == 4 ? ak::NumberType::float32 : ak::NumberType::float64;
+  }
+  builder_fromiter_append_number(self, obj, type);
+}
+
 void
 builder_fromiter(ak::ArrayBuilder& self, const py::handle& obj) {
   builder_fromiter_depth_guard guard;
@@ -135,6 +220,9 @@ builder_fromiter(ak::ArrayBuilder& self, const py::handle& obj) {
   }
   else if (py::isinstance<py::float_>(obj)) {
     self.real(obj.cast<double>());
+  }
+  else if (builder_fromiter_numpy_number(self, obj)) {
+    // appended with its NumPy dtype
   }
   else if (builder_fromiter_iscomplex(obj)) {
     self.complex(obj.cast<std::complex<double>>());
@@ -214,11 +302,9 @@ builder_fromiter(ak::ArrayBuilder& self, const py::handle& obj) {
   else if (py::isinstance(obj, py::module::import("numpy").attr("bool_"))) {
     self.boolean(obj.cast<bool>());
   }
-  else if (py::isinstance(obj, py::module::import("numpy").attr("integer"))) {
-    self.integer(obj.cast<int64_t>());
-  }
-  else if (py::isinstance(obj, py::module::import("numpy").attr("floating"))) {
-    self.real(obj.cast<double>());
+  else if (py::isinstance(obj, py::module::import("numpy").attr("integer"))  ||
+           py::isinstance(obj, py::module::import("numpy").attr("floating"))) {
+    builder_fromiter_number(self, obj);
   }
   else if (py::isinstance(obj, py::module::import("numpy").attr("complexfloating"))) {
     self.complex(obj.cast<std::complex<double>>());

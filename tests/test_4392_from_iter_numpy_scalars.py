@@ -25,7 +25,7 @@ STRUCTURED = np.array([(1, 2.5)], dtype=[("a", "i4"), ("b", "f8")])
         (np.datetime64("NaT", "s"), "datetime64[s]"),
         (np.timedelta64(5, "s"), "timedelta64[s]"),
         (np.timedelta64(5, "ns"), "timedelta64[ns]"),
-        (STRUCTURED[0], "{a: int64, b: float64}"),
+        (STRUCTURED[0], "{a: int32, b: float64}"),
     ],
 )
 def test_matches_from_numpy(value, expected_type, zero_d):
@@ -47,7 +47,7 @@ def test_structured_array_preserves_fields(recarray):
     source = STRUCTURED.view(np.recarray) if recarray else STRUCTURED
     result = ak.from_iter([source])
     assert result.to_list() == [ak.from_numpy(source).to_list()]
-    assert str(result.type) == "1 * var * {a: int64, b: float64}"
+    assert str(result.type) == "1 * var * {a: int32, b: float64}"
 
 
 # A stack overflow kills the interpreter, so it must fail the test rather than pytest.

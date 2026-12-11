@@ -58,6 +58,11 @@ namespace awkward {
   }
 
   void
+  ArrayBuilder::number(const NumberValue& x) {
+    maybeupdate(builder_.get()->number(x));
+  }
+
+  void
   ArrayBuilder::datetime(int64_t x, const std::string& unit) {
     maybeupdate(builder_.get()->datetime(x, unit));
   }
