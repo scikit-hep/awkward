@@ -22,6 +22,8 @@ predicate (`_should_not_raise`) of each affected operation.
 import json
 import re
 
+import numpy as np
+
 import awkward as ak
 from tests.properties.operations.util import ATTOSECONDS_PER_TIME_UNIT
 
@@ -592,23 +594,6 @@ def _carried_lazily(layout: ak.contents.Content) -> bool:
         layout = layout.content
     return layout.is_list or layout.is_record
 
-
-# The linear datetime units, as exact attosecond multiples; the
-# calendar units month and year are separate, because only datetimes
-# convert with them.
-_ATTOSECONDS_PER_UNIT = {
-    "as": 1,
-    "fs": 10**3,
-    "ps": 10**6,
-    "ns": 10**9,
-    "us": 10**12,
-    "ms": 10**15,
-    "s": 10**18,
-    "m": 60 * 10**18,
-    "h": 3600 * 10**18,
-    "D": 86400 * 10**18,
-    "W": 604800 * 10**18,
-}
 
 # A datetime — not a timedelta — converts with the calendar units
 # month and year; their average Gregorian lengths, as exact
