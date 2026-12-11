@@ -854,13 +854,6 @@ class RecordArray(RecordMeta[Content], Content):
         raise NotImplementedError
 
     def _sort_next(self, negaxis, starts, offsets, outlength, ascending, stable):
-        if len(self.fields) == 0:
-            return ak.contents.NumpyArray(
-                self._backend.nplike.instance().empty(0, dtype=np.int64),
-                parameters=None,
-                backend=self._backend,
-            )
-
         contents = []
         for content in self._contents:
             # Fields may extend past the record. Option layouts allocate carries
