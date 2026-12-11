@@ -612,6 +612,12 @@ def _contains_regular(form: ak.forms.Form) -> bool:
     return False
 
 
+def _has_no_leaf_values(a: ak.Array) -> bool:
+    """Return `True` if removing structure and missing entries leaves no values."""
+    parts = ak._do.remove_structure(a.layout, flatten_records=True, drop_nones=True)
+    return all(part.length == 0 for part in parts)
+
+
 def _leaf_families(form: ak.forms.Form) -> set[str]:
     """Return the merge families of the leaf types.
 
@@ -826,7 +832,4 @@ def has_issue_4676(a: ak.Array) -> bool:
     entries are all `None` (e.g., `1 * 2 * ?float64`) does not fail.
     Reported: https://github.com/scikit-hep/awkward/issues/4676
     """
-    if not _contains_regular(a.layout.form):
-        return False
-    parts = ak._do.remove_structure(a.layout, flatten_records=True, drop_nones=True)
-    return all(part.length == 0 for part in parts)
+    return _contains_regular(a.layout.form) and _has_no_leaf_values(a)
