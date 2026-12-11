@@ -177,6 +177,9 @@ def _would_raise_from_known_issue(a: ak.Array, kwargs: Kwargs) -> bool:
         case int():
             if known_issues.has_issue_4264(a):
                 return True
+    # No option condition: `ak.argmin` fails at every axis (#4690).
+    if known_issues.has_issue_4690(a):
+        return True
     return False
 
 
