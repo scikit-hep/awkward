@@ -19,16 +19,17 @@ The operation modules (`test_flatten.py`, `test_all.py`,
 `test_zeros_like.py`, `test_ones_like.py`, `test_fields.py`,
 `test_parameters.py`, `test_type.py`, `test_backend.py`,
 `test_is_valid.py`, `test_validity_error.py`,
-`test_is_categorical.py`, `test_is_tuple.py`) follow one template, and
-each is a complete example to copy. The identifiers are
-operation-invariant — only the module name and the called operation
-say what is under test. `Kwargs`, `DEFAULTS`, and `RelatedKwargs`
-declare the operation's options; `test_kwargs_match_signature` checks
-them against the signature (through `util`); `st_kwargs` draws an
-option dict in which every option is optional, so the defaults are
-exercised too; and `test_properties`, the single property test, draws
-an array and options, keeps only the draws expected to succeed, and
-calls the operation.
+`test_is_categorical.py`, `test_is_tuple.py`, `test_categories.py`)
+follow one template, and each is a complete example to copy. The
+identifiers are operation-invariant — only the module name and the
+called operation say what is under test. `Kwargs`, `DEFAULTS`, and
+`RelatedKwargs` declare the operation's options;
+`test_kwargs_match_signature` checks them against the signature
+(through `util`); `st_kwargs` draws an option dict in which every
+option is optional, so the defaults are exercised too; and
+`test_properties`, the single property test, draws an array and
+options, keeps only the draws expected to succeed, and calls the
+operation.
 
 Two predicates decide which draws are kept. `_should_not_raise`
 models the design — what the operation deliberately accepts and
