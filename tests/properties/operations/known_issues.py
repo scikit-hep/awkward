@@ -1105,3 +1105,22 @@ def has_issue_4727(a: ak.Array) -> bool:
         and any(sub.is_option for sub in _forms(node.content))
         for node in _forms(a.layout.form)
     )
+
+
+def has_issue_4738(a: ak.Array) -> bool:
+    """Return `True` if the array has a string or a bytestring.
+
+    `ak.strings_astype` takes the length of the longest string to pad
+    to, which `ak.max` returns as `None` for an empty string array, so
+    `ak.strings_astype` fails with `ctypes.ArgumentError` ("argument
+    4: TypeError: wrong type"), and `ak.zeros_like`, `ak.ones_like`,
+    and `ak.full_like` with a `dtype`, which call it, fail with
+    `TypeError` ("'<' not supported between instances of 'NoneType'
+    and 'int'"). The trigger is any string or bytestring,
+    over-matching one with a string in it. Reported:
+    https://github.com/scikit-hep/awkward/issues/4738
+    """
+    return any(
+        node.parameter("__array__") in ("string", "bytestring")
+        for node in _forms(a.layout.form)
+    )
