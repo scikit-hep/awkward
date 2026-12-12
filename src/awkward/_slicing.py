@@ -204,6 +204,9 @@ def normalize_integer_like(x) -> int | ArrayLike:
         return operator.index(x)
 
 
+_MISSING = object()
+
+
 def check_index_dtype(item, nplike) -> None:
     """
     Args:
@@ -213,22 +216,29 @@ def check_index_dtype(item, nplike) -> None:
     Raises a TypeError for an array-like slice item whose dtype cannot be used
     as an index: one that NumPy does not know, like pandas extension dtypes,
     or an object or StringDType array.
+
+    This runs on every array or sequence index, so the common case (a NumPy
+    dtype that is not object or StringDType) is decided from `dtype` alone:
+    `is_array_like` makes a transposed view of a NumPy array, so it is only
+    called for a dtype that NumPy does not know.
     """
-    if is_array_like(item) and not isinstance(item.dtype, np.dtype):
+    dtype = getattr(item, "dtype", _MISSING)
+    if dtype is _MISSING:
+        return
+    if not isinstance(dtype, np.dtype):
+        if is_array_like(item):
+            raise TypeError(
+                f"cannot slice with an object of type {type(item).__name__} whose "
+                f"dtype {dtype!r} is not a NumPy dtype; convert it first, such as "
+                "with `list(...)` for field names or `numpy.asarray(...)` for an "
+                "integer or boolean array"
+            )
+        return
+    if dtype.kind in ("O", "T") and nplike is not None and nplike.is_own_array(item):
         raise TypeError(
-            f"cannot slice with an object of type {type(item).__name__} whose "
-            f"dtype {item.dtype!r} is not a NumPy dtype; convert it first, such as "
-            "with `list(...)` for field names or `numpy.asarray(...)` for an "
-            "integer or boolean array"
-        )
-    if (
-        nplike is not None
-        and nplike.is_own_array(item)
-        and item.dtype.kind in ("O", "T")
-    ):
-        raise TypeError(
-            f"cannot slice with an array of dtype {item.dtype!r}; to select "
-            "fields, pass a `list` of str or an array of dtype 'U'"
+            f"cannot slice with an array of dtype {dtype}; to select "
+            "elements, pass an integer or boolean array, and to select fields, "
+            "pass a `list` of str or an array of dtype 'U'"
         )
 
 

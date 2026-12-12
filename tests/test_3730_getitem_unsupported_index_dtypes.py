@@ -22,6 +22,15 @@ def test_numpy_object_dtype():
         array[np.array(["a"], dtype=object)]
 
 
+def test_numpy_object_dtype_message_covers_positions():
+    # An object array can hold integers or booleans, not only field names, so
+    # the message says how to select elements too.
+    with pytest.raises(TypeError, match=r"pass an integer or boolean array"):
+        ak.Array([10, 20, 30])[np.array([0, 2], dtype=object)]
+    with pytest.raises(TypeError, match=r"dtype object;"):
+        ak.Array([[1, 2], [3]])[:, np.array([0], dtype=object)]
+
+
 def test_field_names_still_work():
     assert array[["a"]].to_list() == [{"a": 1}, {"a": 2}]
     assert array[np.array(["a"])].to_list() == [{"a": 1}, {"a": 2}]
