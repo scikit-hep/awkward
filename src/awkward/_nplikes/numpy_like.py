@@ -115,6 +115,26 @@ class UfuncLike(Protocol):
 class NumpyLike(PublicSingleton, Protocol[ArrayLikeT]):
     ############################ Awkward features
 
+    def _get_nep_50_dtype(
+        self, obj: Any
+    ) -> DType | type[int] | type[complex] | type[float]:
+        """Resolve an operand to a NumPy dtype or weak Python scalar type per NEP 50."""
+        if hasattr(obj, "dtype"):
+            return obj.dtype
+        elif isinstance(obj, bool):
+            return numpy.dtype(numpy.bool_)
+        elif isinstance(obj, int):
+            # Map int subclasses (e.g. IntEnum) to built-in int for ufunc.resolve_dtypes.
+            return int
+        elif isinstance(obj, float):
+            return float
+        elif isinstance(obj, complex):
+            return complex
+        else:
+            raise AssertionError(
+                f"Expected int, float, or complex, got {type(obj).__name__}"
+            )
+
     @abstractmethod
     def apply_ufunc(
         self,
