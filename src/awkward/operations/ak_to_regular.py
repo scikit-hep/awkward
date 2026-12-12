@@ -1,5 +1,6 @@
 # BSD 3-Clause License; see https://github.com/scikit-hep/awkward/blob/main/LICENSE
 
+import copy
 
 import awkward as ak
 from awkward._dispatch import high_level_function
@@ -68,6 +69,48 @@ def to_regular(array, axis=1, *, highlevel=True, behavior=None, attrs=None):
     return _impl(array, axis, highlevel, behavior, attrs)
 
 
+def _apply_to_reached(layout, action, depth, depth_context, lateral_context, options):
+    # The content of an option, indexed, ListArray, or union node can hold lists
+    # that the node does not reach; drop them so that to_RegularArray does not
+    # check their lengths.
+    if layout.is_option and not isinstance(layout, ak.contents.UnmaskedArray):
+        packed = layout.to_IndexedOptionArray64().to_packed(recursive=False)
+        return ak.contents.IndexedOptionArray.simplified(
+            packed.index,
+            packed.content._recursively_apply(
+                action, depth, copy.copy(depth_context), lateral_context, options
+            ),
+            parameters=packed.parameters,
+        )
+
+    elif layout.is_indexed and layout.parameter("__array__") != "categorical":
+        return layout.project()._recursively_apply(
+            action, depth, depth_context, lateral_context, options
+        )
+
+    elif isinstance(layout, ak.contents.ListArray):
+        return layout.to_ListOffsetArray64(True)._recursively_apply(
+            action, depth, depth_context, lateral_context, options
+        )
+
+    elif layout.is_union:
+        packed = layout.to_packed(recursive=False)
+        return ak.contents.UnionArray.simplified(
+            packed.tags,
+            packed.index,
+            [
+                content._recursively_apply(
+                    action, depth, copy.copy(depth_context), lateral_context, options
+                )
+                for content in packed.contents
+            ],
+            parameters=packed.parameters,
+        )
+
+    else:
+        return None
+
+
 def _impl(array, axis, highlevel, behavior, attrs):
     axis = regularize_axis(axis, none_allowed=True)
     with HighLevelContext(behavior=behavior, attrs=attrs) as ctx:
@@ -75,8 +118,22 @@ def _impl(array, axis, highlevel, behavior, attrs):
 
     if axis is None:
 
-        def action(layout, continuation, **kwargs):
-            if layout.is_list:
+        def action(
+            layout,
+            continuation,
+            depth,
+            depth_context,
+            lateral_context,
+            options,
+            **kwargs,
+        ):
+            out = _apply_to_reached(
+                layout, action, depth, depth_context, lateral_context, options
+            )
+            if out is not None:
+                return out
+
+            elif layout.is_list:
                 return continuation().to_RegularArray()
 
         out = ak._do.recursively_apply(layout, action)
@@ -86,7 +143,7 @@ def _impl(array, axis, highlevel, behavior, attrs):
 
     else:
 
-        def action(layout, depth, **kwargs):
+        def action(layout, depth, depth_context, lateral_context, options, **kwargs):
             posaxis = maybe_posaxis(layout, axis, depth)
             if posaxis == depth and layout.is_list:
                 return layout.to_RegularArray()
@@ -94,6 +151,11 @@ def _impl(array, axis, highlevel, behavior, attrs):
             elif layout.is_leaf:
                 raise AxisError(
                     f"axis={axis} exceeds the depth of this array ({depth})"
+                )
+
+            else:
+                return _apply_to_reached(
+                    layout, action, depth, depth_context, lateral_context, options
                 )
 
         out = ak._do.recursively_apply(layout, action)
