@@ -1523,6 +1523,29 @@ class ListArray(ListMeta[Content], Content):
                     self._content,
                     parameters=self._parameters,
                 )
+        nplike = layout._backend.nplike
+        starts = layout._starts.data
+        stops = layout._stops.data
+        if (
+            nplike.known_data
+            and starts.dtype == np.dtype(np.int32)
+            and stops.dtype == np.dtype(np.int32)
+        ):
+            if len(starts) == 0:
+                offsets = ak.index.Index32(nplike.zeros(1, dtype=np.int32))
+                return ak.contents.ListOffsetArray(
+                    offsets, layout._content, parameters=layout._parameters
+                )._to_arrow(pyarrow, mask_node, validbytes, length, options)
+            if nplike.array_equal(starts[1:], stops[:-1]):
+                offsets_data = nplike.empty(len(starts) + 1, dtype=np.int32)
+                offsets_data[:-1] = starts
+                offsets_data[-1] = stops[-1]
+                return ak.contents.ListOffsetArray(
+                    ak.index.Index32(offsets_data),
+                    layout._content,
+                    parameters=layout._parameters,
+                )._to_arrow(pyarrow, mask_node, validbytes, length, options)
+
         return layout.to_ListOffsetArray64(False)._to_arrow(
             pyarrow, mask_node, validbytes, length, options
         )
