@@ -888,6 +888,7 @@ class IndexedOptionArray(IndexedOptionMeta[Content], Content):
             parameters=parameters_union(
                 parameters_intersect(content._parameters, value._parameters),
                 self._parameters,
+                exclude=(("__array__", "categorical"),),
             ),
             backend=self._backend,
         )
@@ -919,7 +920,9 @@ class IndexedOptionArray(IndexedOptionMeta[Content], Content):
             tags,
             index,
             contents,
-            parameters=self._parameters,
+            parameters=parameters_union(
+                self._parameters, None, exclude=(("__array__", "categorical"),)
+            ),
             mergebool=True,
         )
 
