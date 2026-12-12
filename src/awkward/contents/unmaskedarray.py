@@ -381,7 +381,7 @@ class UnmaskedArray(UnmaskedMeta[Content], Content):
             return self.to_IndexedOptionArray64()._mergemany(others)
 
     def _fill_none(self, value: Content) -> Content:
-        return self._content._fill_none(value)
+        return self._content
 
     def _local_index(self, axis, depth):
         posaxis = maybe_posaxis(self, axis, depth)
