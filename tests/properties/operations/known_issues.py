@@ -1083,3 +1083,25 @@ def _has_var_list(form: ak.forms.Form) -> bool:
         isinstance(node, ak.forms.ListForm | ak.forms.ListOffsetForm)
         for node in _forms(form)
     )
+
+
+def has_issue_4727(a: ak.Array) -> bool:
+    """Return `True` if an `UnmaskedArray` has an option node under it.
+
+    `UnmaskedArray._fill_none` passes the call to its content instead
+    of returning the content, so `ak.fill_none` at the axis of an
+    `UnmaskedArray` fills the missing values of the option nodes one
+    level deeper, without raising. `ak.top_k` fills missing lists
+    before it selects at an outer axis, and the filled values change
+    the array's type, so `ak.top_k` fails with `ValueError` ("cannot
+    use non-negative axis on a nested list structure of variable
+    depth"). The trigger is an `UnmaskedArray` with an option node
+    anywhere under it, over-matching one at an axis that is not
+    filled. Reported:
+    https://github.com/scikit-hep/awkward/issues/4727
+    """
+    return any(
+        isinstance(node, ak.forms.UnmaskedForm)
+        and any(sub.is_option for sub in _forms(node.content))
+        for node in _forms(a.layout.form)
+    )
