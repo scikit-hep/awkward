@@ -1006,3 +1006,23 @@ def has_issue_4699(a: ak.Array) -> bool:
     Reported: https://github.com/scikit-hep/awkward/issues/4699
     """
     return any(isinstance(node, ak.forms.RegularForm) for node in _forms(a.layout.form))
+
+
+def has_issue_4723(a: ak.Array) -> bool:
+    """Return `True` if a categorical node is an `IndexedOptionArray`.
+
+    `IndexedOptionArray._fill_none` and `_fill_none_numeric` give the
+    filled result the option node's own parameters, and the result,
+    a `NumpyArray`, a `UnionArray`, or the list type of a string,
+    rejects the `categorical` parameter, so `ak.fill_none` fails with
+    `TypeError` (e.g., "NumpyArray is not allowed to have
+    parameters["__array__"] = "categorical"") for any value. The
+    trigger is any categorical `IndexedOptionArray`, over-matching
+    one at a level the axis does not fill. Reported:
+    https://github.com/scikit-hep/awkward/issues/4723
+    """
+    return any(
+        isinstance(node, ak.forms.IndexedOptionForm)
+        and node.parameter("__array__") == "categorical"
+        for node in _forms(a.layout.form)
+    )
