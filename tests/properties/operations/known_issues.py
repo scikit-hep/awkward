@@ -1006,3 +1006,102 @@ def has_issue_4699(a: ak.Array) -> bool:
     Reported: https://github.com/scikit-hep/awkward/issues/4699
     """
     return any(isinstance(node, ak.forms.RegularForm) for node in _forms(a.layout.form))
+
+
+def has_issue_4723(a: ak.Array) -> bool:
+    """Return `True` if a categorical node is an `IndexedOptionArray`.
+
+    `IndexedOptionArray._fill_none` and `_fill_none_numeric` give the
+    filled result the option node's own parameters, and the result,
+    a `NumpyArray`, a `UnionArray`, or the list type of a string,
+    rejects the `categorical` parameter, so `ak.fill_none` fails with
+    `TypeError` (e.g., "NumpyArray is not allowed to have
+    parameters["__array__"] = "categorical"") for any value. The
+    trigger is any categorical `IndexedOptionArray`, over-matching
+    one at a level the axis does not fill. Reported:
+    https://github.com/scikit-hep/awkward/issues/4723
+    """
+    return any(
+        isinstance(node, ak.forms.IndexedOptionForm)
+        and node.parameter("__array__") == "categorical"
+        for node in _forms(a.layout.form)
+    )
+
+
+def has_issue_4726(a: ak.Array) -> bool:
+    """Return `True` if the array has a list.
+
+    `ak.argcombinations` replaces the array with its local index at
+    `axis` and computes combinations at the same `axis` of that
+    result, which is shallower, so a negative `axis` other than -1
+    resolves to another level: the call returns combinations at the
+    wrong level, or fails with `AxisError` ("axis=-2 exceeds the depth
+    of this array (1)"). The caller applies the option condition (a
+    negative `axis` other than -1); only an array with a list has such
+    an axis. Reported:
+    https://github.com/scikit-hep/awkward/issues/4726
+    """
+    return a.layout.minmax_depth[1] > 1
+
+
+def has_issue_4725(a: ak.Array) -> bool:
+    """Return `True` if the layout hides a variable-length list.
+
+    `ak.to_regular` checks the lengths of every list in a node's
+    content, including lists the array does not reach: behind a
+    missing value, skipped by an index, or outside the offsets or
+    the starts and stops. It fails with `ValueError` ("cannot convert
+    to RegularArray because subarray lengths are not regular") when
+    such a list's length differs from the others. The trigger is a
+    node that can hide part of its content, over a content with a
+    variable-length list, over-matching hidden lists of the common
+    length and nodes that hide nothing. Reported:
+    https://github.com/scikit-hep/awkward/issues/4725
+    """
+    stack = [a.layout]
+    while stack:
+        node = stack.pop()
+        if node.is_record or node.is_union:
+            stack.extend(node.contents)
+            continue
+        if node.is_numpy or node.is_unknown:
+            continue
+        hides = (
+            node.is_indexed
+            or node.is_list
+            or (node.is_option and not isinstance(node, ak.contents.UnmaskedArray))
+        )
+        if hides and _has_var_list(node.content.form):
+            return True
+        stack.append(node.content)
+    return False
+
+
+def _has_var_list(form: ak.forms.Form) -> bool:
+    """Return `True` if the form has a variable-length list."""
+    return any(
+        isinstance(node, ak.forms.ListForm | ak.forms.ListOffsetForm)
+        for node in _forms(form)
+    )
+
+
+def has_issue_4727(a: ak.Array) -> bool:
+    """Return `True` if an `UnmaskedArray` has an option node under it.
+
+    `UnmaskedArray._fill_none` passes the call to its content instead
+    of returning the content, so `ak.fill_none` at the axis of an
+    `UnmaskedArray` fills the missing values of the option nodes one
+    level deeper, without raising. `ak.top_k` fills missing lists
+    before it selects at an outer axis, and the filled values change
+    the array's type, so `ak.top_k` fails with `ValueError` ("cannot
+    use non-negative axis on a nested list structure of variable
+    depth"). The trigger is an `UnmaskedArray` with an option node
+    anywhere under it, over-matching one at an axis that is not
+    filled. Reported:
+    https://github.com/scikit-hep/awkward/issues/4727
+    """
+    return any(
+        isinstance(node, ak.forms.UnmaskedForm)
+        and any(sub.is_option for sub in _forms(node.content))
+        for node in _forms(a.layout.form)
+    )
