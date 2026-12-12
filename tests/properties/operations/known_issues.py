@@ -1026,3 +1026,19 @@ def has_issue_4723(a: ak.Array) -> bool:
         and node.parameter("__array__") == "categorical"
         for node in _forms(a.layout.form)
     )
+
+
+def has_issue_4726(a: ak.Array) -> bool:
+    """Return `True` if the array has a list.
+
+    `ak.argcombinations` replaces the array with its local index at
+    `axis` and computes combinations at the same `axis` of that
+    result, which is shallower, so a negative `axis` other than -1
+    resolves to another level: the call returns combinations at the
+    wrong level, or fails with `AxisError` ("axis=-2 exceeds the depth
+    of this array (1)"). The caller applies the option condition (a
+    negative `axis` other than -1); only an array with a list has such
+    an axis. Reported:
+    https://github.com/scikit-hep/awkward/issues/4726
+    """
+    return a.layout.minmax_depth[1] > 1
