@@ -1042,3 +1042,44 @@ def has_issue_4726(a: ak.Array) -> bool:
     https://github.com/scikit-hep/awkward/issues/4726
     """
     return a.layout.minmax_depth[1] > 1
+
+
+def has_issue_4725(a: ak.Array) -> bool:
+    """Return `True` if the layout hides a variable-length list.
+
+    `ak.to_regular` checks the lengths of every list in a node's
+    content, including lists the array does not reach: behind a
+    missing value, skipped by an index, or outside the offsets or
+    the starts and stops. It fails with `ValueError` ("cannot convert
+    to RegularArray because subarray lengths are not regular") when
+    such a list's length differs from the others. The trigger is a
+    node that can hide part of its content, over a content with a
+    variable-length list, over-matching hidden lists of the common
+    length and nodes that hide nothing. Reported:
+    https://github.com/scikit-hep/awkward/issues/4725
+    """
+    stack = [a.layout]
+    while stack:
+        node = stack.pop()
+        if node.is_record or node.is_union:
+            stack.extend(node.contents)
+            continue
+        if node.is_numpy or node.is_unknown:
+            continue
+        hides = (
+            node.is_indexed
+            or node.is_list
+            or (node.is_option and not isinstance(node, ak.contents.UnmaskedArray))
+        )
+        if hides and _has_var_list(node.content.form):
+            return True
+        stack.append(node.content)
+    return False
+
+
+def _has_var_list(form: ak.forms.Form) -> bool:
+    """Return `True` if the form has a variable-length list."""
+    return any(
+        isinstance(node, ak.forms.ListForm | ak.forms.ListOffsetForm)
+        for node in _forms(form)
+    )
