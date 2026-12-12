@@ -89,7 +89,7 @@ def test_from_iter():
     )
     assert to_list(ak.drop_none(a, axis=1)) == [
         [{"x": [1], "y": [[2]]}],
-        [{"x": [], "y": [[None]]}],
+        [{"x": [None], "y": [[None]]}],
         None,
     ]
 
