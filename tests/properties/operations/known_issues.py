@@ -1124,3 +1124,23 @@ def has_issue_4738(a: ak.Array) -> bool:
         node.parameter("__array__") in ("string", "bytestring")
         for node in _forms(a.layout.form)
     )
+
+
+def has_issue_4509(a: ak.Array) -> bool:
+    """Return `True` if the array has a categorical node with complex values.
+
+    `ak.is_valid` and `ak.validity_error` check that a categorical's
+    content is unique, and the check looks up the `awkward_sort`
+    kernel, which has no complex variant, so it fails with `KeyError`.
+    The trigger is a complex leaf anywhere under a categorical node,
+    over-matching complex values nested in records or lists. Reported:
+    https://github.com/scikit-hep/awkward/issues/4509
+    """
+    return any(
+        node.parameter("__array__") == "categorical"
+        and any(
+            sub.is_numpy and sub.primitive.startswith("complex")
+            for sub in _forms(node.content)
+        )
+        for node in _forms(a.layout.form)
+    )
