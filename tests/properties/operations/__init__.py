@@ -7,16 +7,18 @@ The operation modules (`test_flatten.py`, `test_all.py`,
 `test_count.py`, `test_count_nonzero.py`, `test_argmin.py`,
 `test_argmax.py`, `test_min.py`, `test_max.py`, `test_ptp.py`,
 `test_mean.py`, `test_var.py`, `test_std.py`, `test_moment.py`,
-`test_softmax.py`) follow one template, and each is a complete
-example to copy. The identifiers are operation-invariant — only the
-module name and the called operation say what is under test.
-`Kwargs`, `DEFAULTS`, and `RelatedKwargs` declare the operation's
-options; `test_kwargs_match_signature` checks them against the
-signature (through `util`); `st_kwargs` draws an option dict in which
-every option is optional, so the defaults are exercised too; and
-`test_properties`, the single property test, draws an array and
-options, keeps only the draws expected to succeed, and calls the
-operation.
+`test_softmax.py`, `test_num.py`, `test_local_index.py`,
+`test_is_none.py`, `test_firsts.py`, `test_singletons.py`,
+`test_sort.py`, `test_argsort.py`, `test_drop_none.py`) follow one
+template, and each is a complete example to copy. The identifiers are
+operation-invariant — only the module name and the called operation
+say what is under test. `Kwargs`, `DEFAULTS`, and `RelatedKwargs`
+declare the operation's options; `test_kwargs_match_signature` checks
+them against the signature (through `util`); `st_kwargs` draws an
+option dict in which every option is optional, so the defaults are
+exercised too; and `test_properties`, the single property test, draws
+an array and options, keeps only the draws expected to succeed, and
+calls the operation.
 
 Two predicates decide which draws are kept. `_should_not_raise`
 models the design — what the operation deliberately accepts and
