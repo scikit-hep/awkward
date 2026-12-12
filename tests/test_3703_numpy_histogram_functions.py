@@ -89,9 +89,37 @@ def test_option_type_without_missing_values():
     )
 
 
-def test_missing_values():
-    with pytest.raises(ValueError, match="allow_missing"):
-        np.histogram(ak.Array([[1.0, None], [2.0]]))
+@pytest.mark.parametrize(
+    "data",
+    [
+        ak.Array([[1.0, None], [2.0]]),
+        ak.Array([[1.0, 2.0], None]),
+        ak.Array([[[1.0], None], [[2.0]]]),
+        ak.Array([1.0, None, 2.0]),
+    ],
+)
+def test_missing_values(data):
+    with pytest.raises(ValueError, match="missing values"):
+        np.histogram(data)
+    # also as weights, against data with the same structure
+    with pytest.raises(ValueError, match="missing values"):
+        np.histogram(ak.ones_like(data), weights=data)
+
+
+def test_missing_lists_at_different_positions():
+    data = ak.Array([[1.0, 2.0], None])
+    weights = ak.Array([None, [3.0, 4.0]])
+    with pytest.raises(ValueError, match="missing values"):
+        np.histogram(data, bins=2, weights=weights)
+    with pytest.raises(ValueError, match="missing values"):
+        np.histogram2d(data, weights, bins=2)
+
+
+def test_unions_of_lists_and_numbers():
+    with pytest.raises(TypeError, match="mixes lists and numbers"):
+        np.histogram(
+            ak.Array([[1.0, 2.0], 3.0]), bins=2, weights=ak.Array([1.0, [2.0, 3.0]])
+        )
 
 
 def test_matplotlib_hist2d():
@@ -190,3 +218,8 @@ def test_only_bins_are_awkward():
         np.histogram2d(flat, 2 * flat, bins=ak.Array([0.0, 3.0, 12.0])),
         np.histogram2d(flat, 2 * flat, bins=np.array([0.0, 3.0, 12.0])),
     )
+
+
+def test_typetracer():
+    with pytest.raises(TypeError, match="typetracer"):
+        np.histogram(ak.Array([1.0, 2.0, 3.0], backend="typetracer"), bins=2)

@@ -538,6 +538,12 @@ def _contains_record(form) -> bool:
         return _contains_record(form.content)
 
 
+def _contains_missing(layout, depth) -> bool:
+    # checked at every level: flattening would silently drop missing lists
+    array = wrap_layout(layout)
+    return any(ak.any(ak.is_none(array, axis=axis), axis=None) for axis in range(depth))
+
+
 def _same_list_structure(left, right) -> bool:
     if left.length != right.length or left.purelist_depth != right.purelist_depth:
         return False
@@ -568,6 +574,11 @@ def _histogram_data(backend: Backend, **named_args):
         out.update({k: _to_rectilinear(v, backend) for k, v in named_args.items()})
         return list(out.values())
 
+    if backend.name == "typetracer":
+        raise TypeError(
+            "cannot compute a histogram of typetracer arrays: it needs the data"
+        )
+
     layouts = {}
     for name, arg in named_args.items():
         layout = ak.to_layout(
@@ -581,6 +592,17 @@ def _histogram_data(backend: Backend, **named_args):
             raise TypeError(
                 f"cannot histogram {name!r}: it contains records. Select a field, "
                 f"such as array.fieldname, to histogram its values"
+            )
+        min_depth, max_depth = layout.minmax_depth
+        if min_depth != max_depth:
+            raise TypeError(
+                f"cannot histogram {name!r}: it mixes lists and numbers at the "
+                f"same level (a union of different depths)"
+            )
+        if _contains_missing(layout, max_depth):
+            raise ValueError(
+                f"cannot histogram {name!r}: it contains missing values (None). "
+                f"Remove them with ak.drop_none or replace them with ak.fill_none"
             )
         layouts[name] = layout
 
