@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 import awkward as ak
+from awkward.errors import AxisError
 
 
 def mixed_union():
@@ -68,3 +69,57 @@ def test_broadcast_into_mixed_union_unchanged():
     left, right = ak.broadcast_arrays(a, ak.Array([10, 20]))
     assert left.to_list() == [1, [2, 3]]
     assert right.to_list() == [10, [20, 20]]
+
+
+def test_cartesian_axis0_on_list_of_mixed_union():
+    # var * var * union[int64, var * int64]: axis=0 is the outer list
+    # level, above the mixed-depth union, so cartesian must accept it
+    # even though purelist_depth is -1.
+    array = ak.Array([[[1], [[2]]], [[3]]])
+    result = ak.cartesian([array, array], axis=0)
+    assert result.to_list() == [
+        ([[1], [[2]]], [[1], [[2]]]),
+        ([[1], [[2]]], [[3]]),
+        ([[3]], [[1], [[2]]]),
+        ([[3]], [[3]]),
+    ]
+
+
+def test_cartesian_axis0_on_regular_of_mixed_union():
+    layout = ak.contents.RegularArray(ak.contents.RegularArray(mixed_union(), 1), 2)
+    array = ak.Array(layout)
+    result = ak.cartesian([array, array], axis=0)
+    assert result.to_list() == [([[1], [[2, 3]]], [[1], [[2, 3]]])]
+
+
+@pytest.mark.parametrize(
+    "data,axis",
+    [
+        # var * var * union[...]: only axis=0 is above the union
+        ([[[1], [[2]]], [[3]]], 1),
+        # var * var * var * union[...]: axis=2 reaches the union level
+        ([[[[1], [[2]]], [[3]]]], 2),
+        # bare union and a single list over it have no axis above the union
+        ([1, [2, 3]], 0),
+        ([[1, [2, 3]]], 0),
+    ],
+)
+def test_cartesian_invalid_axis_on_mixed_union(data, axis):
+    array = ak.Array(data)
+    with pytest.raises(AxisError):
+        ak.cartesian([array, array], axis=axis)
+
+
+def test_cartesian_axis1_on_deeper_list_of_mixed_union():
+    # var * var * var * union[int64, var * int64]: axis=1 is still
+    # above the mixed-depth union.
+    array = ak.Array([[[[1], [[2]]], [[3]]]])
+    result = ak.cartesian([array, array], axis=1)
+    assert result.to_list() == [
+        [
+            ([[1], [[2]]], [[1], [[2]]]),
+            ([[1], [[2]]], [[3]]),
+            ([[3]], [[1], [[2]]]),
+            ([[3]], [[3]]),
+        ]
+    ]
