@@ -722,3 +722,52 @@ def test_empty_arrow(tmp_path, extensionarray):
     paarray = ak.to_arrow_table(akarray, extensionarray=extensionarray)
     arrow_round_trip(akarray, paarray, extensionarray)
     parquet_round_trip(akarray, paarray, extensionarray, tmp_path)
+
+
+def test_indexed_option_over_int32_listoffsetarray_to_arrow():
+    pyarrow = pytest.importorskip("pyarrow")
+
+    offsets = ak.index.Index32(np.array([0, 2], dtype=np.int32))
+    bytestring = ak.contents.ListOffsetArray(
+        offsets,
+        ak.contents.NumpyArray(
+            np.array([104, 105], dtype=np.uint8), parameters={"__array__": "byte"}
+        ),
+        parameters={"__array__": "bytestring"},
+    )
+    string = ak.contents.ListOffsetArray(
+        offsets,
+        ak.contents.NumpyArray(
+            np.array([104, 105], dtype=np.uint8), parameters={"__array__": "char"}
+        ),
+        parameters={"__array__": "string"},
+    )
+    lst = ak.contents.ListOffsetArray(
+        offsets, ak.contents.NumpyArray(np.array([1, 2], dtype=np.int64))
+    )
+
+    idx_opt_bytestring = ak.Array(
+        ak.contents.IndexedOptionArray(ak.index.Index64(np.array([0])), bytestring)
+    )
+    idx_opt_string = ak.Array(
+        ak.contents.IndexedOptionArray(ak.index.Index64(np.array([0])), string)
+    )
+    idx_opt_list = ak.Array(
+        ak.contents.IndexedOptionArray(ak.index.Index64(np.array([0])), lst)
+    )
+
+    assert ak.to_arrow(idx_opt_bytestring).type.storage_type == pyarrow.binary()
+    assert ak.to_arrow(idx_opt_string).type.storage_type == pyarrow.string()
+    assert pyarrow.types.is_list(ak.to_arrow(idx_opt_list).type.storage_type)
+
+    assert (
+        ak.to_arrow(idx_opt_bytestring, bytestring_to32=False).type.storage_type
+        == pyarrow.binary()
+    )
+    assert (
+        ak.to_arrow(idx_opt_string, string_to32=False).type.storage_type
+        == pyarrow.string()
+    )
+    assert pyarrow.types.is_list(
+        ak.to_arrow(idx_opt_list, list_to32=False).type.storage_type
+    )
