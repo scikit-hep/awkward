@@ -148,8 +148,8 @@ def _should_not_raise(form: ak.forms.Form, kwargs: Kwargs) -> bool:
       merges its contents, and merging raises `NotImplementedError`
       ("merging categorical arrays is currently not implemented").
     - A string or a bytestring with a `datetime64` or `timedelta64`
-      `dtype`: never `True`. `ak.zeros_like` converts the text
-      "0" to the `dtype`, and NumPy raises `ValueError` ("Could not
+      `dtype`: never `True`. `ak.zeros_like` converts empty strings
+      to the `dtype`, and NumPy raises `ValueError` ("Could not
       convert object to NumPy timedelta").
     - Any other form and `dtype`: always `True`.
     """
