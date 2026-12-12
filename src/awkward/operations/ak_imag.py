@@ -47,7 +47,9 @@ def _impl_imag(val, highlevel, behavior, attrs):
 
 
 def _action_imag(layout, backend, **kwargs):
-    if isinstance(layout, ak.contents.NumpyArray):
+    if layout.is_list and layout.parameter("__array__") in ("string", "bytestring"):
+        raise TypeError("ak.imag is not implemented for string types")
+    elif isinstance(layout, ak.contents.NumpyArray):
         return ak.contents.NumpyArray(backend.nplike.imag(layout.data))
     else:
         return None
