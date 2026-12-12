@@ -736,3 +736,186 @@ def _overflowing_unit_span(form: ak.forms.Form) -> bool:
         for units in spans.values()
         if units
     )
+
+
+def has_issue_4690(a: ak.Array) -> bool:
+    """Return `True` if the array contains a `complex256` leaf.
+
+    `_reduce_extended` in `NumpyArray` reads `.real` and `.imag` of the
+    data without materializing it, so on a virtual (not yet loaded)
+    buffer `ak.argmin` and `ak.argmax` fail at every axis, and
+    `ak.min`, `ak.max`, and `ak.ptp` at the innermost axis of a ragged
+    array, with `AttributeError` ("'VirtualNDArray' object has no
+    attribute 'real'"). The trigger does not check whether the buffer
+    is virtual, so it also matches loaded `complex256` data. Reported:
+    https://github.com/scikit-hep/awkward/issues/4690
+    """
+    stack = [a.layout.form]
+    while stack:
+        node = stack.pop()
+        if node.is_numpy:
+            if node.primitive == "complex256":
+                return True
+        elif node.is_record or node.is_union:
+            stack.extend(node.contents)
+        elif not node.is_unknown:
+            stack.append(node.content)
+    return False
+
+
+def has_issue_4691(a: ak.Array) -> bool:
+    """Return `True` if an `UnmaskedArray` holds a leaf other than `float64` or `float16`.
+
+    The caller applies the option conditions (for `ak.var` and
+    `ak.std`, `axis=None`; for `ak.moment`, `n=2`). At `axis=None`,
+    `remove_structure` returns an `UnmaskedArray` over a 1-dimensional
+    `NumpyArray` unchanged, so on a virtual buffer the data reaches
+    `AxisNoneSumOfSquares.apply` as a `VirtualNDArray`, which has no
+    `astype` method for the cast to `float64`: the call fails with
+    `AttributeError` ("'VirtualNDArray' object has no attribute
+    'astype'"). `float64` data needs no cast, and `float16` data is
+    cast to `float32` earlier. `ak.moment` with `n=2` fails on any such
+    array, at every axis when the array is flat; `ak.var` and `ak.std`
+    fail only when the array has no values. The trigger checks neither
+    the length nor whether the buffer is virtual, so it also matches
+    non-empty and loaded data. Reported:
+    https://github.com/scikit-hep/awkward/issues/4691
+    """
+    stack = [a.layout.form]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ak.forms.UnmaskedForm):
+            content = node.content
+            if content.is_numpy and content.primitive not in ("float64", "float16"):
+                return True
+            stack.append(content)
+        elif node.is_record or node.is_union:
+            stack.extend(node.contents)
+        elif not (node.is_numpy or node.is_unknown):
+            stack.append(node.content)
+    return False
+
+
+def has_issue_4694(a: ak.Array) -> bool:
+    """Return `True` if strings that can be reduced together have no characters.
+
+    The caller applies the option conditions (for `ak.mean` and
+    `ak.ptp`, `keepdims=False`). A string array reduced as a whole
+    gives one value per character position, and `ak.mean`, `ak.ptp`,
+    `ak.var`, and `ak.std` select index 0 of that dimension; when the
+    strings reduced together have no characters, the dimension is
+    empty and the call fails with `IndexError` ("cannot slice
+    ListArray (of length 1) with array(0): index out of range"). The
+    trigger is a string or bytestring array in which the whole array,
+    or one innermost list of strings, has no characters (an empty
+    array or list, or only empty or missing strings). A record or a
+    union with a string matches without the check. Reported:
+    https://github.com/scikit-hep/awkward/issues/4694
+    """
+    has_string = False
+    stack = [a.layout.form]
+    while stack:
+        node = stack.pop()
+        if node.parameter("__array__") in ("string", "bytestring"):
+            has_string = True
+        elif node.is_record or node.is_union:
+            if _contains_string(node):
+                return True
+        elif not (node.is_numpy or node.is_unknown):
+            stack.append(node.content)
+    if not has_string:
+        return False
+    chars = ak.num(ak.without_parameters(a), axis=-1)
+    if ak.sum(chars, axis=None) == 0:
+        return True
+    most = ak.max(chars, axis=-1, mask_identity=True)
+    if not isinstance(most, ak.Array):
+        return most is None or most == 0
+    return not ak.all(ak.fill_none(most, 0) > 0, axis=None)
+
+
+def _contains_string(form: ak.forms.Form) -> bool:
+    """Return `True` if a string or bytestring is reachable in the form."""
+    stack = [form]
+    while stack:
+        node = stack.pop()
+        if node.parameter("__array__") in ("string", "bytestring"):
+            return True
+        if node.is_record or node.is_union:
+            stack.extend(node.contents)
+        elif not (node.is_numpy or node.is_unknown):
+            stack.append(node.content)
+    return False
+
+
+def has_issue_4695(a: ak.Array) -> bool:
+    """Return `True` if the array contains a string or a bytestring.
+
+    The caller applies the option conditions (for `ak.var` and
+    `ak.std`, `axis=None`). At `axis=None`, `ak.var` subtracts the
+    mean as a scalar from the data, and a ufunc whose array arguments
+    are all strings fails with `TypeError` ("numpy.subtract is not
+    implemented for string types"). The trigger is any string or
+    bytestring, so it also matches arrays whose strings have no
+    characters, which fail from #4694 first. Reported:
+    https://github.com/scikit-hep/awkward/issues/4695
+    """
+    return _contains_string(a.layout.form)
+
+
+def has_issue_4696(a: ak.Array) -> bool:
+    """Return `True` if the innermost list is regular, or a flat array has no values.
+
+    The caller applies the option conditions (for `ak.softmax`,
+    `keepdims=False`). `ak.softmax` divides the exponentials by their
+    sums, and with `keepdims=False` the sums lose the reduced
+    dimension. With a regular innermost list, the division broadcasts
+    the sums against the innermost dimension and fails with
+    `ValueError` ("cannot broadcast RegularArray of size 2 with
+    RegularArray of size 3 in divide") unless the sizes agree. On a
+    flat array without values (empty, or only missing values) with
+    `mask_identity=True`, the sum is `None`, and the division fails
+    with `TypeError`
+    ("Encountered a None value, but None conversion/promotion is disabled").
+    The trigger is a regular innermost list, whatever lists are above
+    it (over-matching when one is variable-length), or a flat array
+    without values, whatever `mask_identity` (over-matching when it is
+    `False`); a record or a union matches without the check.
+    Reported: https://github.com/scikit-hep/awkward/issues/4696
+    """
+    form = a.layout.form
+    innermost_list = None
+    node = form
+    while not (node.is_numpy or node.is_unknown):
+        if node.is_record or node.is_union:
+            return True
+        if node.is_list:
+            innermost_list = node
+        node = node.content
+    if innermost_list is None:
+        return not ak.any(~ak.is_none(a, axis=0))
+    return isinstance(innermost_list, ak.forms.RegularForm)
+
+
+def has_issue_4697(a: ak.Array) -> bool:
+    """Return `True` if a categorical node is an option.
+
+    A NumPy ufunc on a categorical array applies to the projected
+    array (`project()`), which drops the missing values: on a flat
+    array the result is empty, and in lists the values move into the
+    wrong lists. `ak.softmax` then fails with `ValueError`
+    ("cannot broadcast NumpyArray of length 2 with NumpyArray of length 3 in divide").
+    The trigger is any categorical node of option type, with or
+    without missing values (over-matching without them). Reported:
+    https://github.com/scikit-hep/awkward/issues/4697
+    """
+    stack = [a.layout.form]
+    while stack:
+        node = stack.pop()
+        if node.parameter("__array__") == "categorical" and node.is_option:
+            return True
+        if node.is_record or node.is_union:
+            stack.extend(node.contents)
+        elif not (node.is_numpy or node.is_unknown):
+            stack.append(node.content)
+    return False
