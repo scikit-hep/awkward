@@ -47,3 +47,18 @@ def test_bool_complex_initial(
             assert empty.to_list() == (
                 [None, None] if mask_identity else [dtype(initial).item()] * 2
             )
+
+
+def test_kernel_unsupported_cast_16_byte_clongdouble():
+    # np.clongdouble is 16 bytes on Windows and macOS arm64 only, so stand in for
+    # it: a 16-byte complex type that is not complex128
+    from awkward.contents.numpyarray import _kernel_unsupported_cast
+
+    class Sixteen:
+        kind = "c"
+        itemsize = 16
+        type = np.clongdouble
+
+    assert _kernel_unsupported_cast(Sixteen) == np.dtype(np.complex128)
+    assert _kernel_unsupported_cast(np.dtype(np.complex128)) is None
+    assert _kernel_unsupported_cast(np.dtype(np.complex64)) is None
