@@ -65,8 +65,10 @@ def _kernel_unsupported_cast(dtype):
     -> ``float64`` and ``complex256``/``clongdouble`` -> ``complex128`` (these
     lose precision, so callers use original values for extended-precision
     reductions and uniqueness, and correct sort-key collisions). Detected by kind and
-    itemsize so it is platform-independent (on systems where ``longdouble`` is
-    ``float64`` there is nothing wider than 8 bytes, so nothing is remapped).
+    itemsize so it is platform-independent. Where ``longdouble`` is 8 bytes
+    (Windows, macOS arm64) it is not remapped, but the 16-byte ``clongdouble``
+    is: it has the layout of ``complex128`` but is a distinct type without
+    compiled kernels, so it maps to ``complex128`` without loss.
     """
     if dtype.kind == "f":
         if dtype.itemsize == 2:  # float16
