@@ -140,3 +140,170 @@ def test_union_shuffled_rows():
     result = unflatten_both(array, np.ones(2 * n, dtype=np.int64), 1)
     assert ak.is_valid(result)
     assert result.to_list() == [[[item] for item in row] for row in array.to_list()]
+
+
+def make_union(tags, index, contents):
+    return ak.Array(
+        ak.contents.UnionArray(
+            ak.index.Index8(np.array(tags, dtype=np.int8)),
+            ak.index.Index64(np.array(index, dtype=np.int64)),
+            [ak.to_layout(content) for content in contents],
+        )
+    )
+
+
+def test_union_of_nested_lists():
+    # the counts split the innermost lists, below the union's own lists
+    array = make_union(
+        [1, 0, 0],
+        [0, 1, 0],
+        [[[[1, 2], [3]], [[4]]], [[["a"], ["b", "c"]]]],
+    )
+    result = unflatten_both(array, [1] * 7, 2)
+    assert ak.is_valid(result)
+    assert result.to_list() == [
+        [[["a"]], [["b"], ["c"]]],
+        [[[4]]],
+        [[[1], [2]], [[3]]],
+    ]
+
+
+def option_branches(index0, index1):
+    return [
+        ak.contents.IndexedOptionArray(
+            ak.index.Index64(np.array(index0, dtype=np.int64)),
+            ak.to_layout([[9], [1, 2]]),
+        ),
+        ak.contents.IndexedOptionArray(
+            ak.index.Index64(np.array(index1, dtype=np.int64)),
+            ak.to_layout([["x"], ["y", "z"]]),
+        ),
+    ]
+
+
+def test_union_of_indexed_options():
+    array = make_union([1, 0, 0, 1], [0, 1, 0, 1], option_branches([1, -1, 0], [0, 1]))
+    assert array.to_list() == [["x"], None, [1, 2], ["y", "z"]]
+    result = unflatten_both(array, [1] * 5, 1)
+    assert ak.is_valid(result)
+    assert result.to_list() == [[["x"]], None, [[1], [2]], [["y"], ["z"]]]
+
+
+def test_union_of_byte_masked_options():
+    masked0 = ak.contents.ByteMaskedArray(
+        ak.index.Index8(np.array([0, 1], dtype=np.int8)),
+        ak.to_layout([[1, 2], [3]]),
+        valid_when=False,
+    )
+    masked1 = ak.contents.ByteMaskedArray(
+        ak.index.Index8(np.array([0, 0], dtype=np.int8)),
+        ak.to_layout([["x"], ["y", "z"]]),
+        valid_when=False,
+    )
+    array = make_union([1, 0, 1], [0, 0, 1], [masked0, masked1])
+    result = unflatten_both(array, [1] * 5, 1)
+    assert ak.is_valid(result)
+    assert result.to_list() == [[["x"]], [[1], [2]], [["y"], ["z"]]]
+
+
+def list_of_records(fields, names):
+    return ak.contents.ListOffsetArray(
+        ak.index.Index64(np.array([0, 1, 2], dtype=np.int64)),
+        ak.contents.RecordArray([ak.to_layout(f) for f in fields], names),
+    )
+
+
+def test_union_of_records_with_a_list_field():
+    records = list_of_records([[[1, 2], [3]], [7, 8]], ["x", "z"])
+    array = make_union([1, 0, 1], [0, 0, 1], [records, [[["a"]], [["b", "c"]]]])
+    result = unflatten_both(array, [1] * 5, 2)
+    assert ak.is_valid(result)
+    assert result.to_list() == [
+        [[["a"]]],
+        [{"x": [[1], [2]], "z": 7}],
+        [[["b"], ["c"]]],
+    ]
+
+
+def test_union_of_records_with_scalar_fields():
+    records = list_of_records([[7, 8]], ["z"])
+    array = make_union([1, 0, 1], [0, 0, 1], [records, [[["a"]], [["b", "c"]]]])
+    result = unflatten_both(array, [1] * 3, 2)
+    assert ak.is_valid(result)
+    assert result.to_list() == [[[["a"]]], [{"z": 7}], [[["b"], ["c"]]]]
+
+
+def test_union_of_records_with_two_list_fields():
+    # the fields take their counts one after the other
+    records = list_of_records([[[1, 2], [3]], [[4], [5, 6]]], ["x", "z"])
+    array = make_union([1, 0, 1], [0, 0, 1], [records, [[["a"]], [["b", "c"]]]])
+    result = unflatten_both(array, [1] * 6, 2)
+    assert ak.is_valid(result)
+    assert result.to_list() == [
+        [[["a"]]],
+        [{"x": [[1], [2]], "z": [[4]]}],
+        [[["b"], ["c"]]],
+    ]
+
+
+def test_union_inside_union_branch():
+    inner = ak.concatenate([[[1, 2], [3]], [["a"], ["b"]]])[[2, 0, 1, 3]]
+    assert inner.layout.is_union
+    branch = ak.contents.ListOffsetArray(
+        ak.index.Index64(np.array([0, 2, 4], dtype=np.int64)), inner.layout
+    )
+    array = make_union([1, 0, 0], [0, 0, 1], [branch, [1, 2]])
+    result = unflatten_both(array, [1] * 5, 2)
+    assert ak.is_valid(result)
+    assert result.to_list() == [1, [[["a"]], [[1], [2]]], [[[3]], [["b"]]]]
+
+
+def offsets(*values):
+    return ak.index.Index64(np.array(values, dtype=np.int64))
+
+
+def test_union_of_records_of_records():
+    two_fields = ak.contents.RecordArray(
+        [ak.to_layout([[1, 2], [3]]), ak.to_layout([[4], [5, 6]])], ["x", "z"]
+    )
+    outer = ak.contents.RecordArray([two_fields], ["r"])
+    branch = ak.contents.ListOffsetArray(offsets(0, 1, 2), outer)
+    array = make_union([1, 0, 1], [0, 0, 1], [branch, [[["a"]], [["b", "c"]]]])
+    result = unflatten_both(array, [1] * 6, 2)
+    assert ak.is_valid(result)
+    assert result.to_list() == [
+        [[["a"]]],
+        [{"r": {"x": [[1], [2]], "z": [[4]]}}],
+        [[["b"], ["c"]]],
+    ]
+
+
+def test_union_inside_union_with_two_field_record():
+    two_fields = ak.contents.RecordArray(
+        [ak.to_layout([[1, 2], [3]]), ak.to_layout([[4], [5, 6]])], ["x", "z"]
+    )
+    inner = make_union([1, 0], [0, 0], [two_fields[:1], [["s"]]]).layout
+    branch = ak.contents.ListOffsetArray(offsets(0, 2, 2), inner)
+    array = make_union([1, 0], [0, 0], [branch, [1, 2]])
+    result = unflatten_both(array, [1] * 4, 2)
+    assert ak.is_valid(result)
+    assert result.to_list() == [1, [[["s"]], {"x": [[1], [2]], "z": [[4]]}]]
+
+
+def test_union_of_options_of_lists_of_records():
+    two_fields = ak.contents.RecordArray(
+        [ak.to_layout([[1, 2], [3]]), ak.to_layout([[4], [5, 6]])], ["x", "z"]
+    )
+    inner = ak.contents.ListOffsetArray(offsets(0, 1, 2), two_fields)
+    branch = ak.contents.ListOffsetArray(
+        offsets(0, 1, 2), ak.contents.IndexedOptionArray(offsets(0, 1), inner)
+    )
+    other = [[[["a"]]], [[["b", "c"]]]]
+    array = make_union([1, 0, 1], [0, 0, 1], [branch, other])
+    result = unflatten_both(array, [1] * 6, 3)
+    assert ak.is_valid(result)
+    assert result.to_list() == [
+        [[[["a"]]]],
+        [[{"x": [[1], [2]], "z": [[4]]}]],
+        [[[["b"], ["c"]]]],
+    ]
