@@ -285,8 +285,6 @@ def _impl(array, counts, axis, highlevel, behavior, attrs):
                 total = nplike.concat(
                     [nplike.zeros(1, dtype=np.int64), nplike.cumsum(inner)]
                 )
-                if total[offsets[0]] != 0 or total[offsets[-1]] != total[-1]:
-                    return None
                 return total[offsets[1:]] - total[offsets[:-1]]
             elif layout.is_option:
                 inner = consumed_per_row(layout.content, depth)

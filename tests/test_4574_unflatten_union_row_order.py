@@ -307,3 +307,23 @@ def test_union_of_options_of_lists_of_records():
         [[{"x": [[1], [2]], "z": [[4]]}]],
         [[[["b"], ["c"]]]],
     ]
+
+
+def test_union_of_categorical_option_with_unused_item():
+    # A categorical branch is not packed, so it keeps an item no row refers to
+    # and the rows' own counts do not add up to the branch's: the branch-by-
+    # branch path takes the counts instead.
+    categorical = ak.contents.IndexedOptionArray(
+        ak.index.Index64(np.array([1, -1], dtype=np.int64)),
+        ak.to_layout([[9], [1, 2]]),
+        parameters={"__array__": "categorical"},
+    )
+    strings = ak.contents.IndexedOptionArray(
+        ak.index.Index64(np.array([0, 1], dtype=np.int64)),
+        ak.to_layout([["x"], ["y", "z"]]),
+    )
+    array = make_union([1, 0, 0, 1], [0, 0, 1, 1], [categorical, strings])
+    assert array.to_list() == [["x"], [1, 2], None, ["y", "z"]]
+    result = unflatten_both(array, [1] * 6, 1)
+    assert ak.is_valid(result)
+    assert result.to_list() == [[["x"]], [[1], [2]], None, [["y"], ["z"]]]
