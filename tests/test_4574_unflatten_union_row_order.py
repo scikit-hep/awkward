@@ -96,6 +96,32 @@ def test_union_empty_counts():
     assert result.to_list() == [[[], ["a", "b"], []], [[1], [2], []]]
 
 
+@pytest.mark.parametrize(
+    "counts, expected",
+    [
+        ([1, 1, 2, 1, 1], [[[1], [2]], [[3, 4]], [["a"], ["b"]]]),
+        ([0, 2, 2, 0, 2, 0], [[[], [1, 2]], [[3, 4], []], [["a", "b"], []]]),
+    ],
+)
+def test_union_rows_in_storage_order(counts, expected):
+    strings = ak.to_layout([["a", "b"]])
+    in_order = ak.contents.UnionArray(
+        ak.index.Index8(np.array([0, 0, 1], dtype=np.int8)),
+        ak.index.Index64(np.array([0, 1, 0], dtype=np.int64)),
+        [ak.to_layout([[1, 2], [3, 4]]), strings],
+    )
+    out_of_order = ak.contents.UnionArray(
+        ak.index.Index8(np.array([0, 0, 1], dtype=np.int8)),
+        ak.index.Index64(np.array([1, 0, 0], dtype=np.int64)),
+        [ak.to_layout([[3, 4], [1, 2]]), strings],
+    )
+    for layout in (in_order, out_of_order):
+        result = unflatten_both(ak.Array(layout), counts, 1)
+        assert ak.is_valid(result)
+        assert result.to_list() == expected
+        assert str(result.type) == "3 * union[var * var * int64, var * var * string]"
+
+
 def test_union_counts_do_not_fit():
     array = ak.concatenate([np.array([[1, 2]]), [["a", "b"]]])[[1, 0]]
     with pytest.raises(ValueError, match="does not fit"):

@@ -322,6 +322,29 @@ def _impl(array, counts, axis, highlevel, behavior, attrs):
             else:
                 return nplike.zeros(layout.length, dtype=np.int64)
 
+        def union_rows_in_storage_order(layout):
+            # True if the rows go through each branch in turn, every row of a
+            # branch used once, in storage order. The branch-by-branch path
+            # below then already takes the counts in row order.
+            nplike = layout.backend.nplike
+            tags = layout.tags.data
+            index = layout.index.data
+            if sum(c.length for c in layout.contents) != tags.shape[0]:
+                return False
+            start = 0
+            for tag, content in enumerate(layout.contents):
+                stop = start + content.length
+                if not (
+                    nplike.all(tags[start:stop] == tag)
+                    and nplike.array_equal(
+                        index[start:stop],
+                        nplike.arange(content.length, dtype=index.dtype),
+                    )
+                ):
+                    return False
+                start = stop
+            return True
+
         def unflatten_union_in_row_order(
             action, layout, depth, depth_context, lateral_context, options
         ):
@@ -405,6 +428,7 @@ def _impl(array, counts, axis, highlevel, behavior, attrs):
                 and isinstance(mask, (bool, np.bool_))
                 and layout.backend.nplike.known_data
                 and layout.length != 0
+                and not union_rows_in_storage_order(layout)
             ):
                 out = unflatten_union_in_row_order(
                     action, layout, depth, depth_context, lateral_context, options
