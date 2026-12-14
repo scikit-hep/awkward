@@ -656,7 +656,7 @@ class TypeTracer(NumpyLike[TypeTracerArray], metaclass=NominalMeta):
         # Interpret the arguments under these dtypes
         resolved_args = [
             self.asarray(arg, dtype=dtype)
-            if hasattr(arg, "shape")
+            if hasattr(arg, "dtype")
             else TypeTracerArray._new(dtype, ())
             for arg, dtype in zip(args, resolved_dtypes[: len(args)], strict=True)
         ]
