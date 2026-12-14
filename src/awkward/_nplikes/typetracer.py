@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Iterator, Sequence, Set
-from datetime import date, datetime, time
 from functools import lru_cache
 from numbers import Number
 
@@ -635,7 +634,7 @@ class TypeTracer(NumpyLike[TypeTracerArray], metaclass=NominalMeta):
         elif isinstance(obj, (int, complex, float)):
             return type(obj)
         else:
-            return numpy.asarray(obj).dtype
+            return np.dtype(type(obj))
 
     def _apply_ufunc_nep_50(
         self,
@@ -657,6 +656,8 @@ class TypeTracer(NumpyLike[TypeTracerArray], metaclass=NominalMeta):
         # Interpret the arguments under these dtypes
         resolved_args = [
             self.asarray(arg, dtype=dtype)
+            if hasattr(arg, "shape")
+            else TypeTracerArray._new(dtype, ())
             for arg, dtype in zip(args, resolved_dtypes[: len(args)], strict=True)
         ]
         # Broadcast to ensure all-scalar or all-nd-array
@@ -793,7 +794,7 @@ class TypeTracer(NumpyLike[TypeTracerArray], metaclass=NominalMeta):
                     out_dtype = obj.dtype if dtype is None else dtype
                     return TypeTracerArray._new(out_dtype, ak._util.maybe_shape_of(obj))
             # Python objects
-            elif isinstance(obj, (datetime, date, time, Number, bool)):
+            elif isinstance(obj, (Number, bool)):
                 as_array = numpy.asarray(obj)
                 return TypeTracerArray._new(as_array.dtype, ())
 

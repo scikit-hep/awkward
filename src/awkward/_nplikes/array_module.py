@@ -6,8 +6,6 @@ import inspect
 import math
 from functools import lru_cache
 
-import numpy
-
 from awkward._nplikes.array_like import maybe_materialize
 from awkward._nplikes.numpy_like import (
     ArrayLike,
@@ -307,7 +305,7 @@ class ArrayModuleNumpyLike(NumpyLike[ArrayLikeT], metaclass=NominalMeta):
         elif isinstance(obj, (int, complex, float)):
             return type(obj)
         else:
-            return numpy.asarray(obj).dtype
+            return np.dtype(type(obj))
 
     # Does NumPy support value-less ufunc resolution?
     def _apply_ufunc_nep_50(
