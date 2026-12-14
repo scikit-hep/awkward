@@ -656,8 +656,6 @@ class TypeTracer(NumpyLike[TypeTracerArray], metaclass=NominalMeta):
         # Interpret the arguments under these dtypes
         resolved_args = [
             self.asarray(arg, dtype=dtype)
-            if hasattr(arg, "dtype")
-            else TypeTracerArray._new(dtype, ())
             for arg, dtype in zip(args, resolved_dtypes[: len(args)], strict=True)
         ]
         # Broadcast to ensure all-scalar or all-nd-array
@@ -842,7 +840,8 @@ class TypeTracer(NumpyLike[TypeTracerArray], metaclass=NominalMeta):
                     dtype = numpy.result_type(*flat_items)
                 return TypeTracerArray._new(dtype, shape=tuple(shape))
             else:
-                raise TypeError
+                as_array = numpy.asarray(obj)
+                return TypeTracerArray._new(as_array.dtype, ())
 
     def ascontiguousarray(
         self, x: TypeTracerArray | PlaceholderArray
