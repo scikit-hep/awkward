@@ -635,7 +635,6 @@ class TypeTracer(NumpyLike[TypeTracerArray], metaclass=NominalMeta):
         elif isinstance(obj, (int, complex, float)):
             return type(obj)
         else:
-            # other scalars, like datetime, take the dtype NumPy gives them
             return numpy.asarray(obj).dtype
 
     def _apply_ufunc_nep_50(

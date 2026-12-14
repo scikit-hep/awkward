@@ -307,7 +307,6 @@ class ArrayModuleNumpyLike(NumpyLike[ArrayLikeT], metaclass=NominalMeta):
         elif isinstance(obj, (int, complex, float)):
             return type(obj)
         else:
-            # other scalars, like datetime, take the dtype NumPy gives them
             return numpy.asarray(obj).dtype
 
     # Does NumPy support value-less ufunc resolution?
