@@ -268,3 +268,35 @@ def test_failed_fence_retains_aborted_invocation(state, monkeypatch):
     cuda.synchronize_cuda(state)
     assert status.reads == 0
     assert cuda.cuda_streamptr_to_contexts[state.ptr][1] == []
+
+
+def test_dispatch_uses_host_only_context_snapshot(state, monkeypatch):
+    import awkward as ak
+    from awkward._errors import ErrorContext, OperationErrorContext
+    from awkward._kernels import BaseKernel, CudaComputeKernel
+
+    monkeypatch.setattr(
+        cuda.cupy.cuda, "Device", lambda: SimpleNamespace(id=0), raising=False
+    )
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("CUDA dispatch must not freeze or format array values")
+
+    monkeypatch.setattr(ErrorContext, "frozen_primary", forbidden)
+    monkeypatch.setattr(ak.Array, "_repr", forbidden)
+    status = Status([-1, 0])
+
+    def impl():
+        cuda.defer_status(status, decode, stream=state)
+
+    kernel = object.__new__(CudaComputeKernel)
+    BaseKernel.__init__(kernel, impl, ("test",))
+    context = OperationErrorContext("ak.test", (ak.Array([1, 2, 3]),), {})
+    with context:
+        kernel()
+        invocation = cuda.cuda_streamptr_to_contexts[state.ptr][1][0]
+        assert invocation.error_context is context._cuda_snapshot
+        assert invocation.error_context is not context
+    assert status.reads == 0
+    cuda.synchronize_cuda(state)
+    assert status.reads == 1
