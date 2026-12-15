@@ -18,6 +18,6 @@ def test_from_numpy_2d_strings():
 
 
 def test_from_numpy_2d_unmasked():
-    array = ak.from_numpy(np.ma.MaskedArray(np.arange(6).reshape(2, 3)))
+    array = ak.from_numpy(np.ma.MaskedArray(np.arange(6, dtype=np.int64).reshape(2, 3)))
     assert str(array.type) == "2 * 3 * ?int64"
     assert array.to_list() == [[0, 1, 2], [3, 4, 5]]
