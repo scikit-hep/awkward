@@ -176,7 +176,7 @@ class CompletionRecord:
                         # not pretty-print an invalid, CUDA-backed result.
                         from awkward._errors import ErrorContext
 
-                        ErrorContext.cuda_primary(concise=True)
+                        ErrorContext.cuda_primary()
                         raise
                     if not self._resolved:
                         raise RuntimeError(
@@ -187,7 +187,7 @@ class CompletionRecord:
             # completed batches and their scratch through the persistent record.
             from awkward._errors import ErrorContext
 
-            ErrorContext.cuda_primary(concise=True)
+            ErrorContext.cuda_primary()
             raise _copy_error(self._error)
 
     def _resolve(self, error):
@@ -224,6 +224,7 @@ def defer_status(status, decode, *, stream, keepalive=()):
 
 class Invocation:
     def __init__(self, name, error_context, *, legacy=True):
+        self.aborted = False
         self.legacy = legacy
         self.completion = CompletionRecord()
         self.deferred_statuses = []
@@ -336,7 +337,9 @@ def _synchronize_cuda(stream):
                 error = None
                 owns_error = False
                 try:
-                    for status, decode, _keepalive in invocation.deferred_statuses:
+                    for status, decode, _keepalive in (
+                        () if invocation.aborted else invocation.deferred_statuses
+                    ):
                         decoded = decode(status.get(stream=stream).tolist())
                         owns_error = isinstance(decoded, _OwnedError)
                         error = decoded.error if owns_error else decoded
@@ -369,7 +372,14 @@ def _synchronize_cuda(stream):
                         first_error = error
                     else:
                         first_error = _copy_error(error)
-            invocation.completion._resolve(first_error)
+            invocation.completion._resolve(
+                first_error
+                or (
+                    RuntimeError("CUDA invocation aborted")
+                    if invocation.aborted
+                    else None
+                )
+            )
     except Exception as transfer_error:
         first_error = _copy_error(transfer_error)
     finally:

@@ -20,7 +20,7 @@ Only the public IndexedArray/IndexedOptionArray `simplified` constructors opt in
 They register status, retain input/output/workspace, and wrap the output index
 before publication. Guarded index subclasses validate before backend transfer;
 ordinary user-created virtual arrays keep their explicit-materialization rule.
-Direct calls to the kernel keep their synchronous KernelError
+Direct calls to the kernel keep their synchronous error
 contract, including canonical first-error position/attempt and untouched tail.
 CPU/JAX/typetracer execution remains on the original constructor path. No native
 implementation, canonical signature, dependency or package version changes.
@@ -446,3 +446,26 @@ contract correction; no producer, guard or drain behavior was changed. A focused
 `guard-cuda` stage now runs these integration tests before the slower generated
 suites. The full Python and separate virtual-array stages still need a passing run.
 cuDF interoperability and CUDA 13 remain open as previously recorded.
+
+
+### Main reconciliation (2026-12-15)
+
+Merged main `ab0ea89d44372effbe12d9a62f05d377703f8ba2`, which includes
+#4484 and #4573. Retained its runtime-shape prepared specialization, per-call
+workspace sizing, bounded metadata summaries and aborted-submission handling.
+The guarded path keeps per-invocation workspace alive through draining. Aborted
+statuses are never decoded and their persistent completion remains unreadable.
+Compute implementations writing the shared error word explicitly mark their
+invocation so mixed/compute batches cannot silently skip errors.
+
+Focused host validation: 1,407 passed; Ruff passed. This is host protocol/operator
+coverage, not GPU execution. Earlier Della results above refer to their recorded
+SHAs; GPU correctness, CUDA 13 and performance must be revalidated on this merge.
+No package or awkward-cpp version changes were made.
+
+Additional constructor/virtual-array/signature checks: 389 passed, six CUDA
+modules skipped because CuPy is unavailable. Five virtual sorting cases fail
+with an installed awkward-cpp signature mismatch; all five fail identically on
+an untouched export of the merged main SHA in the same environment. They are
+not new guard failures. A source-matched native build is required to validate
+those sorting cases. No C++ implementation or version is changed by this PR.

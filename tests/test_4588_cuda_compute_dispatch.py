@@ -63,7 +63,14 @@ def test_simplify_dispatch_status(monkeypatch, state, deferred, failed):
     token = cuda._active_invocation.set((invocation, state.ptr, 0))
     mode = _defer_simplify.set(deferred)
     try:
-        result = namespace[function.name](output, outer, 2, inner, 1)
+        if failed and not deferred:
+            with pytest.raises(
+                ValueError, match="index out of range in compiled CUDA code"
+            ):
+                namespace[function.name](output, outer, 2, inner, 1)
+            result = None
+        else:
+            result = namespace[function.name](output, outer, 2, inner, 1)
     finally:
         _defer_simplify.reset(mode)
         cuda._active_invocation.reset(token)
@@ -84,8 +91,6 @@ def test_simplify_dispatch_status(monkeypatch, state, deferred, failed):
         else:
             result.check()
             result.check()
-    elif failed:
-        assert (result.str, result.id, result.attempt) == (b"index out of range", 1, 99)
     else:
         assert result is None
     assert status.reads == 1
@@ -161,3 +166,55 @@ def test_legacy_status_transfer_failure_resolves_entire_batch(monkeypatch, state
         with pytest.raises(RuntimeError, match="legacy transfer failed"):
             invocation.completion.check()
         assert invocation.deferred_statuses == []
+
+
+def test_aborted_completion_remains_unreadable_after_drain(state):
+    invocation = cuda.Invocation("simplify", None, legacy=False)
+    status = Status([])  # Submission never initialized the status.
+    token = cuda._active_invocation.set((invocation, state.ptr, 0))
+    try:
+        record = cuda.defer_status(
+            status, lambda _: pytest.fail("decoded aborted status"), stream=state
+        )
+    finally:
+        cuda._active_invocation.reset(token)
+    invocation.aborted = True
+    cuda.cuda_streamptr_to_contexts[state.ptr] = (Status(cuda.NO_ERROR), [invocation])
+    cuda.synchronize_cuda(state)
+    assert status.reads == 0
+    assert invocation.deferred_statuses == []
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match="CUDA invocation aborted"):
+            record.check()
+
+
+def test_compute_shared_error_word_is_not_skipped(state, monkeypatch):
+    source = Path(ak.__file__).parent / "_connect/cuda/_compute.py"
+    node = next(
+        n
+        for n in ast.parse(source.read_text()).body
+        if isinstance(n, ast.FunctionDef) and n.name == "_async_error_slot"
+    )
+    monkeypatch.setattr(
+        cuda.cupy, "full", lambda *args, **kwargs: object(), raising=False
+    )
+    monkeypatch.setattr(cuda.cupy, "uint64", object(), raising=False)
+    namespace = {"cp": cuda.cupy}
+    exec(
+        compile(ast.Module(body=[node], type_ignores=[]), str(source), "exec"),
+        namespace,
+    )
+    invocation = cuda.Invocation("shared", None, legacy=False)
+
+    class Word(Status):
+        def reshape(self, *args):
+            return self
+
+    word = Word(0)
+    cuda.cuda_streamptr_to_contexts[state.ptr] = (word, [invocation])
+    result, _ = namespace["_async_error_slot"]("shared", ["shared error"])
+    assert result is word
+    assert invocation.legacy
+    with pytest.raises(ValueError, match="shared error"):
+        cuda.synchronize_cuda(state)
+    assert word.reads == 1

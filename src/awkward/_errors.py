@@ -43,12 +43,8 @@ class ErrorContext:
         return context
 
     @classmethod
-    def cuda_primary(cls, *, concise=False):
-        """Capture host-only metadata; concise consumers avoid array type traversal.
-
-        The first snapshot in a context is reused, including while unwinding.
-        No snapshot retains the originating arrays or their device buffers.
-        """
+    def cuda_primary(cls):
+        """Capture bounded, host-only diagnostic metadata without retaining buffers."""
         context = cls.primary()
         if context is None:
             return None
@@ -56,19 +52,16 @@ class ErrorContext:
         if snapshot is None:
             if isinstance(context, OperationErrorContext):
                 snapshot = OperationErrorContext(context.name, (), {})
-                snapshot.args = [
-                    _cuda_argument(value, concise=concise)
-                    for value in context._raw_args
-                ]
+                snapshot.args = [_cuda_argument(value) for value in context._raw_args]
                 snapshot.kwargs = {
-                    key: _cuda_argument(value, concise=concise)
+                    key: _cuda_argument(value)
                     for key, value in context._raw_kwargs.items()
                     if isinstance(key, str)
                 }
             elif isinstance(context, SlicingErrorContext):
                 snapshot = SlicingErrorContext(None, None)
-                snapshot.array = _cuda_argument(context._raw_array, concise=concise)
-                snapshot.where = _cuda_argument(context._raw_where, concise=concise)
+                snapshot.array = _cuda_argument(context._raw_array)
+                snapshot.where = _cuda_argument(context._raw_where)
             else:
                 # Unknown context subclasses may retain arbitrary arguments.
                 # Preserve the context name without calling custom formatters.
@@ -102,7 +95,9 @@ class ErrorContext:
                 self._slate.__dict__.clear()
 
     def decorate_exception(self, cls: type[E], exception: E) -> E:
-        # Reuse CUDA's metadata-only snapshot while unwinding an eager error.
+        # CUDA dispatch already captured a host-only note. Reuse it for an
+        # immediate error too: formatting the original context would read device
+        # values while unwinding the public call.
         context = self.__dict__.get("_cuda_snapshot", self)
         note = context.note
         if issubclass(cls, (NotImplementedError, AssertionError)):
@@ -401,9 +396,16 @@ def index_error(subarray, slicer, details: str | None = None) -> IndexError:
     if details is not None:
         message = f": {details}"
 
+    # CUDA index buffers must not be formatted by reading device values while
+    # unwinding an immediate indexing error.
+    if getattr(getattr(subarray, "backend", None), "name", None) == "cuda":
+        formatted_slice = _cuda_argument(slicer)
+    else:
+        formatted_slice = SlicingErrorContext.format_slice(slicer)
+
     # Note: returns an error for the caller to raise!
     return IndexError(
-        f"cannot slice {type(subarray).__name__} (of length {subarray.length}) with {SlicingErrorContext.format_slice(slicer)}{message}"
+        f"cannot slice {type(subarray).__name__} (of length {subarray.length}) with {formatted_slice}{message}"
     )
 
 
@@ -444,21 +446,18 @@ def with_operation_context(func: Callable[P, T]) -> Callable[P, T]:
     return wrapper
 
 
-def _cuda_argument(value, *, depth=0, concise=False):
+def _cuda_argument(value, *, depth=0):
     """Never inspect array values: formatting a CUDA array can synchronize."""
     from awkward import contents, highlevel, index, record
 
-    if isinstance(value, (highlevel.Array, highlevel.Record)):
-        if concise:
-            # A failed guard must not traverse a possibly large Form/type tree
-            # merely to describe the consumer. Node kind and length are local
-            # metadata; producer diagnostics retain their existing type summary.
-            layout = value.layout
-            length = (
-                f" length={layout.length}" if isinstance(value, highlevel.Array) else ""
-            )
-            return f"<{type(value).__name__}{length} layout={type(layout).__name__}>"
-        return f"<{type(value).__name__} type='{value.type}'>"
+    # Full high-level types recursively visit every field and nested layout.
+    # Only capture outer metadata: no form/type construction, behavior lookup,
+    # value formatting, or references that keep device buffers alive.
+    if isinstance(value, highlevel.Array):
+        layout = value._layout
+        return f"<Array layout={type(layout).__name__} length={layout.length}>"
+    if isinstance(value, highlevel.Record):
+        return f"<Record layout={type(value._layout.array).__name__}>"
     if isinstance(value, contents.Content):
         return f"<{type(value).__name__} length={len(value)}>"
     if isinstance(value, record.Record):
@@ -472,7 +471,7 @@ def _cuda_argument(value, *, depth=0, concise=False):
             value = value[:72]
         return repr(value)
     if type(value) in (tuple, list) and depth < 3:
-        parts = [_cuda_argument(x, depth=depth + 1, concise=concise) for x in value[:8]]
+        parts = [_cuda_argument(x, depth=depth + 1) for x in value[:8]]
         if len(value) > 8:
             parts.append("...")
         if isinstance(value, tuple):

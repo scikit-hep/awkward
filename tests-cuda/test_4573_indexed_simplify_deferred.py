@@ -226,6 +226,6 @@ def test_owned_simplify_error_copies_once_per_consumer(monkeypatch):
             assert len(caught.value.__notes__) == 2
             assert "attempting to slice" in caught.value.__notes__[0]
             assert "ak.to_backend" in caught.value.__notes__[1]
-            assert "length=2 layout=IndexedArray" in caught.value.__notes__[1]
+            assert "layout=IndexedArray length=2" in caught.value.__notes__[1]
             caught.value.__notes__.append("consumer mutation")
         cuda.synchronize_cuda(stream)

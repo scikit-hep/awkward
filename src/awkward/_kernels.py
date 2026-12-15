@@ -281,6 +281,11 @@ class CudaComputeKernel(BaseKernel):
         )
         try:
             return self._impl(*args)
+        except BaseException:
+            # Retain queued buffers through completion, but never decode an
+            # uninitialized status left by a failed submission.
+            invocation.aborted = True
+            raise
         finally:
             ak_cuda._active_invocation.reset(token)
 
