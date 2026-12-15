@@ -4774,6 +4774,22 @@ def awkward_UnionArray_validity(tags, index, length, numcontents, lencontents):
     )
 
 
+def awkward_NumpyArray_prepare_utf8_to_utf32_padded(
+    fromptr, fromoffsets, offsetslength, outmaxcodepoints
+):
+    from awkward._connect.cuda._utf8 import prepare
+
+    return prepare(fromptr, fromoffsets, offsetslength, outmaxcodepoints)
+
+
+def awkward_NumpyArray_utf8_to_utf32_padded(
+    fromptr, fromoffsets, offsetslength, maxcodepoints, toptr
+):
+    from awkward._connect.cuda._utf8 import decode
+
+    return decode(fromptr, fromoffsets, offsetslength, maxcodepoints, toptr)
+
+
 def awkward_RegularArray_reduce_local_nextparents_64(nextparents, size, length):
     from awkward._connect.cuda import _regulararray
 
