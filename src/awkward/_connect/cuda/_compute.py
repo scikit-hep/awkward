@@ -2,6 +2,7 @@
 
 
 import functools
+from types import SimpleNamespace
 
 from cuda.compute import (
     CountingIterator,
@@ -28,6 +29,35 @@ cp = cupy_nplike._module
 
 numpy_nplike = Numpy.instance()
 np = numpy_nplike._module
+
+
+def _current_stream():
+    """CCCL stream adapter for the current CuPy stream.
+
+    Without an explicit stream CCCL launches on the legacy default stream, which
+    a non-blocking CuPy stream does not wait for: callers that then read the
+    output on their current stream could see it before it is written.
+    """
+    stream = cp.cuda.get_current_stream()
+    return SimpleNamespace(__cuda_stream__=lambda: (0, stream.ptr))
+
+
+def _on_current_stream(algorithm):
+    @functools.wraps(algorithm)
+    def launch(*args, stream=None, **kwargs):
+        if stream is None:
+            stream = _current_stream()
+        return algorithm(*args, stream=stream, **kwargs)
+
+    return launch
+
+
+# Every CCCL launch in this module defaults to the caller's current stream.
+inclusive_scan = _on_current_stream(inclusive_scan)
+reduce_into = _on_current_stream(reduce_into)
+select = _on_current_stream(select)
+unary_transform = _on_current_stream(unary_transform)
+segmented_reduce = _on_current_stream(segmented_reduce)
 
 # NOTE: error messages in this module deliberately keep the legacy
 # "... in compiled CUDA code (<kernel name>)" suffix even though these checks
@@ -425,6 +455,7 @@ def _string_order(stringdata, stringstarts, stringstops, run_starts, length, asc
         d_out_keys=order,
         num_items=length,
         op=less,
+        stream=_current_stream(),
     )
     return order
 
@@ -929,7 +960,7 @@ def segmented_sort(
             start_offsets_in=start_o,
             end_offsets_in=end_o,
             order=order,
-            stream=None,
+            stream=_current_stream(),
         )
         if origin:
             toptr[:origin] = fromptr[:origin]
@@ -945,7 +976,7 @@ def segmented_sort(
         start_offsets_in=start_o,
         end_offsets_in=end_o,
         order=order,
-        stream=None,
+        stream=_current_stream(),
     )
     if origin:
         toptr[:origin] = fromptr[:origin]
@@ -1027,7 +1058,7 @@ def segmented_argsort(
         start_offsets_in=start_o,
         end_offsets_in=end_o,
         order=order,
-        stream=None,
+        stream=_current_stream(),
     )
 
     # Convert global indices to segment-local (CPU kernel does `j - start_off`).
@@ -1939,6 +1970,14 @@ def awkward_RegularArray_getitem_jagged_expand(
     ]
 
 
+def awkward_UnionArray_nestedfill_tags_index(
+    totags, toindex, tmpstarts, tag, fromcounts, length
+):
+    from awkward._connect.cuda._unionarray import nestedfill_tags_index
+
+    return nestedfill_tags_index(totags, toindex, tmpstarts, tag, fromcounts, length)
+
+
 # For each position i where fromtags[i] == fromwhich, sets totags[i] = towhich and
 # toindex[i] = fromindex[i] + base. Other positions are left unchanged.
 # Example:
@@ -2675,6 +2714,14 @@ def awkward_RegularArray_rpad_and_clip_axis1(toindex, target, size, length):
     toindex[: length * target] = cp.where(j < shorter, i * dtype(size) + j, dtype(-1))
 
 
+def awkward_RegularArray_getitem_next_array_regularize(
+    toarray, fromarray, lenarray, size
+):
+    from awkward._connect.cuda import _regulararray
+
+    return _regulararray.regularize(toarray, fromarray, lenarray, size)
+
+
 # Builds a gather index for selecting one element per row from a RegularArray.
 # A RegularArray stores `length` rows of exactly `size` elements in a flat buffer,
 # so row i occupies flat positions [i*size, (i+1)*size).
@@ -2700,6 +2747,12 @@ def awkward_RegularArray_getitem_next_at(tocarry, at, length, size):
     tocarry[:length] = cp.arange(length, dtype=dtype) * dtype(size) + dtype(regular_at)
 
 
+def awkward_ListOffsetArray_toRegularArray(size, fromoffsets, offsetslength):
+    from awkward._connect.cuda import _listoffsetarray
+
+    return _listoffsetarray.to_regular(size, fromoffsets, offsetslength)
+
+
 # Pads each sublist to at least target length (longer sublists kept as-is).
 # Writes new sublist boundaries to tooffsets and total output length to tolength[0].
 #
@@ -2707,6 +2760,8 @@ def awkward_RegularArray_getitem_next_at(tocarry, at, length, size):
 def awkward_ListOffsetArray_rpad_length_axis1(
     tooffsets, fromoffsets, fromlength, target, tolength
 ):
+    from awkward._connect.cuda._listoffsetarray import _Stream
+
     if fromlength == 0:
         tooffsets[:1] = cp.zeros(1, dtype=tooffsets.dtype)
         tolength[:1] = cp.zeros(1, dtype=tolength.dtype)
@@ -2720,10 +2775,17 @@ def awkward_ListOffsetArray_rpad_length_axis1(
         op=OpKind.PLUS,
         init_value=None,
         num_items=fromlength,
+        stream=_Stream(),
     )
     tolength[:1] = tooffsets[fromlength : fromlength + 1].astype(
         tolength.dtype, copy=False
     )  # GPU→GPU, no sync
+
+
+def awkward_ListOffsetArray_rpad_axis1(toindex, fromoffsets, fromlength, target):
+    from awkward._connect.cuda import _listoffsetarray
+
+    return _listoffsetarray.rpad(toindex, fromoffsets, fromlength, target)
 
 
 # Builds a flat gather index for padding/clipping each sublist to exactly `target` elements.
@@ -2779,6 +2841,42 @@ def awkward_ListOffsetArray_local_preparenext_64(tocarry, fromindex, length):
     tocarry[:length] = cp.argsort(fromindex[:length])
 
 
+def awkward_ListArray_validity(starts, stops, length, lencontent):
+    from awkward._connect.cuda import _listarray
+
+    return _listarray.validity(starts, stops, length, lencontent)
+
+
+def awkward_ListArray_rpad_axis1(
+    toindex, fromstarts, fromstops, tostarts, tostops, target, length
+):
+    from awkward._connect.cuda import _listarray
+
+    return _listarray.rpad(
+        toindex, fromstarts, fromstops, tostarts, tostops, target, length
+    )
+
+
+def awkward_ListOffsetArray_flatten_offsets(
+    tooffsets, outeroffsets, outeroffsetslen, inneroffsets
+):
+    from awkward._connect.cuda import _listoffsetarray
+
+    return _listoffsetarray.flatten_offsets(
+        tooffsets, outeroffsets, outeroffsetslen, inneroffsets
+    )
+
+
+def awkward_ListOffsetArray_drop_none_indexes(
+    tooffsets, noneindexes, fromoffsets, length_offsets, length_indexes
+):
+    from awkward._connect.cuda import _listoffsetarray
+
+    return _listoffsetarray.drop_none(
+        tooffsets, noneindexes, fromoffsets, length_offsets, length_indexes
+    )
+
+
 # Computes the total output length for rpad_axis1 on a ListArray:
 # tomin[0] = sum(max(target, stops[i] - starts[i])) for i in [0, lenstarts).
 #
@@ -2790,7 +2888,9 @@ def awkward_ListArray_rpad_and_clip_length_axis1(
     if lenstarts == 0:
         tomin[:1] = 0
         return
-    counts = fromstops[:lenstarts] - fromstarts[:lenstarts]
+    counts = fromstops[:lenstarts].astype(cp.int64) - fromstarts[:lenstarts].astype(
+        cp.int64
+    )
     tomin[:1] = cp.sum(cp.maximum(counts, target)).astype(tomin.dtype, copy=False)
 
 
@@ -2832,6 +2932,14 @@ def awkward_ListArray_min_range(tomin, fromstarts, fromstops, lenstarts):
         tomin[:1] = result.astype(tomin.dtype, copy=False)
 
 
+def awkward_ListArray_getitem_next_range_spreadadvanced(
+    toadvanced, fromadvanced, fromoffsets, lenstarts
+):
+    from awkward._connect.cuda import _listarray
+
+    return _listarray.spreadadvanced(toadvanced, fromadvanced, fromoffsets, lenstarts)
+
+
 # Computes the total number of elements across all rows: fromoffsets[lenstarts] - fromoffsets[0].
 #
 # Example: fromoffsets=[0,3,3,5]  →  total=[5]
@@ -2842,6 +2950,12 @@ def awkward_ListArray_getitem_next_range_counts(total, fromoffsets, lenstarts):
     total[:1] = fromoffsets[lenstarts].astype(total.dtype, copy=False) - fromoffsets[
         0
     ].astype(total.dtype, copy=False)
+
+
+def awkward_ListArray_getitem_next_at(tocarry, fromstarts, fromstops, lenstarts, at):
+    from awkward._connect.cuda import _listarray
+
+    return _listarray.next_at(tocarry, fromstarts, fromstops, lenstarts, at)
 
 
 # kSliceNone sentinel value (matches C++ kMaxInt64 + 1 = 2**63 - 1)
@@ -2863,7 +2977,7 @@ def _make_count_row(fromstarts, fromstops, slice_params, dtype):
     # slice is read at run time so each distinct slice reuses the same build
     # (capturing them as Python ints would JIT a new kernel per slice).
     def count_row(i):
-        length = fromstops[i] - fromstarts[i]
+        length = np.int64(fromstops[i]) - np.int64(fromstarts[i])
         rs = slice_params[0]
         re = slice_params[1]
         step = slice_params[2]
@@ -2932,6 +3046,8 @@ def awkward_ListArray_getitem_next_range_carrylength(
         return
 
     # create an int64 type specifically, so that _make_count_row() doesn't break
+    current_stream = cp.cuda.get_current_stream()
+    stream = SimpleNamespace(__cuda_stream__=lambda: (0, current_stream.ptr))
     counts = cp.empty(lenstarts, dtype=cp.int64)
     unary_transform(
         d_in=CountingIterator(fromstarts.dtype.type(0)),
@@ -2940,13 +3056,97 @@ def awkward_ListArray_getitem_next_range_carrylength(
             fromstarts, fromstops, _int64_device_params(start, stop, step), cp.int64
         ),
         num_items=lenstarts,
+        stream=stream,
     )
     reduce_into(
         d_in=counts,
         d_out=carrylength[:1],
         op=OpKind.PLUS,
         num_items=lenstarts,
+        stream=stream,
         h_init=np.array([0], dtype=counts.dtype),
+    )
+
+
+def awkward_ListArray_getitem_next_range(
+    tooffsets, tocarry, fromstarts, fromstops, lenstarts, start, stop, step
+):
+    from awkward._connect.cuda import _listarray
+
+    return _listarray.next_range(
+        tooffsets, tocarry, fromstarts, fromstops, lenstarts, start, stop, step
+    )
+
+
+def awkward_ListArray_getitem_next_array_advanced(
+    tocarry,
+    toadvanced,
+    fromstarts,
+    fromstops,
+    fromarray,
+    fromadvanced,
+    lenstarts,
+    lencontent,
+):
+    from awkward._connect.cuda import _listarray
+
+    return _listarray.next_array_advanced(
+        tocarry,
+        toadvanced,
+        fromstarts,
+        fromstops,
+        fromarray,
+        fromadvanced,
+        lenstarts,
+        lencontent,
+    )
+
+
+def awkward_ListArray_getitem_next_array(
+    tocarry,
+    toadvanced,
+    fromstarts,
+    fromstops,
+    fromarray,
+    lenstarts,
+    lenarray,
+    lencontent,
+):
+    from awkward._connect.cuda import _listarray
+
+    return _listarray.next_array(
+        tocarry,
+        toadvanced,
+        fromstarts,
+        fromstops,
+        fromarray,
+        lenstarts,
+        lenarray,
+        lencontent,
+    )
+
+
+def awkward_ListArray_getitem_jagged_expand(
+    multistarts,
+    multistops,
+    singleoffsets,
+    tocarry,
+    fromstarts,
+    fromstops,
+    jaggedsize,
+    length,
+):
+    from awkward._connect.cuda import _listarray
+
+    return _listarray.jagged_expand(
+        multistarts,
+        multistops,
+        singleoffsets,
+        tocarry,
+        fromstarts,
+        fromstops,
+        jaggedsize,
+        length,
     )
 
 
@@ -4083,16 +4283,24 @@ def awkward_ListArray_getitem_jagged_numvalid(
 
 # Counts the number of null (missing) entries in an indexed array.
 def awkward_IndexedArray_numnull(numnull, fromindex, lenindex):
+    from awkward._connect.cuda._listoffsetarray import _Stream
+
     index_dtype = numnull.dtype
+    scalar_type = index_dtype.type
 
     def is_null(x):
-        return 1 if x < 0 else 0
+        return scalar_type(1) if x < 0 else scalar_type(0)
 
     null_iter = TransformIterator(fromindex[:lenindex], is_null)
 
     h_init = np.array([0], dtype=index_dtype)
     reduce_into(
-        d_in=null_iter, d_out=numnull, op=OpKind.PLUS, num_items=lenindex, h_init=h_init
+        d_in=null_iter,
+        d_out=numnull,
+        op=OpKind.PLUS,
+        num_items=lenindex,
+        h_init=h_init,
+        stream=_Stream(),
     )
 
 
@@ -4130,6 +4338,27 @@ def _async_error_slot(kernel_name, messages):
         1, invocation_index * (1 << ak_cuda.ERROR_BITS), dtype=cp.uint64
     )
     return context[0].reshape(1), error_value
+
+
+def awkward_IndexedArray_simplify(
+    toindex, outerindex, outerlength, innerindex, innerlength
+):
+    if outerlength == 0:
+        return None
+    from awkward._connect.cuda._indexedarray import simplify_status
+
+    # This migration reports bounds errors eagerly. Reading the status is an
+    # explicit host synchronization, unlike the former deferred RawKernel path.
+    row, _attempt = (
+        simplify_status(toindex, outerindex, outerlength, innerindex, innerlength)
+        .get()
+        .tolist()
+    )
+    if row < outerlength:
+        raise ValueError(
+            "index out of range in compiled CUDA code (awkward_IndexedArray_simplify)"
+        )
+    return None
 
 
 # filters an indexed array by collecting all valid (non-negative) indices into a carry array
@@ -4265,6 +4494,24 @@ def awkward_UnionArray_filltags_const(totags, totagsoffset, length, base):
         d_out=totags[totagsoffset : totagsoffset + length],
         op=fill_const,
         num_items=length,
+    )
+
+
+def awkward_UnionArray_flatten_length(
+    total_length, fromtags, fromindex, length, offsetsraws
+):
+    from awkward._connect.cuda._unionarray import flatten_length
+
+    return flatten_length(total_length, fromtags, fromindex, length, offsetsraws)
+
+
+def awkward_UnionArray_flatten_combine(
+    totags, toindex, tooffsets, fromtags, fromindex, length, offsetsraws
+):
+    from awkward._connect.cuda._unionarray import flatten_combine
+
+    return flatten_combine(
+        totags, toindex, tooffsets, fromtags, fromindex, length, offsetsraws
     )
 
 
@@ -4527,22 +4774,89 @@ def awkward_UnionArray_validity(tags, index, length, numcontents, lencontents):
     )
 
 
+def awkward_NumpyArray_prepare_utf8_to_utf32_padded(
+    fromptr, fromoffsets, offsetslength, outmaxcodepoints
+):
+    from awkward._connect.cuda._utf8 import prepare
+
+    return prepare(fromptr, fromoffsets, offsetslength, outmaxcodepoints)
+
+
+def awkward_NumpyArray_utf8_to_utf32_padded(
+    fromptr, fromoffsets, offsetslength, maxcodepoints, toptr
+):
+    from awkward._connect.cuda._utf8 import decode
+
+    return decode(fromptr, fromoffsets, offsetslength, maxcodepoints, toptr)
+
+
+def awkward_RegularArray_reduce_local_nextparents_64(nextparents, size, length):
+    from awkward._connect.cuda import _regulararray
+
+    return _regulararray.local_parents(nextparents, size, length)
+
+
+def awkward_RegularArray_combinations_64(
+    tocarry, toindex, fromindex, n, replacement, size, length
+):
+    from awkward._connect.cuda import _regulararray
+
+    return _regulararray.combinations(
+        tocarry, toindex, fromindex, n, replacement, size, length
+    )
+
+
+# CPU-compatible ListArray kernel; see kernel-specification.yml.
+def awkward_ListArray_getitem_jagged_apply(
+    tooffsets,
+    tocarry,
+    slicestarts,
+    slicestops,
+    sliceouterlen,
+    sliceindex,
+    sliceinnerlen,
+    fromstarts,
+    fromstops,
+    contentlen,
+):
+    from awkward._connect.cuda import _listarray
+
+    return _listarray.jagged_apply(
+        tooffsets,
+        tocarry,
+        slicestarts,
+        slicestops,
+        sliceouterlen,
+        sliceindex,
+        sliceinnerlen,
+        fromstarts,
+        fromstops,
+        contentlen,
+    )
+
+
+# CPU-compatible ListArray kernel; see kernel-specification.yml.
+def awkward_ListArray_getitem_jagged_shrink(
+    tocarry, tosmalloffsets, tolargeoffsets, slicestarts, slicestops, length, missing
+):
+    from awkward._connect.cuda import _listarray
+
+    return _listarray.jagged_shrink(
+        tocarry,
+        tosmalloffsets,
+        tolargeoffsets,
+        slicestarts,
+        slicestops,
+        length,
+        missing,
+    )
+
+
 def awkward_ListOffsetArray_reduce_nonlocal_outstartsstops_64(
     outstarts, outstops, distincts, lendistincts, outlength
 ):
-    if outlength == 0:
-        return
-    if lendistincts == 0:
-        outstarts[:outlength] = 0
-        outstops[:outlength] = 0
-        return
+    from awkward._connect.cuda import _listoffsetarray
 
-    maxcount = lendistincts // outlength
-    starts = cp.arange(outlength, dtype=cp.int64) * maxcount
-    # Stops extend to the last present slot, not the number of present slots:
-    # holes within a group must retain their coordinates, as in the reference.
-    columns = cp.arange(1, maxcount + 1, dtype=cp.int64)
-    present = distincts[:lendistincts].reshape(outlength, maxcount) != -1
-    last = cp.max(cp.where(present, columns, 0), axis=1)
-    outstarts[:outlength] = starts
-    outstops[:outlength] = starts + last
+    return _listoffsetarray.nonlocal_ranges(
+        outstarts, outstops, distincts, lendistincts, outlength
+    )
