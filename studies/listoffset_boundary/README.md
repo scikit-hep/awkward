@@ -120,3 +120,20 @@ stages pass. Output is `results/JOBID/listoffset-full-gpu`; the batch log is
 `listoffset-boundary-full-gpu-JOBID.log`. There is no explicit partition request.
 The flag permits the known missing cuDF dependencies and reports coverage OPEN;
 omit it in a dependency-complete environment. Skips must still be inspected.
+
+
+## Main and guard reconciliation (2026-12-15)
+
+Merged the updated #4588 branch at
+`2e1257f73443bc729f352d9241422ed2393fb688`, which contains main
+`93947aca34e55f34213ba53007bdc80af6e5e657`.
+Preserved runtime-shape prepared-operation caching, declared-prefix binding,
+balanced canonical error messages and 32-bit drop-none offset normalization.
+The boundary path retains its packed shape/status/trim transfer and per-call
+scratch ownership. Added host operator checks for changing regular sizes,
+unused offset capacity, private payload tails and serial/tiled drop scratch.
+
+Validation: 1,672 host tests passed; Ruff checks/formatting passed. Three selected
+CUDA test modules skipped without CuPy. Historical Della results remain tied to
+the SHAs recorded above; GPU correctness and timing need fresh validation on
+this merge. No kernel specification, C++ implementation or version changes.

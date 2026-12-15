@@ -295,5 +295,7 @@ def write_comparison(runs, output):
             old, new = self_time(left, name), self_time(right, name)
             lines.append(f"| {name} | {old:.3f} | {new:.3f} | {new - old:+.3f} |")
     (output / "diagnostics.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    (output / "diagnostics.json").write_text(json.dumps(runs, indent=2) + "\n", encoding="utf-8")
+    (output / "diagnostics.json").write_text(
+        json.dumps(runs, indent=2) + "\n", encoding="utf-8"
+    )
     sys.stdout.write("\n".join(lines) + "\n")

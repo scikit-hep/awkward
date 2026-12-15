@@ -134,7 +134,7 @@ _defer_simplify = ContextVar("awkward_defer_indexed_simplify", default=False)
 def simplify_index(backend, result, outer, inner):
     """Opt into deferred simplify only where the output can be guarded.
 
-    Direct kernel callers retain their synchronous KernelError contract. CPU,
+    Direct kernel callers retain their synchronous error contract. CPU,
     JAX and typetracer callers do not enter this CUDA-only helper.
     """
     token = _defer_simplify.set(True)

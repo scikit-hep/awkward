@@ -1949,11 +1949,16 @@ class ListOffsetArray(ListOffsetMeta[Content], Content):
             and none_indexes.nplike is self._backend.nplike
         )
 
+        if self._offsets.dtype == np.dtype(np.int64):
+            offsets = self._offsets
+        else:
+            offsets = self._offsets.to64()
+
         if self._backend.name == "cuda":
             from awkward._connect.cuda._listoffset_boundary import drop_none_offsets
 
             new_offsets = drop_none_offsets(
-                self._backend, new_offsets, self._offsets, none_indexes
+                self._backend, new_offsets, offsets, none_indexes
             )
         else:
             self._backend.maybe_kernel_error(
@@ -1961,12 +1966,12 @@ class ListOffsetArray(ListOffsetMeta[Content], Content):
                     "awkward_ListOffsetArray_drop_none_indexes",
                     new_offsets.dtype.type,
                     none_indexes.dtype.type,
-                    self._offsets.dtype.type,
+                    offsets.dtype.type,
                 ](
                     new_offsets.data,
                     none_indexes.data,
-                    self._offsets.data,
-                    self._offsets.length,
+                    offsets.data,
+                    offsets.length,
                     none_indexes.length,
                 )
             )
