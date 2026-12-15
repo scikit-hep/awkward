@@ -819,10 +819,12 @@ class NumpyArray(NumpyMeta, Content):
         else:
             out = self._unique(negaxis, starts, offsets, outlength)
             if isinstance(out, ak.contents.ListOffsetArray):
-                return (
-                    out.content.length is not unknown_length
-                    and out.content.length == self.length
-                )
+                # Without known data (typetracer), uniqueness cannot be determined.
+                if not self._backend.nplike.known_data:
+                    return False
+                # The content buffer retains its original allocation after
+                # compaction; only the final offset counts the kept values.
+                return bool(out.offsets[-1] == offsets[-1] - offsets[0])
             else:
                 return out.length is not unknown_length and out.length == self.length
 
@@ -1157,8 +1159,8 @@ class NumpyArray(NumpyMeta, Content):
                 nplike = self._backend.nplike
                 # Cast `counts` to np.intp because np.repeat enforces the
                 # 'safe' casting rule on its `repeats` parameter, and on
-                # platforms where np.intp is int32 (Windows 64-bit numpy <2.0,
-                # 32-bit numpy 2.x) an int64 counts array would raise
+                # platforms where np.intp is int32 (32-bit platforms) an int64
+                # counts array would raise
                 # "Cannot cast array data from dtype('int64') to dtype('int32')
                 # according to the rule 'safe'".
                 counts = offsets.data[1:] - offsets.data[:-1]
