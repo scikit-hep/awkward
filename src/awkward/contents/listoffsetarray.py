@@ -1946,6 +1946,9 @@ class ListOffsetArray(ListOffsetMeta[Content], Content):
         else:
             offsets = self._offsets.to64()
 
+        if none_indexes.dtype != np.dtype(np.int64):
+            none_indexes = none_indexes.to64()
+
         self._backend.maybe_kernel_error(
             self._backend[
                 "awkward_ListOffsetArray_drop_none_indexes",
