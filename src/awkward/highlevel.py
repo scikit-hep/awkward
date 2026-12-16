@@ -1135,20 +1135,24 @@ class Array(NDArrayOperatorsMixin, Iterable, Sized):
              [],
              [[5.5]]]
 
-        Functions whose names start with "arg" return index positions, which
-        can be used with the integer form.
+        To select the maximum value from each innermost list, use
+        `ak.argmax` with `keepdims=True`. Without it, the reduction removes
+        the innermost dimension, so the index selects whole lists. Keeping
+        that dimension wraps each index in a length-one list, so it selects
+        a value within the corresponding innermost list.
 
-            >>> np.argmax(array, axis=-1).show()
-            [[2, None, 1],
+            >>> index = ak.argmax(array, axis=-1, keepdims=True)
+            >>> index.show()
+            [[[2], [None], [1]],
              [],
-             [0]]
-            >>> array[np.argmax(array, axis=-1)].show()
-            [[[3.3, 4.4], None, []],
+             [[0]]]
+            >>> array[index].show()
+            [[[2.2], [None], [4.4]],
              [],
              [[5.5]]]
 
-        Here, the `np.argmax` returns the integer position of the maximum
-        element or None for empty arrays. It's a nice example of
+        Empty innermost lists have no maximum, so their index is `None`
+        and the corresponding selected value is `None`. This combines
         <<<option indexing>>> with <<<nested indexing>>>.
 
         When applying a nested index with missing (None) entries at levels
