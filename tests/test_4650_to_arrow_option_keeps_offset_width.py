@@ -95,3 +95,40 @@ def test_non_contiguous_list_array_keeps_32_bit_offsets():
         ak.to_arrow(ak.Array(layout)).type.storage_type
         == ak.to_arrow(ak.Array(contiguous)).type.storage_type
     )
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("index_type", INDEX_TYPES)
+@pytest.mark.parametrize("to32", [False, True])
+def test_bytemasked_non_empty_null_keeps_offset_width(kind, index_type, to32):
+    # Masking out a non-empty list in ListOffsetArray._to_arrow compacts through
+    # ListArray; it must still preserve the original offset width.
+    content = make_content(index_type, kind)
+    options = {"list_to32": to32, "string_to32": to32, "bytestring_to32": to32}
+    plain = ak.to_arrow(ak.Array(content), **options)
+    masked = ak.to_arrow(
+        ak.Array(
+            ak.contents.ByteMaskedArray(
+                ak.index.Index8(np.array([0], np.int8)), content, valid_when=True
+            )
+        ),
+        **options,
+    )
+
+    assert masked.type.storage_type == plain.type.storage_type
+    assert masked.to_pylist() == [None]
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("index_type", INDEX_TYPES)
+def test_indexed_option_with_null_keeps_offset_width(kind, index_type):
+    content = make_content(index_type, kind)
+    plain = ak.to_arrow(ak.Array(content))
+    option = ak.to_arrow(
+        ak.Array(
+            ak.contents.IndexedOptionArray(ak.index.Index64(np.array([-1, 0])), content)
+        )
+    )
+
+    assert option.type.storage_type == plain.type.storage_type
+    assert option.to_pylist() == [None, plain.to_pylist()[0]]
