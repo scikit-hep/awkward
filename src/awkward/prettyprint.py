@@ -67,7 +67,7 @@ def alternate(length: int):
                 going_backward = False
 
 
-is_identifier = re.compile(r"^[A-Za-z_][A-Za-z_0-9]*$")
+is_identifier = re.compile(r"^[A-Za-z_][A-Za-z_0-9]*\Z")
 
 
 # avoid recursion in which ak.Array.__getitem__ calls prettyprint
