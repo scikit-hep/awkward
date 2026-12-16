@@ -5,7 +5,6 @@ import pytest
 
 import awkward as ak
 import awkward._connect.cuda as cuda
-from awkward._nplikes.virtual import VirtualNDArray
 
 cp = pytest.importorskip("cupy")
 pytest.importorskip("cuda.compute")
@@ -47,7 +46,7 @@ def test_public_guarded_simplification(
             ak.contents.NumpyArray(cp.asarray([10, 20, 30])),
         )
         result = cls.simplified(ak.index.Index64(cp.asarray(outer)), inner)
-        assert isinstance(result.index.data, VirtualNDArray)
+        assert result.index.is_all_materialized
         assert result.length == length
         assert reads == []  # No per-kernel status transfer during construction.
         if external_drain:
@@ -101,7 +100,7 @@ def test_guarded_backend_transfer_and_aliases(option, invalid):
         guarded = cls.simplified(
             ak.index.Index64(cp.asarray([0, 99 if invalid else 1])), inner
         )
-        assert isinstance(guarded.index.data, VirtualNDArray)
+        assert guarded.index.is_all_materialized
         for layout in (guarded, guarded[1:]):
             if invalid:
                 with pytest.raises(ValueError, match="index out of range"):

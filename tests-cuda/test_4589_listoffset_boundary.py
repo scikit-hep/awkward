@@ -5,7 +5,6 @@ import pytest
 
 import awkward as ak
 import awkward._connect.cuda as cuda
-from awkward._nplikes.virtual import VirtualNDArray
 
 cp = pytest.importorskip("cupy")
 pytest.importorskip("cuda.compute")
@@ -68,7 +67,7 @@ def test_drop_offsets_are_guarded_and_survive_external_drain(
             ak.index.Index64(cp.asarray(indexes)),
             ak.contents.NumpyArray(cp.arange(width)),
         )
-        assert isinstance(result.offsets.data, VirtualNDArray)
+        assert result.offsets.is_all_materialized
         assert result.length == 2
         if external_drain:
             if invalid:
@@ -100,3 +99,36 @@ def test_drop_none_public_matches_cpu():
         assert result.type == expected.type
         assert ak.to_list(result) == ak.to_list(expected)
         cuda.synchronize_cuda(stream)
+
+
+@pytest.mark.parametrize("invalid", [False, True])
+def test_drop_offsets_validate_on_producer_and_restore_consumer(invalid):
+    if cp.cuda.runtime.getDeviceCount() < 2:
+        pytest.skip("requires two CUDA devices")
+    with cp.cuda.Device(0):
+        with cp.cuda.Stream(non_blocking=True):
+            source = ak.contents.ListOffsetArray(
+                ak.index.Index64(cp.asarray([0, 2, 5 if invalid else 4])),
+                ak.contents.NumpyArray(cp.arange(4)),
+            )
+            result = source._rebuild_without_nones(
+                ak.index.Index64(cp.asarray([-1, 0, -1, 0])),
+                ak.contents.NumpyArray(cp.arange(2)),
+            )
+            assert not result.offsets._validation._resolved
+    with cp.cuda.Device(1):
+        with cp.cuda.Stream(non_blocking=True) as consumer:
+            for _ in range(2):
+                if invalid:
+                    with pytest.raises(ValueError, match="offsets"):
+                        ak.to_backend(result, "cpu")
+                else:
+                    assert ak.to_backend(
+                        result, "cpu", highlevel=False
+                    ).offsets.data.tolist() == [
+                        0,
+                        1,
+                        2,
+                    ]
+                assert cp.cuda.runtime.getDevice() == 1
+                assert cp.cuda.get_current_stream().ptr == consumer.ptr
