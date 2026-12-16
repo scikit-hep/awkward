@@ -13,7 +13,7 @@ from awkward._nplikes.numpy import Numpy
 from awkward._nplikes.shape import unknown_length
 
 
-def guarded_array(option=False, fail=False):
+def guarded_array(option=False, fail=False, content_dtype=np.int64):
     calls = []
 
     def validate():
@@ -24,18 +24,23 @@ def guarded_array(option=False, fail=False):
     values = np.array([2, -1, 0] if option else [2, 0, 1], dtype=np.int64)
     index = guard_index(ak.index.Index64(values), PendingValidation(validate))
     cls = ak.contents.IndexedOptionArray if option else ak.contents.IndexedArray
-    return ak.Array(cls(index, ak.contents.NumpyArray(np.array([10, 20, 30])))), calls
+    return ak.Array(
+        cls(index, ak.contents.NumpyArray(np.array([10, 20, 30], dtype=content_dtype)))
+    ), calls
 
 
 @pytest.mark.parametrize("option", [False, True])
-def test_concrete_metadata_and_aliases(option):
-    array, calls = guarded_array(option)
+@pytest.mark.parametrize("content_dtype", [np.int32, np.int64])
+def test_concrete_metadata_and_aliases(option, content_dtype):
+    array, calls = guarded_array(option, content_dtype=content_dtype)
     index = array.layout.index
     aliases = [index[1:], copy.copy(index)]
     assert array.layout.is_all_materialized
     assert index.is_any_materialized
     assert len(array) == 3
-    assert array.nbytes == 48
+    assert array.nbytes == 3 * (
+        np.dtype(np.int64).itemsize + np.dtype(content_dtype).itemsize
+    )
     assert index.dtype == np.dtype(np.int64)
     assert index.form == "i64"
     assert calls == []
