@@ -150,21 +150,6 @@ def _has_infinity(value: object) -> bool:
     return False
 
 
-def has_empty_union_with_parameters(type_: ak.types.Type) -> bool:
-    """Return `True` if a union with no contents has parameters.
-
-    `str` prints such a union as `union[, parameters={...}]`, which is
-    not in the grammar, so reading the printed string raises
-    `UnexpectedToken` (#4568).
-    """
-    return any(
-        isinstance(node, ak.types.UnionType)
-        and len(node.contents) == 0
-        and node._str_parameters() is not None
-        for node in _walk(type_)
-    )
-
-
 _STRING_ARRAYS = ("string", "bytestring", "char", "byte")
 
 
