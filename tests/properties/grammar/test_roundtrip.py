@@ -54,8 +54,6 @@ def _would_change_from_known_issue(type_: ak.types.Type) -> bool:
 
     One clause per known cause.
     """
-    if datashape.has_infinite_parameter(type_):
-        return True
     if datashape.has_empty_union_with_parameters(type_):
         return True
     if datashape.has_string_with_parameters(type_):
