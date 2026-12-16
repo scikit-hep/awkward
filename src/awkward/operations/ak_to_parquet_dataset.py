@@ -1,3 +1,4 @@
+import posixpath
 from os import fsdecode, path
 
 from awkward._dispatch import high_level_function
@@ -83,7 +84,10 @@ def _impl(directory, filenames, storage_options):
                     f"schema in {filepath!r} differs from the first schema (in {first_filepath!r})"
                 )
             metadata_collector.append(pyarrow_parquet.ParquetFile(f).metadata)
-            metadata_collector[-1].set_file_path(filepath)
+            rel_filepath = posixpath.relpath(
+                filepath.replace("\\", "/"), destination.replace("\\", "/")
+            )
+            metadata_collector[-1].set_file_path(rel_filepath)
 
     _common_metadata_path = path.join(destination, "_common_metadata")
     pyarrow_parquet.write_metadata(schema, _common_metadata_path, filesystem=fs)
