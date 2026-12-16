@@ -1531,18 +1531,24 @@ class ListArray(ListMeta[Content], Content):
         # 32-bit indices, so restore the original width when it still fits.
         starts_dtype = layout._starts.dtype
         if starts_dtype in (np.dtype(np.int32), np.dtype(np.uint32)):
-            offsets = next._offsets.data
+            # Only the first `length` lists are converted, and the contiguous path
+            # of `to_ListOffsetArray64` keeps a nonzero first offset, so measure
+            # the span that will be written, as `ListOffsetArray._to_arrow` does.
+            offsets = next._offsets.data[: length + 1]
+            start, stop = offsets[0], offsets[-1]
             # int32 starts can still need more than 32 bits after compaction (lists
             # may overlap), so only narrow when the offsets fit. uint32 follows
             # `ListOffsetArray._to_arrow`, which narrows only below int32 max.
             if starts_dtype == np.dtype(np.int32):
-                fits = offsets[-1] <= np.iinfo(np.int32).max
+                fits = stop - start <= np.iinfo(np.int32).max
             else:
-                fits = offsets[-1] < np.iinfo(np.int32).max
+                fits = stop - start < np.iinfo(np.int32).max
             if fits:
                 next = ak.contents.ListOffsetArray(
-                    ak.index.Index(self._backend.nplike.astype(offsets, np.int32)),
-                    next._content,
+                    ak.index.Index(
+                        self._backend.nplike.astype(offsets - start, np.int32)
+                    ),
+                    next._content[start:stop],
                     parameters=next._parameters,
                 )
         return next._to_arrow(pyarrow, mask_node, validbytes, length, options)

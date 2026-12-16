@@ -132,3 +132,44 @@ def test_indexed_option_with_null_keeps_offset_width(kind, index_type):
 
     assert option.type.storage_type == plain.type.storage_type
     assert option.to_pylist() == [None, plain.to_pylist()[0]]
+
+
+BIG = 3_000_000_000
+
+
+def test_uint32_list_array_narrows_by_span():
+    # Contiguous uint32 starts/stops keep their (large) absolute values through
+    # `to_ListOffsetArray64`; the width must follow the span, as it does for
+    # the equivalent `ListOffsetArray`. Field-less records avoid a real buffer.
+    content = ak.contents.RecordArray([], None, length=BIG + 2)
+    list_array = ak.contents.ListArray(
+        ak.index.IndexU32(np.array([BIG], np.uint32)),
+        ak.index.IndexU32(np.array([BIG + 2], np.uint32)),
+        content,
+    )
+    list_offset_array = ak.contents.ListOffsetArray(
+        ak.index.IndexU32(np.array([BIG, BIG + 2], np.uint32)), content
+    )
+
+    result = ak.to_arrow(ak.Array(list_array))
+    expected = ak.to_arrow(ak.Array(list_offset_array))
+    assert result.type.storage_type == expected.type.storage_type
+    assert result.to_pylist() == [[(), ()]]
+
+
+def test_uint32_list_array_ignores_entries_past_length():
+    # A ByteMaskedArray's content may be longer than its mask; entries past the
+    # mask are not converted and must not force 64-bit offsets.
+    content = ak.contents.RecordArray([], None, length=BIG)
+    list_array = ak.contents.ListArray(
+        ak.index.IndexU32(np.array([0, 2], np.uint32)),
+        ak.index.IndexU32(np.array([2, BIG], np.uint32)),
+        content,
+    )
+    masked = ak.contents.ByteMaskedArray(
+        ak.index.Index8(np.array([1], np.int8)), list_array, valid_when=True
+    )
+
+    result = ak.to_arrow(ak.Array(masked))
+    assert str(result.type.storage_type).startswith("list<")
+    assert result.to_pylist() == [[(), ()]]
