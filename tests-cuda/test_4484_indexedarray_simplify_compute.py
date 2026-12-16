@@ -10,7 +10,6 @@ import pytest
 import awkward as ak
 from awkward._backends.cupy import CupyBackend
 from awkward._backends.numpy import NumpyBackend
-from awkward._nplikes.virtual import VirtualNDArray
 
 cp = pytest.importorskip("cupy")
 pytest.importorskip("cuda.compute")
@@ -71,7 +70,7 @@ def test_public_simplification(outer_dtype, inner_dtype, option, boundary):
         invalid = outer_class.simplified(
             ak.index.Index(cp.asarray([1, 3], dtype=outer_dtype)), gpu_inner
         )
-        assert isinstance(invalid.index.data, VirtualNDArray)
+        assert invalid.index.is_all_materialized
         assert invalid.length == 2  # Metadata does not consume the guarded index.
         with pytest.raises(ValueError, match="index out of range") as caught:
             if boundary == "drain":
