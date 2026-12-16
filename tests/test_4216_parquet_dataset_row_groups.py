@@ -49,5 +49,5 @@ def test_to_parquet_dataset_relocatable_and_missing_file_error(tmp_path):
     assert reloaded.to_list() == [10, 11, 20, 21]
 
     os.remove(dst_dir / "part1.parquet")
-    with pytest.raises(FileNotFoundError, match="part1.parquet"):
+    with pytest.raises(FileNotFoundError, match=r"part1\.parquet"):
         ak.from_parquet(dst_dir, row_groups=[0])
