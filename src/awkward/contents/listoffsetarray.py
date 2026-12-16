@@ -1662,9 +1662,7 @@ class ListOffsetArray(ListOffsetMeta[Content], Content):
                     akcontent,
                     parameters=self._parameters,
                 )
-                return next.to_ListOffsetArray64(True)._to_arrow(
-                    pyarrow, mask_node, validbytes, length, options
-                )
+                return next._to_arrow(pyarrow, mask_node, validbytes, length, options)
 
         if issubclass(npoffsets.dtype.type, np.int64):
             if downsize and npoffsets[-1] < np.iinfo(np.int32).max:
