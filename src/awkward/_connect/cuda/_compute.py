@@ -4283,7 +4283,7 @@ def awkward_ListArray_getitem_jagged_numvalid(
 
 # Counts the number of null (missing) entries in an indexed array.
 def awkward_IndexedArray_numnull(numnull, fromindex, lenindex):
-    from awkward._connect.cuda._listoffsetarray import _Stream
+    from awkward._connect.cuda._indexedarray import _Stream
 
     index_dtype = numnull.dtype
     scalar_type = index_dtype.type
@@ -4333,6 +4333,8 @@ def _async_error_slot(kernel_name, messages):
     context = ak_cuda.cuda_streamptr_to_contexts.get(cp.cuda.get_current_stream().ptr)
     if context is None or len(context[1]) == 0 or context[1][-1].name != kernel_name:
         return None, None
+    # This compute implementation writes the shared legacy error word.
+    context[1][-1].legacy = True
     invocation_index = len(context[1]) - 1
     error_value = cp.full(
         1, invocation_index * (1 << ak_cuda.ERROR_BITS), dtype=cp.uint64
@@ -4345,10 +4347,42 @@ def awkward_IndexedArray_simplify(
 ):
     if outerlength == 0:
         return None
+    from awkward._connect.cuda._index_guard import _defer_simplify
     from awkward._connect.cuda._indexedarray import simplify_status
 
-    # This migration reports bounds errors eagerly. Reading the status is an
-    # explicit host synchronization, unlike the former deferred RawKernel path.
+    if _defer_simplify.get():
+        from awkward._connect.cuda import _OwnedError, defer_status
+
+        scratch = []
+        status = simplify_status(
+            toindex,
+            outerindex,
+            outerlength,
+            innerindex,
+            innerlength,
+            keepalive=scratch,
+        )
+
+        def decode(values):
+            row, attempt = values
+            if row >= outerlength:
+                return None
+            error = ValueError(
+                f"index out of range while attempting to get index {attempt} "
+                "(in compiled code: cuda.compute (awkward_IndexedArray_simplify))"
+            )
+            error.id = row
+            error.attempt = attempt
+            return _OwnedError(error)
+
+        return defer_status(
+            status,
+            decode,
+            stream=cp.cuda.get_current_stream(),
+            keepalive=(toindex, outerindex, innerindex, *scratch),
+        )
+
+    # Direct callers retain the eager validation contract.
     row, _attempt = (
         simplify_status(toindex, outerindex, outerlength, innerindex, innerlength)
         .get()
