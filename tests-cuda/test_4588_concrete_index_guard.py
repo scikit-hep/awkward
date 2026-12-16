@@ -96,3 +96,37 @@ def test_invalid_concrete_guard_rejects_exports(option, export):
                     Lookup(array.layout)
             assert (caught.value.id, caught.value.attempt) == (1, 99)
         ak._connect.cuda.synchronize_cuda(stream)
+
+
+@pytest.mark.parametrize("producer,consumer", [(0, 1), (1, 0)])
+@pytest.mark.parametrize("invalid", [False, True])
+@pytest.mark.parametrize("boundary", ["data", "to_cpu"])
+def test_guard_drains_on_producer_device_and_restores_consumer(
+    producer, consumer, invalid, boundary
+):
+    if cp.cuda.runtime.getDeviceCount() < 2:
+        pytest.skip("requires two CUDA devices")
+    with cp.cuda.Device(producer):
+        with cp.cuda.Stream(non_blocking=True):
+            array = project(invalid=invalid)
+            index = array.layout.index
+            assert not index._validation._resolved
+    with cp.cuda.Device(consumer):
+        with cp.cuda.Stream(non_blocking=True) as consumer_stream:
+            for _ in range(2):
+                if invalid:
+                    with pytest.raises(
+                        ValueError, match="index out of range"
+                    ) as caught:
+                        if boundary == "data":
+                            _ = index.data
+                        else:
+                            ak.to_backend(array, "cpu")
+                    assert (caught.value.id, caught.value.attempt) == (1, 99)
+                elif boundary == "data":
+                    assert index.data.device.id == producer
+                else:
+                    assert ak.to_backend(array, "cpu").to_list() == [30, 10, 20]
+                assert cp.cuda.runtime.getDevice() == consumer
+                assert cp.cuda.get_current_stream().ptr == consumer_stream.ptr
+            assert index._validation._resolved

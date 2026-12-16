@@ -165,12 +165,16 @@ class CompletionRecord:
                 if not self._resolved:
                     if self._stream is None:
                         raise RuntimeError("completion record has no registered stream")
-                    if import_cupy().cuda.runtime.getDevice() != self._device_id:
-                        raise RuntimeError(
-                            "completion must be drained on its producer device"
-                        )
+                    cupy = import_cupy()
                     try:
-                        synchronize_cuda(self._stream)
+                        if cupy.cuda.runtime.getDevice() == self._device_id:
+                            synchronize_cuda(self._stream)
+                        else:
+                            # Status and stream belong to the producer. Restore
+                            # the caller's device even if fencing/decoding fails;
+                            # do not change its current stream or move buffers.
+                            with cupy.cuda.Device(self._device_id):
+                                synchronize_cuda(self._stream)
                     except Exception:
                         # Unwinding through a different consumer operation must
                         # not pretty-print an invalid, CUDA-backed result.

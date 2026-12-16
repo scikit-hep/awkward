@@ -252,16 +252,92 @@ def test_completion_failure_releases_scratch_and_traceback(state):
         assert record._error.__traceback__ is None
 
 
-def test_completion_wrong_device_is_retryable(state, monkeypatch):
+@pytest.mark.parametrize("failed", [False, True])
+def test_completion_drains_on_producer_and_restores_consumer(
+    state, monkeypatch, failed
+):
+    invocation, status = enqueue(state, [1, 99] if failed else [-1, 0])
+    record = invocation.completion
+    cuda.cuda_streamptr_to_contexts[state.ptr] = (Status(cuda.NO_ERROR), [invocation])
+    current = {"device": 1}
+    switches = []
+    foreign_stream = Stream(18)
+
+    class Device:
+        def __init__(self, device):
+            self.device = device
+
+        def __enter__(self):
+            self.previous = current["device"]
+            current["device"] = self.device
+            switches.append(self.device)
+            return self
+
+        def __exit__(self, *args):
+            current["device"] = self.previous
+            switches.append(self.previous)
+
+    monkeypatch.setattr(cuda.cupy.cuda.runtime, "getDevice", lambda: current["device"])
+    monkeypatch.setattr(cuda.cupy.cuda, "Device", Device, raising=False)
+    monkeypatch.setattr(
+        cuda.cupy.cuda,
+        "get_current_stream",
+        lambda: state if current["device"] == 0 else foreign_stream,
+    )
+    original_get = status.get
+
+    def get(*, stream=None):
+        assert current["device"] == 0
+        assert stream is state
+        return original_get(stream=stream)
+
+    monkeypatch.setattr(status, "get", get)
+    for _ in range(2):
+        if failed:
+            with pytest.raises(ValueError, match="at 1: 99"):
+                record.check()
+        else:
+            record.check()
+        assert current["device"] == 1
+        assert cuda.cupy.cuda.get_current_stream() is foreign_stream
+    assert switches == [0, 1]
+    assert status.reads == 1
+    assert record._stream is None
+
+
+def test_completion_device_restored_when_fence_fails(state, monkeypatch):
     invocation, status = enqueue(state, [-1, 0])
     record = invocation.completion
     cuda.cuda_streamptr_to_contexts[state.ptr] = (Status(cuda.NO_ERROR), [invocation])
-    monkeypatch.setattr(cuda.cupy.cuda.runtime, "getDevice", lambda: 1)
-    with pytest.raises(RuntimeError, match="producer device"):
+    current = {"device": 1}
+
+    class Device:
+        def __init__(self, device):
+            self.device = device
+
+        def __enter__(self):
+            self.previous = current["device"]
+            current["device"] = self.device
+
+        def __exit__(self, *args):
+            current["device"] = self.previous
+
+    def fail():
+        assert current["device"] == 0
+        raise RuntimeError("fence failed")
+
+    monkeypatch.setattr(cuda.cupy.cuda.runtime, "getDevice", lambda: current["device"])
+    monkeypatch.setattr(cuda.cupy.cuda, "Device", Device, raising=False)
+    monkeypatch.setattr(state, "synchronize", fail)
+    with pytest.raises(RuntimeError, match="fence failed"):
         record.check()
+    assert current["device"] == 1
+    assert not record._resolved
     assert status.reads == 0
-    monkeypatch.setattr(cuda.cupy.cuda.runtime, "getDevice", lambda: 0)
+    monkeypatch.setattr(state, "synchronize", lambda: None)
     record.check()
+    assert current["device"] == 1
+    assert record._resolved
     assert status.reads == 1
 
 
