@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
+from importlib.resources import files
 
 import awkward as ak
+from awkward._behavior import find_array_typestr
+from awkward._experimental import experimental
 from awkward._nplikes.numpy_like import NumpyMetadata
 from awkward._typing import Any, JSONMapping, JSONSerializable, Self
 from awkward._util import STDOUT, UNSET, Sentinel
@@ -61,13 +64,13 @@ class Type:
         else:
             return ""
 
-    def _str_parameters(self) -> str | None:
+    def _str_parameters(self, exclude: tuple[str, ...] = ()) -> str | None:
         out: list[str] = []
         if self._parameters is not None:
             for k, v in self._parameters.items():
                 if v is None:
                     continue
-                if k in self._str_parameters_exclude:
+                if k in self._str_parameters_exclude or k in exclude:
                     continue
                 out.append(json.dumps(k) + ": " + json.dumps(v))
 
@@ -75,6 +78,19 @@ class Type:
             return None
         else:
             return "parameters={" + ", ".join(out) + "}"
+
+    def _str_keyword(self, keyword: str, behavior: Mapping | None) -> str:
+        """Add the parameters that a keyword such as `string` does not stand for.
+
+        A `__typestr__` from a behavior is used as it is.
+        """
+        if find_array_typestr(behavior, self._parameters) is not None:
+            return keyword
+
+        params = self._str_parameters(exclude=("__array__",))
+        if params is None:
+            return keyword
+        return f"[{keyword}, {params}]"
 
     def _repr_args(self) -> list[str]:
         out: list[str] = []
@@ -346,3 +362,33 @@ def from_datashape(datashape, highlevel=True):
 
     else:
         return out
+
+
+@experimental
+def datashape_grammar() -> str:
+    """Return the Lark grammar that type strings follow.
+
+    This is the grammar from which the parser in #ak.types.from_datashape is
+    generated, as text in the [Lark](https://github.com/lark-parser/lark)
+    grammar format. Tools can build their own parser from it, or generate
+    type strings from it, such as with `hypothesis.extra.lark.from_lark`.
+    The grammar describes the syntax only: #ak.types.from_datashape still
+    rejects some strings that it accepts, such as
+    `[unknown, parameters={"x": 1}]`, because #ak.types.UnknownType cannot
+    have parameters.
+
+    Returns:
+        The grammar text.
+
+    Examples:
+        >>> import lark
+        >>> parser = lark.Lark(ak.types.datashape_grammar(), parser="lalr")
+        >>> tree = parser.parse("var * int64")
+        >>> str(tree.data)
+        'start'
+    """
+    return (
+        files("awkward.types")
+        .joinpath("_awkward_datashape_grammar.g")
+        .read_text(encoding="utf-8")
+    )

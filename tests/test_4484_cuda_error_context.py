@@ -27,7 +27,7 @@ def test_immediate_cuda_error_reuses_snapshot(monkeypatch, kind):
             raise error
     assert caught.value is error
     assert caught.value.__notes__ == [snapshot.note]
-    assert "2 * var * int64" in caught.value.__notes__[0]
+    assert "<Array layout=ListOffsetArray length=2>" in caught.value.__notes__[0]
     assert ErrorContext.primary() is None
 
 
