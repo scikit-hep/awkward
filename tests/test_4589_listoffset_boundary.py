@@ -276,7 +276,7 @@ def test_drop_boundary_preserves_synchronous_fallback(invalid):
 
 @pytest.mark.parametrize("invalid", [False, True])
 @pytest.mark.parametrize("external_drain", [False, True])
-@pytest.mark.parametrize("preceding_status_free", [False, True])
+@pytest.mark.parametrize("preceding_status_free", [False, True, "legacy"])
 def test_compute_status_copy_fences_on_producer_once(
     monkeypatch, invalid, external_drain, preceding_status_free
 ):
@@ -310,10 +310,11 @@ def test_compute_status_copy_fences_on_producer_once(
         cuda,
         "cupy",
         SimpleNamespace(
+            array=Status,
             cuda=SimpleNamespace(
                 runtime=SimpleNamespace(getDevice=lambda: current["device"]),
                 Device=Device,
-            )
+            ),
         ),
     )
     invocation = cuda.Invocation("drop", None, legacy=False)
@@ -327,9 +328,10 @@ def test_compute_status_copy_fences_on_producer_once(
         )
     finally:
         cuda._active_invocation.reset(token)
-    preceding = cuda.Invocation("carry", None, legacy=False)
+    preceding = cuda.Invocation("carry", None, legacy=preceding_status_free == "legacy")
     contexts = [preceding, invocation] if preceding_status_free else [invocation]
-    cuda.cuda_streamptr_to_contexts[producer.ptr] = (None, contexts)
+    word = ProducerStatus(cuda.NO_ERROR)
+    cuda.cuda_streamptr_to_contexts[producer.ptr] = (word, contexts)
     guarded = boundary.guard_index(ak.index.Index64(np.array([0, 1])), record)
     alias = guarded[:]
     if external_drain:
@@ -348,7 +350,9 @@ def test_compute_status_copy_fences_on_producer_once(
                 index.to_nplike(Numpy.instance()).data, [0, 1]
             )
         assert current["device"] == 1
-    assert events == ["blocking copy"]
+    copies = 2 if preceding_status_free == "legacy" else 1
+    assert events == ["blocking copy"] * copies
+    assert word.reads == (preceding_status_free == "legacy")
     assert status.reads == 1
     assert record._resolved
     assert record._stream is None
@@ -358,7 +362,10 @@ def test_compute_status_copy_fences_on_producer_once(
 
 
 @pytest.mark.parametrize("fence_fails", [False, True])
-def test_failed_compute_copy_fences_before_releasing_scratch(monkeypatch, fence_fails):
+@pytest.mark.parametrize("mixed", [False, True])
+def test_failed_compute_copy_fences_before_releasing_scratch(
+    monkeypatch, fence_fails, mixed
+):
     from tests.test_4484_cuda_deferred_status import Status, Stream
 
     events = []
@@ -378,14 +385,17 @@ def test_failed_compute_copy_fences_before_releasing_scratch(monkeypatch, fence_
         if fence_fails:
             raise RuntimeError("fence failed")
 
-    status.get = get
+    word = Status(cuda.NO_ERROR)
+    fence_status = word if mixed else status
+    fence_status.get = get
     producer.synchronize = fence
     monkeypatch.setattr(cuda, "cuda_streamptr_to_contexts", {})
     monkeypatch.setattr(
         cuda,
         "cupy",
         SimpleNamespace(
-            cuda=SimpleNamespace(runtime=SimpleNamespace(getDevice=lambda: 0))
+            array=Status,
+            cuda=SimpleNamespace(runtime=SimpleNamespace(getDevice=lambda: 0)),
         ),
     )
     token = cuda._active_invocation.set((invocation, producer.ptr, 0))
@@ -395,8 +405,9 @@ def test_failed_compute_copy_fences_before_releasing_scratch(monkeypatch, fence_
         )
     finally:
         cuda._active_invocation.reset(token)
-    contexts = [invocation]
-    cuda.cuda_streamptr_to_contexts[producer.ptr] = (None, contexts)
+    legacy = cuda.Invocation("carry", None, legacy=True)
+    contexts = [legacy, invocation] if mixed else [invocation]
+    cuda.cuda_streamptr_to_contexts[producer.ptr] = (word, contexts)
     with pytest.raises(
         RuntimeError, match="fence failed" if fence_fails else "copy failed"
     ):
@@ -407,7 +418,7 @@ def test_failed_compute_copy_fences_before_releasing_scratch(monkeypatch, fence_
         assert cuda.cuda_streamptr_to_contexts[producer.ptr][1] is contexts
         assert invocation.deferred_statuses
         producer.synchronize = lambda: None
-        status.get = lambda **kwargs: Status([0])
+        fence_status.get = lambda **kwargs: Status(cuda.NO_ERROR if mixed else [0])
         record.check()
     else:
         assert record._resolved
@@ -474,3 +485,46 @@ def test_aborted_compute_before_status_keeps_explicit_fence(monkeypatch):
     assert status.reads == 1
     assert isinstance(aborted.completion._error, RuntimeError)
     assert later.completion._resolved
+
+
+@pytest.mark.parametrize("legacy_first", [False, True])
+@pytest.mark.parametrize("legacy_error", [False, True])
+def test_mixed_prefetch_preserves_earliest_failure(
+    monkeypatch, legacy_first, legacy_error
+):
+    from tests.test_4484_cuda_deferred_status import Status, Stream, enqueue
+
+    stream = Stream(123)
+
+    def no_fence():
+        raise AssertionError("redundant explicit fence")
+
+    stream.synchronize = no_fence
+    monkeypatch.setattr(cuda, "cupy", SimpleNamespace(array=Status))
+    monkeypatch.setattr(cuda, "cuda_streamptr_to_contexts", {})
+    monkeypatch.setitem(cuda.kernel_errors, "legacy", ["legacy error"])
+    compute, status = enqueue(stream, [2, 99])
+    compute.legacy = False
+    legacy = cuda.Invocation("legacy", None)
+    contexts = [legacy, compute] if legacy_first else [compute, legacy]
+    word = Status(
+        ((0 if legacy_first else 1) << cuda.ERROR_BITS)
+        if legacy_error
+        else cuda.NO_ERROR
+    )
+    cuda.cuda_streamptr_to_contexts[stream.ptr] = (word, contexts)
+    message = "legacy error" if legacy_first and legacy_error else "at 2: 99"
+    with pytest.raises(ValueError, match=message):
+        cuda.synchronize_cuda(stream)
+    assert word.reads == 1
+    assert status.reads == (not (legacy_first and legacy_error))
+    failed_index = 0 if legacy_first and legacy_error else contexts.index(compute)
+    for index, invocation in enumerate(contexts):
+        if index >= failed_index:
+            with pytest.raises(ValueError, match=message):
+                invocation.completion.check()
+            assert invocation.completion._error.__traceback__ is None
+        else:
+            invocation.completion.check()
+            assert invocation.completion._error is None
+        assert not invocation.deferred_statuses

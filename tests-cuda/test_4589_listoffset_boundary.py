@@ -135,7 +135,7 @@ def test_drop_offsets_validate_on_producer_and_restore_consumer(invalid):
 
 
 @pytest.mark.parametrize("invalid", [False, True])
-@pytest.mark.parametrize("preceding_status_free", [False, True])
+@pytest.mark.parametrize("preceding_status_free", [False, True, "legacy"])
 def test_blocking_status_copy_replaces_explicit_producer_fence(
     invalid, preceding_status_free
 ):
@@ -178,7 +178,9 @@ def test_blocking_status_copy_replaces_explicit_producer_fence(
             )
         finally:
             cuda._active_invocation.reset(token)
-        preceding = cuda.Invocation("carry", None, legacy=False)
+        preceding = cuda.Invocation(
+            "carry", None, legacy=preceding_status_free == "legacy"
+        )
         contexts = [preceding, invocation] if preceding_status_free else [invocation]
         cuda.cuda_streamptr_to_contexts[producer.ptr] = (error_word, contexts)
         for _ in range(2):

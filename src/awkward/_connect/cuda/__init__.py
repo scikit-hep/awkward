@@ -332,11 +332,22 @@ def _synchronize_cuda(stream):
         ),
         None,
     )
-    if not has_legacy and first is not None and not first.aborted:
+    mixed_status = (
+        has_legacy
+        and any(
+            not invocation.legacy and invocation.deferred_statuses
+            for invocation in contexts
+        )
+        and not any(invocation.aborted for invocation in contexts)
+    )
+    if mixed_status or (not has_legacy and first is not None and not first.aborted):
         # A blocking status copy on the producer stream already fences all
         # preceding work, including writes to the published output. Reuse that
         # required read instead of synchronizing immediately before it.
-        status = first.deferred_statuses[0][0]
+        # Mixed legacy/compute batches must read the shared error word too.
+        # Its blocking copy provides the same fence without moving any decoder
+        # ahead of an earlier invocation in the batch.
+        status = batch[0] if mixed_status else first.deferred_statuses[0][0]
         try:
             prefetched = (status, status.get(stream=stream).tolist())
         except Exception as error:
@@ -345,8 +356,8 @@ def _synchronize_cuda(stream):
             stream.synchronize()
             transfer_error = _copy_error(error)
     else:
-        # Aborted calls may have uninitialized status; legacy and empty-status
-        # batches retain their explicit producer fence.
+        # Aborted calls may have uninitialized status. Pure legacy and
+        # empty-status batches also retain their explicit producer fence.
         stream.synchronize()
     if has_legacy:
         with stream:
@@ -357,9 +368,13 @@ def _synchronize_cuda(stream):
     cuda_streamptr_to_contexts[stream.ptr] = (error_word, [])
     first_error = transfer_error
     try:
-        invocation_index = (
-            batch[0].get(stream=stream).tolist() if has_legacy else NO_ERROR
-        )
+        if mixed_status:
+            invocation_index = NO_ERROR if transfer_error else prefetched[1]
+            prefetched = None
+        else:
+            invocation_index = (
+                batch[0].get(stream=stream).tolist() if has_legacy else NO_ERROR
+            )
         legacy_index = (
             None
             if invocation_index == NO_ERROR
