@@ -232,6 +232,34 @@ def cartesian(
     )
 
 
+def _cartesian_depth(layout) -> int:
+    """Depth against which `cartesian` validates its axis.
+
+    This follows the purelist chain, except that a mixed-depth union does
+    not stop the count at -1: list levels above such a union still add to
+    the depth. `ak.cartesian` operates at those outer levels (e.g. axis=0
+    on a `var * var * union[...]` array), so validating against
+    `purelist_depth` alone would reject every axis for such arrays now
+    that list `purelist_depth` propagates the -1 sentinel.
+    """
+    if layout.is_union:
+        depths = [_cartesian_depth(content) for content in layout.contents]
+        if not depths:
+            return -1
+        first = depths[0]
+        return first if all(depth == first for depth in depths) else -1
+    elif layout.is_list:
+        if layout.parameter("__array__") in ("string", "bytestring"):
+            return 1
+        return _cartesian_depth(layout.content) + 1
+    elif layout.is_record or layout.is_leaf:
+        return layout.purelist_depth
+    else:
+        # Indexed, option, masked, and unmasked layouts are transparent
+        # to purelist depth.
+        return _cartesian_depth(layout.content)
+
+
 def _impl(arrays, axis, nested, parameters, with_name, highlevel, behavior, attrs):
     with HighLevelContext(behavior=behavior, attrs=attrs) as ctx:
         if isinstance(arrays, Mapping):
@@ -284,7 +312,7 @@ def _impl(arrays, axis, nested, parameters, with_name, highlevel, behavior, attr
             raise AxisError(
                 "arrays to cartesian-product do not have the same depth for negative axis"
             )
-    depths = [obj.purelist_depth for obj in layouts]
+    depths = [_cartesian_depth(obj) for obj in layouts]
     if posaxis >= max(depths):
         raise AxisError(
             f"axis={axis} exceeds the max depth of the given arrays (which is {max(depths)})"
