@@ -45,7 +45,9 @@ def _impl_angle(val, deg, highlevel, behavior, attrs):
 
     # A closure over deg:
     def action_angle(layout, backend, **kwargs):
-        if isinstance(layout, ak.contents.NumpyArray):
+        if layout.is_list and layout.parameter("__array__") in ("string", "bytestring"):
+            raise TypeError("ak.angle is not implemented for string types")
+        elif isinstance(layout, ak.contents.NumpyArray):
             return ak.contents.NumpyArray(backend.nplike.angle(layout.data, deg))
         else:
             return None

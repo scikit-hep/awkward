@@ -47,7 +47,9 @@ def _impl(array, highlevel, behavior, attrs):
 
 
 def _action_real(layout, backend, **kwargs):
-    if isinstance(layout, ak.contents.NumpyArray):
+    if layout.is_list and layout.parameter("__array__") in ("string", "bytestring"):
+        raise TypeError("ak.real is not implemented for string types")
+    elif isinstance(layout, ak.contents.NumpyArray):
         return ak.contents.NumpyArray(backend.nplike.real(layout.data))
     else:
         return None

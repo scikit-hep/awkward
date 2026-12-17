@@ -59,7 +59,9 @@ def _impl(array, decimals, highlevel, behavior, attrs):
 
     # A closure over deg:
     def action(layout, backend, **kwargs):
-        if isinstance(layout, ak.contents.NumpyArray):
+        if layout.is_list and layout.parameter("__array__") in ("string", "bytestring"):
+            raise TypeError("ak.round is not implemented for string types")
+        elif isinstance(layout, ak.contents.NumpyArray):
             return ak.contents.NumpyArray(backend.nplike.round(layout.data, decimals))
         else:
             return None
