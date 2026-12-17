@@ -6,9 +6,7 @@ from contextvars import ContextVar
 from threading import RLock
 
 from awkward._nplikes import to_nplike
-from awkward._nplikes.array_like import maybe_materialize
-from awkward._nplikes.virtual import VirtualNDArray
-from awkward.index import Index8, Index32, Index64, IndexU8, IndexU32
+from awkward.index import Index, Index8, Index32, Index64, IndexU8, IndexU32
 
 
 class PendingValidation:
@@ -52,26 +50,107 @@ class PendingValidation:
 
 
 class _GuardedIndexMixin:
+    """Own a concrete buffer; fence validation at every public data boundary.
+
+    Metadata and contiguous slice aliases never read the buffer. Every path
+    exposing values or a pointer checks the shared completion first. Internal
+    ``_data`` remains private, just as for an ordinary Index.
+    """
+
+    @property
+    def data(self):
+        self._validation.check()
+        return self._data
+
+    @property
+    def ptr(self):
+        return self.nplike.memory_ptr(self.data)
+
+    @property
+    def __cuda_array_interface__(self):
+        return self.data.__cuda_array_interface__
+
+    @property
+    def __array_interface__(self):
+        return self.data.__array_interface__
+
+    def __dlpack__(self, stream=None):
+        data = self.data
+        return data.__dlpack__() if stream is None else data.__dlpack__(stream=stream)
+
     def _validate_before_transfer(self, nplike):
         if nplike.known_data:
-            # Reject before copying any content, even when conversion normally
-            # visits content before its index. Typetracer remains metadata-only.
-            maybe_materialize(self.data)
+            # Reject before any content copy, even if content precedes its index
+            # in the backend traversal. Typetracer needs only metadata.
+            self._validation.check()
 
     def raw(self, nplike):
-        # This buffer already exists: only validation is pending. Ordinary
-        # user-created virtual arrays still require explicit materialization.
-        if nplike.known_data:
-            (data,) = maybe_materialize(self.data)
-            return to_nplike(data, nplike, from_nplike=self.nplike)
-        # Typetracer conversion must remain metadata-only.
-        return super().raw(nplike)
+        if not nplike.known_data:
+            # Do not route a concrete CuPy buffer through host conversion just
+            # to construct shape-only metadata (or copy unvalidated values).
+            return nplike.empty(self._data.shape, dtype=self.dtype)
+        return to_nplike(self.data, nplike, from_nplike=self.nplike)
+
+    def to_nplike(self, nplike):
+        # Known-data conversions have completed validation; typetracer has no
+        # values to guard. Neither needs to retain the completion record.
+        return Index(self.raw(nplike), metadata=self._metadata, nplike=nplike)
+
+    def forget_length(self):
+        from awkward._nplikes.typetracer import TypeTracer
+
+        return self.to_nplike(TypeTracer.instance()).forget_length()
 
     def to64(self):
-        # Preserve the normal dtype-conversion copy semantics. Once checked,
-        # the copied index needs no pending-validation wrapper.
-        (data,) = maybe_materialize(self.data)
-        return Index64(self.nplike.astype(data, dtype=Index64._expected_dtype))
+        return Index64(self.nplike.astype(self.data, dtype=Index64._expected_dtype))
+
+    def materialize(self, type_):
+        # There is no deferred buffer to materialize, only validation to fence.
+        return Index(self.data, metadata=self._metadata, nplike=self.nplike)
+
+    def __getitem__(self, where):
+        if isinstance(where, slice) and where.step in (None, 1):
+            # A contiguous slice is a metadata-only view, never a gather/copy.
+            # Keep the same completion even when slicing away the failing row.
+            return guard_index(
+                Index(self._data[where], metadata=self._metadata, nplike=self.nplike),
+                self._validation,
+            )
+        self._validation.check()
+        return Index(self._data, metadata=self._metadata, nplike=self.nplike)[where]
+
+    def __setitem__(self, where, what):
+        self._validation.check()
+        super().__setitem__(where, what)
+
+    def __copy__(self):
+        return guard_index(
+            Index(self._data, metadata=self._metadata, nplike=self.nplike),
+            self._validation,
+        )
+
+    def __deepcopy__(self, memo):
+        import copy
+
+        return copy.deepcopy(
+            Index(self.data, metadata=self._metadata, nplike=self.nplike), memo
+        )
+
+    def __reduce_ex__(self, protocol):
+        # Pickling exports buffer values and must not serialize locks, stream
+        # ownership or a pending/failed completion into another process.
+        return _restore_index, (self.data, self._metadata, self.nplike)
+
+    def _repr(self, indent, pre, post):
+        self._validation.check()
+        return super()._repr(indent, pre, post)
+
+    def _nbytes_part(self):
+        return self._data.nbytes
+
+
+def _restore_index(data, metadata, nplike):
+    return Index(data, metadata=metadata, nplike=nplike)
 
 
 class _GuardedIndex8(_GuardedIndexMixin, Index8):
@@ -107,25 +186,17 @@ _guarded_index_classes = {
 
 
 def guard_index(index, validation):
-    """Wrap an already allocated index without reading or changing its data.
+    """Attach shared validation to an already allocated concrete index.
 
-    Reuse VirtualNDArray's materialization boundary so slices, copies, direct
-    indexing and array-interface/DLPack exports cannot expose unvalidated data.
-    Metadata (dtype/length) remains available without a wait. Existing aliases
-    of the original buffer are NOT guarded; only publish the returned index.
+    Metadata remains available without waiting. Public buffer/pointer access,
+    indexing, copying values and exports validate before touching data. Only
+    the returned index and its aliases are guarded; publish no original alias.
     """
-    # CompletionRecord implements check() directly; PendingValidation remains
-    # useful for standalone validators and microbenchmarks.
-    data = index.data
-
-    def consume():
-        validation.check()
-        return data
-
-    buffer = VirtualNDArray(index.nplike, (index.length,), index.dtype, consume)
-    return _guarded_index_classes[index.dtype](
-        buffer, metadata=index._metadata, nplike=index.nplike
+    result = _guarded_index_classes[index.dtype](
+        index.data, metadata=index._metadata, nplike=index.nplike
     )
+    result._validation = validation
+    return result
 
 
 _defer_simplify = ContextVar("awkward_defer_indexed_simplify", default=False)
