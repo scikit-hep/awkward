@@ -168,7 +168,7 @@ def host_implementation():
         node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.ClassDef))
     ]
     namespace = {
-        "__name__": __name__,
+        "__name__": "awkward._connect.cuda._listoffsetarray",
         "np": np,
         "cp": cp,
         "dataclass": dataclass,
@@ -468,6 +468,7 @@ def test_prepared_offset_transforms_reuse_setup_without_retaining_buffers():
         "lru_cache": lru_cache,
         "_lock": RLock(),
     }
+    namespace["__name__"] = "awkward._connect.cuda._prepared_gather"
     path = Path(ak.__file__).parent / "_connect/cuda/_prepared_gather.py"
     tree = ast.parse(path.read_text())
     exec(
@@ -773,3 +774,7 @@ def test_prepared_offset_transforms_reuse_setup_without_retaining_buffers():
 
     with ThreadPoolExecutor(max_workers=4) as executor:
         list(executor.map(concurrent_tiled_drop, [-1, -2, 0, 7] * 3))
+
+    for chunk_size in (0, -1):
+        with pytest.raises(ValueError, match="chunk_size must be positive"):
+            namespace["regular_status"](None, None, 0, None, chunk_size=chunk_size)

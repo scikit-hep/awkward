@@ -236,3 +236,39 @@ def test_actual_drop_decoder_defers_read_and_retains_scratch(monkeypatch, invali
     gc.collect()
     assert status.reads == 1
     assert retained[0]() is None
+
+
+@pytest.mark.parametrize("invalid", [False, True])
+def test_drop_boundary_preserves_synchronous_fallback(invalid):
+    from awkward._backends.numpy import NumpyBackend
+
+    handled = []
+    backend = NumpyBackend.instance()
+
+    class SynchronousBackend:
+        def __getitem__(self, key):
+            return backend[key]
+
+        def maybe_kernel_error(self, error):
+            # The boundary scope must already be restored when the backend
+            # handles a synchronous success or failure instead of a completion.
+            assert boundary._defer_drop_none.get() is False
+            handled.append(error)
+            backend.maybe_kernel_error(error)
+
+    offsets = ak.index.Index64(np.array([0, 2, 5 if invalid else 4], dtype=np.int64))
+    indexes = ak.index.Index64(np.array([-1, 0, -1, 0], dtype=np.int64))
+    output = np.full(5, 123, dtype=np.int64)
+    result = ak.index.Index64(output)
+    if invalid:
+        with pytest.raises(ValueError, match=r"offsets\[i\] > len\(content\)"):
+            boundary.drop_none_offsets(SynchronousBackend(), result, offsets, indexes)
+        np.testing.assert_array_equal(output, [123] * 5)
+    else:
+        assert (
+            boundary.drop_none_offsets(SynchronousBackend(), result, offsets, indexes)
+            is result
+        )
+        np.testing.assert_array_equal(output, [0, 1, 2, 123, 123])
+    assert len(handled) == 1
+    assert not hasattr(result, "_validation")
