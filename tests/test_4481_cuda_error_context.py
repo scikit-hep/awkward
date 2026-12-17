@@ -68,6 +68,9 @@ def test_cuda_capture_lowlevel_arguments_and_unknown_context():
     assert _cuda_argument((1,)) == "(1,)"
     assert _cuda_argument(object()) == "<object>"
     assert len(_cuda_argument("x" * 1000)) == 74
+    assert _cuda_argument(b"x" * 100) == repr(b"x" * 72)
+    assert _cuda_argument([[[[1]]]]) == "[[[<list>]]]"
+    assert _cuda_argument(None) == "None"
 
     class CustomContext(ErrorContext):
         @property
