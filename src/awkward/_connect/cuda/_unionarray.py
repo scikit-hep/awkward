@@ -10,6 +10,8 @@ from cuda.compute import (
     CountingIterator,
     DiscardIterator,
     OpKind,
+    TransformIterator,
+    gpu_struct,
     make_inclusive_scan,
     make_reduce_into,
     make_unary_transform,
@@ -55,6 +57,8 @@ class _ArrayState:
             "data": (interface["data"][0], False),
             "version": 3,
         }
+        if self.dtype.fields is not None:
+            self.__cuda_array_interface__["descr"] = self.dtype.descr
 
     def __len__(self):
         return self.__cuda_array_interface__["shape"][0]
@@ -71,16 +75,34 @@ class _ArrayState:
             "version": 3,
         }
 
+        if self.dtype.fields is not None:
+            self.__cuda_array_interface__["descr"] = self.dtype.descr
+
+
+@gpu_struct
+class _Prefixes:
+    signed: np.int64
+    positive: np.int64
+
+
+def _prefixes(value):
+    return _Prefixes(value, max(value, np.int64(0)))
+
+
+def _add_prefixes(left, right):
+    return _Prefixes(left.signed + right.signed, left.positive + right.positive)
+
 
 class _Flatten:
-    def __init__(self, tag_dtype, index_dtype, output_tag_dtype, length, combine):
-        self.length, self.combine = length, combine
+    def __init__(self, tag_dtype, index_dtype, output_tag_dtype, combine):
+        self.combine = combine
+        self.stream = cp.cuda.get_current_stream()
+        self.workspace = None
         self.tags = tags = _ArrayState(tag_dtype)
         self.index = index = _ArrayState(index_dtype)
         self.pointers = pointers = _ArrayState(np.int64)
         self.sizes = sizes = _ArrayState(np.int64)
-        self.offsets = offsets = _ArrayState(np.int64)
-        self.positions = positions = _ArrayState(np.int64)
+        self.prefixes = prefixes = _ArrayState(_Prefixes.dtype)
         self.outtags = outtags = _ArrayState(output_tag_dtype)
         self.outindex = outindex = _ArrayState(np.int64)
         self.outoffsets = outoffsets = _ArrayState(np.int64)
@@ -89,8 +111,7 @@ class _Flatten:
             index,
             pointers,
             sizes,
-            offsets,
-            positions,
+            prefixes,
             outtags,
             outindex,
             outoffsets,
@@ -101,17 +122,26 @@ class _Flatten:
             at = np.int64(index[row])
             return _load_i64(pointer, at + 1) - _load_i64(pointer, at)
 
-        def fill(row):
+        def fill(item):
+            # Upper-bound search skips repeated positions (empty/decreasing
+            # ranges). Launch over output capacity; preserve the unwritten tail.
             # pylint: disable=unsupported-assignment-operation
-            tag = tags[row]
-            pointer = pointers[tag]
-            at = np.int64(index[row])
-            start, stop = _load_i64(pointer, at), _load_i64(pointer, at + 1)
-            cursor = positions[row - 1] if row else np.int64(0)
-            for item in range(start, stop):
-                outtags[cursor], outindex[cursor] = tag, item
-                cursor += 1
-            outoffsets[row + 1] = offsets[row]
+            length = len(tags)
+            if item < length:
+                outoffsets[item + 1] = prefixes[item].signed
+            if item < len(outtags) and item < prefixes[length - 1].positive:
+                low, high = np.int64(0), np.int64(length)
+                while low < high:
+                    middle = (low + high) // 2
+                    if prefixes[middle].positive <= item:
+                        low = middle + 1
+                    else:
+                        high = middle
+                row = low
+                before = prefixes[row - 1].positive if row else np.int64(0)
+                tag = tags[row]
+                start = _load_i64(pointers[tag], np.int64(index[row]))
+                outtags[item], outindex[item] = tag, start + item - before
             return np.int8(0)
 
         self.size, self.fill = size, fill
@@ -121,7 +151,7 @@ class _Flatten:
         self.algorithms = {}
         self.initial = np.asarray(0, dtype=np.int64)
 
-    def transform(self, name, operation, output, stream):
+    def transform(self, name, operation, output, stream, length=None):
         # Prepared CCCL descriptors retain their last array argument. Bind only
         # metadata proxies, never invocation-owned arrays, into those objects.
         if name not in self.transforms:
@@ -142,7 +172,7 @@ class _Flatten:
                 d_in=self.iterator,
                 d_out=target,
                 op=adapter,
-                num_items=self.length,
+                num_items=self.length if length is None else length,
                 stream=stream,
             )
         finally:
@@ -151,7 +181,11 @@ class _Flatten:
 
     def algorithm(self, name, factory, build, arguments):
         if name not in self.algorithms:
-            states = {key: _ArrayState(build[key].dtype) for key in ("d_in", "d_out")}
+            states = {
+                key: _ArrayState(build[key].dtype)
+                for key in ("d_in", "d_out")
+                if not isinstance(build[key], TransformIterator)
+            }
             self.algorithms[name] = (None, {}, states)
         prepared, sizes, states = self.algorithms[name]
         for key, state in states.items():
@@ -168,33 +202,35 @@ class _Flatten:
                 if len(sizes) == 32:
                     sizes.pop(next(iter(sizes)))
                 sizes[items] = storage_bytes
-            storage = cp.empty(sizes[items], dtype=cp.uint8)
+            # Reuse bounded scratch only within this stream-owned setup.
+            # Large one-off requests must not pin large allocations in caches.
+            required = sizes[items]
+            if required <= 1024 * 1024:
+                if self.workspace is None or self.workspace.size < required:
+                    self.workspace = cp.empty(required, dtype=cp.uint8)
+                storage = self.workspace
+            else:
+                storage = cp.empty(required, dtype=cp.uint8)
             prepared(temp_storage=storage, **arguments)
         finally:
             for state in states.values():
                 state.clear()
 
-    def run(self, tags, index, pointers, outputs):
+    def run(self, tags, index, pointers, outputs, length):
+        self.length = length
         sizes = cp.empty(self.length, dtype=cp.int64)
         bindings = [
-            (self.tags, tags),
-            (self.index, index),
+            (self.tags, tags[:length]),
+            (self.index, index[:length]),
             (self.pointers, pointers),
             (self.sizes, sizes),
         ]
         if self.combine:
-            offsets = cp.empty(self.length, dtype=cp.int64)
-            positions = cp.empty(self.length, dtype=cp.int64)
+            prefixes = cp.empty(self.length, dtype=_Prefixes.dtype)
             bindings.extend(
                 zip(
-                    (
-                        self.offsets,
-                        self.positions,
-                        self.outtags,
-                        self.outindex,
-                        self.outoffsets,
-                    ),
-                    (offsets, positions, *outputs),
+                    (self.prefixes, self.outtags, self.outindex, self.outoffsets),
+                    (prefixes, *outputs),
                     strict=True,
                 )
             )
@@ -204,20 +240,24 @@ class _Flatten:
         try:
             self.transform("sizes", self.size, sizes, stream)
             if self.combine:
-                positive = cp.maximum(sizes, 0)
-                for name, source, target in (
-                    ("offsets", sizes, offsets),
-                    ("positions", positive, positions),
-                ):
-                    build = {
-                        "d_in": source,
-                        "d_out": target,
-                        "op": OpKind.PLUS,
-                        "init_value": self.initial,
-                    }
-                    arguments = {**build, "num_items": self.length, "stream": stream}
-                    self.algorithm(name, make_inclusive_scan, build, arguments)
-                self.transform("fill", self.fill, self.discard, stream)
+                # One associative pair scan preserves both signed offsets and
+                # positive carry positions, including decreasing offset pairs.
+                source = TransformIterator(self.sizes, _prefixes)
+                build = {
+                    "d_in": source,
+                    "d_out": prefixes,
+                    "op": _add_prefixes,
+                    "init_value": _Prefixes(np.int64(0), np.int64(0)),
+                }
+                arguments = {**build, "num_items": length, "stream": stream}
+                self.algorithm("prefixes", make_inclusive_scan, build, arguments)
+                self.transform(
+                    "fill",
+                    self.fill,
+                    self.discard,
+                    stream,
+                    length=max(length, len(outputs[0])),
+                )
             else:
                 build = {
                     "d_in": sizes,
@@ -234,9 +274,9 @@ class _Flatten:
 
 @lru_cache(maxsize=32)
 def _flatten_setup(
-    device, context, tag_dtype, index_dtype, output_tag_dtype, length, combine
+    device, context, stream, tag_dtype, index_dtype, output_tag_dtype, combine
 ):
-    return _Flatten(tag_dtype, index_dtype, output_tag_dtype, length, combine)
+    return _Flatten(tag_dtype, index_dtype, output_tag_dtype, combine)
 
 
 _flatten_lock = RLock()
@@ -247,13 +287,13 @@ def _flatten(fromtags, fromindex, length, offsetsraws, outputs, combine):
         setup = _flatten_setup(
             cp.cuda.runtime.getDevice(),
             cp.cuda.driver.ctxGetCurrent(),
+            cp.cuda.get_current_stream().ptr,
             fromtags.dtype.str,
             fromindex.dtype.str,
             outputs[0].dtype.str,
-            length,
             combine,
         )
-        setup.run(fromtags, fromindex, offsetsraws, outputs)
+        setup.run(fromtags, fromindex, offsetsraws, outputs, length)
 
 
 def flatten_length(total_length, fromtags, fromindex, length, offsetsraws):
@@ -279,6 +319,7 @@ class _NestedFill:
     def __init__(self, tag_dtype, index_dtype, starts_dtype, counts_dtype):
         self.stream = cp.cuda.get_current_stream()
         self.parameter = parameter = cp.empty(1, dtype=np.int64)
+        self.workspace = None
         self.last_tag = None
         self.tags = tags = _ArrayState(tag_dtype)
         self.index = index = _ArrayState(index_dtype)
@@ -327,6 +368,7 @@ class _NestedFill:
                 if row > 0 and count > 0 and start < maximum:
                     overlaps = np.int64(1)
                 maximum = max(maximum, stop if count > 0 else 0)
+                maxima[row] = maximum
                 rank += max(count, 0)
                 positions[row] = rank
             serial[0] = overlaps
@@ -337,22 +379,39 @@ class _NestedFill:
                 row > 0 and counts[row] > 0 and starts[row] < maxima[row - 1]
             )
 
-        def fill(row):
-            # Disjoint rows write in parallel. Overlapping/unordered ranges use
-            # the canonical row order, retaining last-row-wins behavior.
+        def fill(item):
+            # Each destination has exactly one writer, including overlapping
+            # or unordered ranges: the final covering row wins, as in the spec.
+            # Ordered disjoint starts use an upper-bound search. The uncommon
+            # unordered case searches backwards per output, never on one GPU
+            # thread for the whole output. This can still be O(rows * capacity).
             # pylint: disable=unsupported-assignment-operation
+            length = len(scratch)
+            if item < length:
+                scratch[item] = stops[item]
+            if item >= len(tags):
+                return np.int8(0)
+            row = np.int64(-1)
             if serial[0] == 0:
+                # maxima is nondecreasing even when empty/negative ranges have
+                # arbitrary starts; find the first positive range ending later.
+                low, high = np.int64(0), np.int64(length)
+                while low < high:
+                    middle = (low + high) // 2
+                    if maxima[middle] <= item:
+                        low = middle + 1
+                    else:
+                        high = middle
+                if low < length and starts[low] <= item and item < stops[low]:
+                    row = low
+            else:
+                for candidate in range(length - 1, -1, -1):
+                    if starts[candidate] <= item and item < stops[candidate]:
+                        row = candidate
+                        break
+            if row >= 0:
                 rank = positions[row - 1] if row else np.int64(0)
-                for item in range(starts[row], stops[row]):
-                    tags[item], index[item] = parameter[0], rank
-                    rank += 1
-            elif row == 0:
-                rank = np.int64(0)
-                for other in range(len(scratch)):
-                    for item in range(starts[other], stops[other]):
-                        tags[item], index[item] = parameter[0], rank
-                        rank += 1
-            scratch[row] = stops[row]
+                tags[item], index[item] = parameter[0], rank + item - starts[row]
             return np.int8(0)
 
         self.prepare, self.prepare_small = prepare, prepare_small
@@ -433,7 +492,9 @@ class _NestedFill:
                 }
                 arguments = {**build, "num_items": length, "stream": stream}
                 self.algorithm("overlap", make_reduce_into, build, arguments)
-            self.transform("fill", self.fill, self.discard, stream)
+            self.transform(
+                "fill", self.fill, self.discard, stream, length=max(length, len(tags))
+            )
         except BaseException:
             self.last_tag = None
             raise
