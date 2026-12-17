@@ -17,7 +17,7 @@ from awkward._nplikes.array_like import ArrayLike, maybe_materialize
 from awkward._nplikes.cupy import Cupy
 from awkward._nplikes.jax import Jax
 from awkward._nplikes.numpy import Numpy
-from awkward._nplikes.numpy_like import IndexType, NumpyMetadata
+from awkward._nplikes.numpy_like import IndexType, NumpyLike, NumpyMetadata
 from awkward._nplikes.placeholder import PlaceholderArray
 from awkward._nplikes.shape import ShapeItem, unknown_length
 from awkward._nplikes.typetracer import TypeTracerArray
@@ -55,6 +55,120 @@ if TYPE_CHECKING:
 
 np = NumpyMetadata.instance()
 numpy = Numpy.instance()
+
+# Linear time units in attoseconds
+_ATTOSECONDS_PER_TIME_UNIT: Final = {
+    "as": 1,
+    "fs": 10**3,
+    "ps": 10**6,
+    "ns": 10**9,
+    "us": 10**12,
+    "ms": 10**15,
+    "s": 10**18,
+    "m": 60 * 10**18,
+    "h": 3600 * 10**18,
+    "D": 86400 * 10**18,
+    "W": 604800 * 10**18,
+}
+
+# Calendar time units in months
+_MONTHS_PER_TIME_UNIT: Final = {"M": 1, "Y": 12}
+
+_NAT: Final = -(2**63)
+
+
+def _temporal_merge_bounds(
+    dtype: np.dtype, merged_dtype: np.dtype
+) -> tuple[int, int] | None:
+    """Return the lowest and highest values of dtype that fit in merged_dtype.
+
+    None means that every value fits or that the units have no fixed ratio.
+    """
+    unit, count = np.datetime_data(dtype)
+    merged_unit, merged_count = np.datetime_data(merged_dtype)
+    edge = 2**63 - 1
+
+    if dtype.kind == "M" and unit in _MONTHS_PER_TIME_UNIT:
+        # NumPy turns a year or month date into the base unit of the merged
+        # dtype before it divides by the multiplier. Weeks go through days.
+        base_unit = "D" if merged_unit == "W" else merged_unit
+        if base_unit in _MONTHS_PER_TIME_UNIT:
+            months = count * _MONTHS_PER_TIME_UNIT[unit]
+            limit = edge * _MONTHS_PER_TIME_UNIT[base_unit] // months
+            return -limit, limit
+        base = np.dtype(f"M8[{base_unit}]")
+        highest = numpy.astype(numpy.asarray(edge, dtype=base), dtype)
+        lowest = numpy.astype(numpy.asarray(-edge, dtype=base), dtype)
+        # The cast rounds down and the lowest edge is never the first of a
+        # month. So the lowest value that fits is one more.
+        lowest = int(numpy.astype(lowest, np.int64)) + 1
+        return lowest, int(numpy.astype(highest, np.int64))
+
+    for steps in (_ATTOSECONDS_PER_TIME_UNIT, _MONTHS_PER_TIME_UNIT):
+        if unit in steps and merged_unit in steps:
+            step = count * steps[unit]
+            merged_step = merged_count * steps[merged_unit]
+            if step <= merged_step:
+                return None
+            # The merged step does not always divide the step so the
+            # bound is worked out without the ratio
+            limit = edge * merged_step // step
+            return -limit, limit
+    return None
+
+
+def _check_temporal_merge_range(arrays: Sequence[ArrayLike], nplike: NumpyLike) -> None:
+    """Raise if merging arrays would push a temporal value out of range.
+
+    NumPy 2.5 and later raise OverflowError for most of these and older
+    versions wrap the value. Checking here gives one ValueError on every
+    supported version. Data that is not known or not loaded is skipped.
+    """
+    if not nplike.known_data:
+        return
+
+    dtypes = [array.dtype for array in arrays]
+    if len(set(dtypes)) < 2 or not any(dtype.kind in "mM" for dtype in dtypes):
+        return
+    try:
+        # Keep the order since concat promotes in order and unit
+        # multipliers can promote differently in another order
+        merged_dtype = np.result_type(*dtypes)
+    except Exception:
+        # No common type so the merge itself will raise
+        return
+
+    for array in arrays:
+        if array.dtype == merged_dtype or array.dtype.kind != merged_dtype.kind:
+            continue
+        # Do not load data that the merge would not load
+        if isinstance(array, PlaceholderArray) or (
+            isinstance(array, VirtualNDArray) and not array.is_materialized
+        ):
+            continue
+        bounds = _temporal_merge_bounds(array.dtype, merged_dtype)
+        if bounds is None or array.size == 0:
+            continue
+        lowest, highest = bounds
+        # Raw int64 values are much faster to scan than datetime values
+        values = nplike.astype(array, np.int64)
+        if nplike.max(values) <= highest and nplike.min(values) >= lowest:
+            continue
+        # NaT is the smallest int64 and is never out of range
+        out_of_range = nplike.logical_or(
+            values > highest,
+            nplike.logical_and(values < lowest, values != _NAT),
+        )
+        if not nplike.any(out_of_range):
+            continue
+        # Plain integers since printing these values through the dtype overflows
+        value = int(values[nplike.nonzero(out_of_range)[0][0]])
+        raise ValueError(
+            f"cannot merge {array.dtype} with {merged_dtype}: the merged array "
+            f"takes the unit {merged_dtype}, which cannot represent {value}; "
+            f"only {array.dtype} values from {lowest} to {highest} fit. Cast "
+            f"the leaves to one unit with ak.values_astype to merge them."
+        )
 
 
 def _kernel_unsupported_cast(dtype):
@@ -645,6 +759,8 @@ class NumpyArray(NumpyMeta, Content):
                     + " with "
                     + type(array).__name__
                 )
+
+        _check_temporal_merge_range(contiguous_arrays, self._backend.nplike)
 
         contiguous_arrays = self._backend.nplike.concat(contiguous_arrays)
 
