@@ -17,7 +17,7 @@ pytest.importorskip("cuda.compute")
 
 spec = importlib.util.spec_from_file_location(
     "regular_prepared_contract",
-    Path(__file__).resolve().parents[1] / "tests/test_4485_regular_prepared.py",
+    Path(__file__).resolve().parents[1] / "tests/test_4591_regular_prepared.py",
 )
 contract = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = contract

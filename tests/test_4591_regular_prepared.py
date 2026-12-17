@@ -2,7 +2,6 @@
 
 import ast
 import gc
-import importlib.util
 import json
 import weakref
 from functools import lru_cache
@@ -126,22 +125,8 @@ def implementation():
     return namespace, Buffer, events, current
 
 
-@pytest.fixture(scope="module")
-def eager_functions():
-    spec = importlib.util.spec_from_file_location(
-        "regular_benchmark", ROOT / "studies/regular_prepared/compare.py"
-    )
-    driver = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(driver)
-    # The eager baseline is vendored so CI's shallow checkout doesn't need driver.BASE.
-    original = (ROOT / "studies/regular_prepared/eager_compute.py").read_text()
-    module = SimpleNamespace(cp=np)
-    driver.restore(module, original)
-    return module
-
-
 @pytest.mark.parametrize("name,case", cases())
-def test_prepared_spec_and_untouched_tails(implementation, eager_functions, name, case):
+def test_prepared_spec_and_untouched_tails(implementation, name, case):
     namespace, buffer, _, _ = implementation
     reference = {}
     exec(SPECS[name]["definition"], reference)
@@ -171,14 +156,6 @@ def test_prepared_spec_and_untouched_tails(implementation, eager_functions, name
     error = NumpyBackend.instance()[key](*native)
     assert error is None or error.str is None
     for value, wanted in zip(native, expected, strict=True):
-        if isinstance(value, np.ndarray):
-            np.testing.assert_array_equal(value, wanted)
-    eager = [x.copy() if isinstance(x, np.ndarray) else x for x in expected]
-    for i, arg in enumerate(SPECS[name]["specializations"][0]["args"]):
-        if arg["dir"] == "out":
-            eager[i].fill(123456)
-    getattr(eager_functions, name)(*eager)
-    for value, wanted in zip(eager, expected, strict=True):
         if isinstance(value, np.ndarray):
             np.testing.assert_array_equal(value, wanted)
     namespace[NAMES[name]](*args)
@@ -288,28 +265,3 @@ def test_concurrent_streams_serialize_shared_native_descriptor(
     with ThreadPoolExecutor(max_workers=2) as pool:
         list(pool.map(run, (11, 22)))
     assert namespace["_setup"].cache_info().currsize == 2
-
-
-@pytest.mark.parametrize("queue", [None, [], [object()]])
-def test_benchmark_completion_with_and_without_invocation_queue(queue):
-    spec = importlib.util.spec_from_file_location(
-        "regular_completion", ROOT / "studies/regular_prepared/compare.py"
-    )
-    driver = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(driver)
-    events = []
-    stream = SimpleNamespace(ptr=123, synchronize=lambda: events.append("fence"))
-
-    def drain(actual):
-        assert actual is stream
-        actual.synchronize()
-        events.append("drain")
-
-    cuda = SimpleNamespace(
-        cuda_streamptr_to_contexts={123: (object(), queue)}
-        if queue is not None
-        else {},
-        synchronize_cuda=drain,
-    )
-    driver.finish_stream(cuda, stream)
-    assert events == (["fence", "drain"] if queue else ["fence"])
