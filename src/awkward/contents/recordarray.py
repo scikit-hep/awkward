@@ -894,7 +894,7 @@ class RecordArray(RecordMeta[Content], Content):
                 )
             return ak.contents.RecordArray(
                 contents,
-                recordlookup,
+                self._fields,
                 self.length,
                 parameters=self._parameters,
                 backend=self._backend,
