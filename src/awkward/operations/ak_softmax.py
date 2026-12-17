@@ -118,7 +118,7 @@ def _impl(x, axis, keepdims, mask_identity, highlevel, behavior, attrs):
         denom = ak.operations.ak_sum._impl(
             expx,
             axis,
-            keepdims,
+            True,
             mask_identity,
             highlevel=True,
             behavior=ctx.behavior,
