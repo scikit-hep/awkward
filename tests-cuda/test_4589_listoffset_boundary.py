@@ -155,15 +155,25 @@ def test_blocking_status_copy_replaces_explicit_producer_fence(
             def synchronize(self):
                 raise AssertionError("redundant explicit producer fence")
 
+            def __enter__(self):
+                return producer.__enter__()
+
+            def __exit__(self, *args):
+                return producer.__exit__(*args)
+
         stream = Stream()
 
         class Status:
-            device = status_data.device
+            def __init__(self, data):
+                self.data = data
+                self.device = data.device
 
             def get(self, *, stream=None):
                 assert stream.ptr == producer.ptr
-                reads.append(True)
-                return status_data.get(stream=producer)
+                reads.append("legacy" if self.data is error_word else "deferred")
+                # CuPy requires its concrete Stream, not the fence-counting
+                # adapter. Forward both the legacy and deferred status reads.
+                return self.data.get(stream=producer)
 
         invocation = cuda.Invocation("blocking_status_fence", None, legacy=False)
         token = cuda._active_invocation.set(
@@ -171,7 +181,7 @@ def test_blocking_status_copy_replaces_explicit_producer_fence(
         )
         try:
             record = cuda.defer_status(
-                Status(),
+                Status(status_data),
                 lambda value: ValueError("invalid offsets") if value[0] else None,
                 stream=stream,
                 keepalive=(output,),
@@ -182,14 +192,17 @@ def test_blocking_status_copy_replaces_explicit_producer_fence(
             "carry", None, legacy=preceding_status_free == "legacy"
         )
         contexts = [preceding, invocation] if preceding_status_free else [invocation]
-        cuda.cuda_streamptr_to_contexts[producer.ptr] = (error_word, contexts)
+        cuda.cuda_streamptr_to_contexts[producer.ptr] = (Status(error_word), contexts)
         for _ in range(2):
             if invalid:
                 with pytest.raises(ValueError, match="invalid offsets"):
                     record.check()
             else:
                 record.check()
-        assert reads == [True]
+        expected_reads = (["legacy"] if preceding_status_free == "legacy" else []) + [
+            "deferred"
+        ]
+        assert reads == expected_reads
         assert record._resolved
         assert invocation.deferred_statuses == []
         np.testing.assert_array_equal(output.get(), np.full(4096, 123))
