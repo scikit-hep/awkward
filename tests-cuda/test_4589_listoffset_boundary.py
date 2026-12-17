@@ -132,3 +132,57 @@ def test_drop_offsets_validate_on_producer_and_restore_consumer(invalid):
                     ]
                 assert cp.cuda.runtime.getDevice() == 1
                 assert cp.cuda.get_current_stream().ptr == consumer.ptr
+
+
+@pytest.mark.parametrize("invalid", [False, True])
+def test_blocking_status_copy_replaces_explicit_producer_fence(invalid):
+    # Exercise a real blocking CuPy copy while rejecting a separate explicit
+    # fence. The status copy must cover work queued after the status write too.
+    with cp.cuda.Stream(non_blocking=True) as producer:
+        cuda.synchronize_cuda(producer)
+        error_word = cp.array(cuda.NO_ERROR)
+        status_data = cp.asarray([int(invalid)], dtype=cp.int64)
+        output = cp.empty(4096, dtype=cp.int64)
+        output.fill(123)
+        reads = []
+
+        class Stream:
+            ptr = producer.ptr
+
+            def synchronize(self):
+                raise AssertionError("redundant explicit producer fence")
+
+        stream = Stream()
+
+        class Status:
+            device = status_data.device
+
+            def get(self, *, stream=None):
+                assert stream.ptr == producer.ptr
+                reads.append(True)
+                return status_data.get(stream=producer)
+
+        invocation = cuda.Invocation("blocking_status_fence", None, legacy=False)
+        token = cuda._active_invocation.set(
+            (invocation, producer.ptr, cp.cuda.runtime.getDevice())
+        )
+        try:
+            record = cuda.defer_status(
+                Status(),
+                lambda value: ValueError("invalid offsets") if value[0] else None,
+                stream=stream,
+                keepalive=(output,),
+            )
+        finally:
+            cuda._active_invocation.reset(token)
+        cuda.cuda_streamptr_to_contexts[producer.ptr] = (error_word, [invocation])
+        for _ in range(2):
+            if invalid:
+                with pytest.raises(ValueError, match="invalid offsets"):
+                    record.check()
+            else:
+                record.check()
+        assert reads == [True]
+        assert record._resolved
+        assert invocation.deferred_statuses == []
+        np.testing.assert_array_equal(output.get(), np.full(4096, 123))

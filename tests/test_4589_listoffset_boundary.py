@@ -272,3 +272,180 @@ def test_drop_boundary_preserves_synchronous_fallback(invalid):
         np.testing.assert_array_equal(output, [0, 1, 2, 123, 123])
     assert len(handled) == 1
     assert not hasattr(result, "_validation")
+
+
+@pytest.mark.parametrize("invalid", [False, True])
+@pytest.mark.parametrize("external_drain", [False, True])
+def test_compute_status_copy_fences_on_producer_once(
+    monkeypatch, invalid, external_drain
+):
+    from tests.test_4484_cuda_deferred_status import Status, Stream
+
+    producer = Stream(123)
+    current = {"device": 1}
+    events = []
+
+    class Device:
+        def __init__(self, device):
+            self.device = device
+
+        def __enter__(self):
+            self.previous = current["device"]
+            current["device"] = self.device
+
+        def __exit__(self, *args):
+            current["device"] = self.previous
+
+    class ProducerStatus(Status):
+        def get(self, *, stream=None):
+            assert current["device"] == 0
+            assert stream is producer
+            events.append("blocking copy")
+            return super().get(stream=stream)
+
+    producer.synchronize = lambda: events.append("explicit fence")
+    monkeypatch.setattr(cuda, "cuda_streamptr_to_contexts", {})
+    monkeypatch.setattr(
+        cuda,
+        "cupy",
+        SimpleNamespace(
+            cuda=SimpleNamespace(
+                runtime=SimpleNamespace(getDevice=lambda: current["device"]),
+                Device=Device,
+            )
+        ),
+    )
+    invocation = cuda.Invocation("drop", None, legacy=False)
+    status = ProducerStatus([1 if invalid else 0])
+    token = cuda._active_invocation.set((invocation, producer.ptr, 0))
+    try:
+        record = cuda.defer_status(
+            status,
+            lambda value: ValueError("invalid offsets") if value[0] else None,
+            stream=producer,
+        )
+    finally:
+        cuda._active_invocation.reset(token)
+    cuda.cuda_streamptr_to_contexts[producer.ptr] = (None, [invocation])
+    guarded = boundary.guard_index(ak.index.Index64(np.array([0, 1])), record)
+    alias = guarded[:]
+    if external_drain:
+        with Device(0):
+            if invalid:
+                with pytest.raises(ValueError, match="invalid offsets"):
+                    cuda.synchronize_cuda(producer)
+            else:
+                cuda.synchronize_cuda(producer)
+    for index in (guarded, alias, guarded):
+        if invalid:
+            with pytest.raises(ValueError, match="invalid offsets"):
+                index.to_nplike(Numpy.instance())
+        else:
+            np.testing.assert_array_equal(
+                index.to_nplike(Numpy.instance()).data, [0, 1]
+            )
+        assert current["device"] == 1
+    assert events == ["blocking copy"]
+    assert status.reads == 1
+    assert record._resolved
+    assert record._stream is None
+    assert invocation.deferred_statuses == []
+    if invalid:
+        assert record._error.__traceback__ is None
+
+
+@pytest.mark.parametrize("fence_fails", [False, True])
+def test_failed_compute_copy_fences_before_releasing_scratch(monkeypatch, fence_fails):
+    from tests.test_4484_cuda_deferred_status import Status, Stream
+
+    events = []
+    producer = Stream(123)
+    invocation = cuda.Invocation("drop", None, legacy=False)
+    status = Status([0])
+    scratch = object()
+
+    def get(*, stream=None):
+        assert stream is producer
+        events.append("failed copy")
+        raise RuntimeError("copy failed")
+
+    def fence():
+        assert invocation.deferred_statuses[0][2] == (scratch,)
+        events.append("fallback fence")
+        if fence_fails:
+            raise RuntimeError("fence failed")
+
+    status.get = get
+    producer.synchronize = fence
+    monkeypatch.setattr(cuda, "cuda_streamptr_to_contexts", {})
+    monkeypatch.setattr(
+        cuda,
+        "cupy",
+        SimpleNamespace(
+            cuda=SimpleNamespace(runtime=SimpleNamespace(getDevice=lambda: 0))
+        ),
+    )
+    token = cuda._active_invocation.set((invocation, producer.ptr, 0))
+    try:
+        record = cuda.defer_status(
+            status, lambda value: None, stream=producer, keepalive=(scratch,)
+        )
+    finally:
+        cuda._active_invocation.reset(token)
+    contexts = [invocation]
+    cuda.cuda_streamptr_to_contexts[producer.ptr] = (None, contexts)
+    with pytest.raises(
+        RuntimeError, match="fence failed" if fence_fails else "copy failed"
+    ):
+        record.check()
+    assert events == ["failed copy", "fallback fence"]
+    if fence_fails:
+        assert not record._resolved
+        assert cuda.cuda_streamptr_to_contexts[producer.ptr][1] is contexts
+        assert invocation.deferred_statuses
+        producer.synchronize = lambda: None
+        status.get = lambda **kwargs: Status([0])
+        record.check()
+    else:
+        assert record._resolved
+        assert not invocation.deferred_statuses
+        with pytest.raises(RuntimeError, match="copy failed"):
+            record.check()
+        assert events == ["failed copy", "fallback fence"]
+
+
+def test_prefetched_error_cancels_later_compute_output(monkeypatch):
+    from tests.test_4484_cuda_deferred_status import Status, Stream
+
+    producer = Stream(123)
+    monkeypatch.setattr(cuda, "cuda_streamptr_to_contexts", {})
+    monkeypatch.setattr(
+        cuda,
+        "cupy",
+        SimpleNamespace(
+            cuda=SimpleNamespace(runtime=SimpleNamespace(getDevice=lambda: 0))
+        ),
+    )
+    invocations = []
+    statuses = []
+    for invalid in (True, False):
+        invocation = cuda.Invocation("drop", None, legacy=False)
+        status = Status([int(invalid)])
+        token = cuda._active_invocation.set((invocation, producer.ptr, 0))
+        try:
+            cuda.defer_status(
+                status,
+                lambda value: ValueError("first failure") if value[0] else None,
+                stream=producer,
+            )
+        finally:
+            cuda._active_invocation.reset(token)
+        invocations.append(invocation)
+        statuses.append(status)
+    cuda.cuda_streamptr_to_contexts[producer.ptr] = (None, invocations)
+    for invocation in reversed(invocations):
+        with pytest.raises(ValueError, match="first failure"):
+            invocation.completion.check()
+        assert invocation.deferred_statuses == []
+        assert invocation.completion._error.__traceback__ is None
+    assert [status.reads for status in statuses] == [1, 0]
