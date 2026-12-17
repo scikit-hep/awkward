@@ -293,7 +293,12 @@ def _array_ufunc_categorical(
     else:
         nextinputs = []
         for x in inputs:
-            if isinstance(x, ak.contents.Content) and x.is_indexed:
+            if isinstance(x, ak.contents.Content) and x.is_indexed and x.is_option:
+                # keep the missing values: drop only the parameters, as project() does
+                nextinputs.append(
+                    wrap_layout(x.copy(parameters=None), behavior=behavior)
+                )
+            elif isinstance(x, ak.contents.Content) and x.is_indexed:
                 nextinputs.append(wrap_layout(x.project(), behavior=behavior))
             else:
                 nextinputs.append(wrap_layout(x, behavior=behavior, allow_other=True))
