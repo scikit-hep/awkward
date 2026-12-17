@@ -1,0 +1,140 @@
+name: PR Assignment Gate
+
+# Enforces the "assignment required" gate from CONTRIBUTING.md ("Before
+# opening a pull request"): a PR that links an issue labeled `good first
+# issue` or `help wanted` with a closing keyword (e.g. "Fixes #1234") must be
+# authored by someone assigned to that issue. Otherwise, the PR is commented
+# on and closed. Owners, members, collaborators, and bots are exempt.
+#
+# SECURITY: this is deliberately NOT a pull_request_target workflow. It runs
+# on a schedule from the default branch, never checks out anything, never
+# executes code from a PR, and uses no caches. It reads open PRs and their
+# linked issues through the REST API; PR bodies are only ever handled as data
+# (jq/grep input), never interpolated into the script.
+on:
+  schedule:
+    - cron: "17,47 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: pr-gate
+  cancel-in-progress: false
+
+jobs:
+  check-assignment:
+    name: Check assignment on gated issues
+    runs-on: ubuntu-slim
+    if: github.repository == 'scikit-hep/awkward'
+    permissions:
+      issues: read # Required to read labels and assignees of linked issues.
+      pull-requests: write # Required to comment on and close PRs.
+    steps:
+      - name: Close PRs on gated issues from non-assigned authors
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          # Marks the gate's own comment, so a PR that a maintainer reopened
+          # after a gate closure is left alone and is never commented on twice.
+          marker='<!-- pr-gate: assignment -->'
+
+          # Issues in this repository linked with a GitHub closing keyword:
+          # "Fixes #N", "closes owner/repo#N", "resolves https://github.com/owner/repo/issues/N".
+          keyword='(close[sd]?|fix(e[sd])?|resolve[sd]?)'
+          target="(#|${REPO}#|https://github\\.com/${REPO}/issues/)"
+
+          # Open PRs from authors who are not owners, members, collaborators or bots.
+          # HTML comments are dropped from bodies so hidden guidance (such as the PR
+          # template's "Fixes #1234" example) is never read as an issue link.
+          prs=$(mktemp)
+          page=1
+          while :; do
+            batch=$(gh api "repos/${REPO}/pulls?state=open&per_page=100&page=${page}")
+            jq -c '.[]
+              | select(.user.type != "Bot")
+              | select(.author_association | IN("OWNER", "MEMBER", "COLLABORATOR") | not)
+              | {number, author: .user.login, body: ((.body // "") | gsub("<!--[\\s\\S]*?-->"; ""))}' <<< "$batch" >> "$prs"
+            [ "$(jq length <<< "$batch")" -eq 100 ] || break
+            page=$((page + 1))
+          done
+          echo "Checking $(wc -l < "$prs") open PR(s) from external contributors."
+
+          while IFS= read -r pr; do
+            number=$(jq -r .number <<< "$pr")
+            author=$(jq -r .author <<< "$pr")
+            issues=$(jq -r .body <<< "$pr" \
+              | grep -oiE "\\b${keyword}:?[[:space:]]+${target}[0-9]+" \
+              | grep -oE '[0-9]+$' | sort -un || true)
+            [ -n "$issues" ] || continue
+
+            blocking=''
+            for issue in $issues; do
+              info=$(gh api "repos/${REPO}/issues/${issue}" 2>/dev/null) || {
+                echo "PR #${number}: could not read #${issue}; skipping it."
+                continue
+              }
+              # Skip pull requests that were referenced as if they were issues.
+              if [ "$(jq -r 'has("pull_request")' <<< "$info")" = "true" ]; then
+                continue
+              fi
+              gated=$(jq -r '[.labels[].name | ascii_downcase] | any(. == "good first issue" or . == "help wanted")' <<< "$info")
+              assigned=$(jq -r --arg a "$author" '[.assignees[].login | ascii_downcase] | any(. == ($a | ascii_downcase))' <<< "$info")
+              echo "PR #${number} -> #${issue}: gated=${gated} author_assigned=${assigned}"
+              if [ "$gated" = "true" ] && [ "$assigned" != "true" ]; then
+                blocking="${blocking} #${issue}"
+              fi
+            done
+            [ -n "$blocking" ] || continue
+
+            blocking=${blocking# }
+
+            # Only the bot's own comments count, so an author cannot copy the
+            # marker to dodge the gate.
+            # If the gate already commented, either a maintainer reopened the
+            # PR on purpose (leave it alone) or an earlier close failed (retry
+            # the close without a second comment). If this lookup fails, skip
+            # the PR; the next run retries it.
+            if ! comments=$(gh api --paginate "repos/${REPO}/issues/${number}/comments?per_page=100" \
+              --jq '.[] | select(.user.login == "github-actions[bot]") | .body'); then
+              echo "::warning::Could not read comments on PR #${number}; will retry on the next run."
+              continue
+            fi
+            if grep -qF "$marker" <<< "$comments"; then
+              if ! events=$(gh api --paginate "repos/${REPO}/issues/${number}/events?per_page=100" \
+                --jq '.[] | select(.event == "reopened") | .actor.login'); then
+                echo "::warning::Could not read events on PR #${number}; will retry on the next run."
+                continue
+              fi
+              # Only a reopen by someone other than the author counts as a maintainer's decision.
+              if [ "$(grep -vxF -e "$author" <<< "$events" | grep -c . || true)" -gt 0 ]; then
+                echo "PR #${number}: reopened after a gate closure; leaving it to maintainers."
+              else
+                echo "PR #${number}: gate comment present but PR still open; retrying the close."
+                gh api -X PATCH "repos/${REPO}/pulls/${number}" -f state=closed > /dev/null \
+                  || echo "::warning::Could not close PR #${number}; will retry on the next run."
+              fi
+              continue
+            fi
+
+            echo "Closing PR #${number}: @${author} is not assigned to ${blocking}."
+            body=$(cat <<MSG
+          ${marker}
+          Thank you for your interest in contributing to Awkward Array, @${author}!
+
+          This pull request links ${blocking}, which is labeled \`good first issue\` or \`help wanted\`. Issues with these labels require **prior assignment** before a pull request is opened, so we are closing this one automatically.
+
+          To work on it, please comment on the issue with your diagnosis of the root cause and your planned approach, and wait for a maintainer to assign the issue to you. Each contributor may hold at most one active assigned issue at a time. Once you are assigned, comment here and we will reopen this pull request, or open a new one.
+
+          See [Before opening a pull request](https://github.com/${REPO}/blob/main/CONTRIBUTING.md#before-opening-a-pull-request) in CONTRIBUTING.md for the full policy.
+          MSG
+            )
+            # A failure on one PR must not stop the sweep; the next run retries it.
+            if ! gh api -X POST "repos/${REPO}/issues/${number}/comments" -f body="$body" > /dev/null \
+              || ! gh api -X PATCH "repos/${REPO}/pulls/${number}" -f state=closed > /dev/null; then
+              echo "::warning::Could not comment on or close PR #${number}; will retry on the next run."
+            fi
+          done < "$prs"
