@@ -3,15 +3,36 @@
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Mapping
+from importlib.resources import files
 
 import awkward as ak
+from awkward._behavior import find_array_typestr
+from awkward._experimental import experimental
 from awkward._nplikes.numpy_like import NumpyMetadata
 from awkward._typing import Any, JSONMapping, JSONSerializable, Self
 from awkward._util import STDOUT, UNSET, Sentinel
 from awkward.types._awkward_datashape_parser import Lark_StandAlone, Transformer
 
 np = NumpyMetadata.instance()
+
+
+def _json_dumps(value: JSONSerializable) -> str:
+    # json.dumps writes infinities as Infinity and -Infinity, which are not
+    # JSON; 1e999 and -1e999 are JSON numbers that read back as infinities
+    if isinstance(value, float) and math.isinf(value):
+        return "1e999" if value > 0 else "-1e999"
+    elif isinstance(value, (list, tuple)):
+        return "[" + ", ".join(_json_dumps(x) for x in value) + "]"
+    elif isinstance(value, dict) and all(isinstance(k, str) for k in value):
+        return (
+            "{"
+            + ", ".join(json.dumps(k) + ": " + _json_dumps(v) for k, v in value.items())
+            + "}"
+        )
+    else:
+        return json.dumps(value)
 
 
 class Type:
@@ -61,20 +82,33 @@ class Type:
         else:
             return ""
 
-    def _str_parameters(self) -> str | None:
+    def _str_parameters(self, exclude: tuple[str, ...] = ()) -> str | None:
         out: list[str] = []
         if self._parameters is not None:
             for k, v in self._parameters.items():
                 if v is None:
                     continue
-                if k in self._str_parameters_exclude:
+                if k in self._str_parameters_exclude or k in exclude:
                     continue
-                out.append(json.dumps(k) + ": " + json.dumps(v))
+                out.append(json.dumps(k) + ": " + _json_dumps(v))
 
         if len(out) == 0:
             return None
         else:
             return "parameters={" + ", ".join(out) + "}"
+
+    def _str_keyword(self, keyword: str, behavior: Mapping | None) -> str:
+        """Add the parameters that a keyword such as `string` does not stand for.
+
+        A `__typestr__` from a behavior is used as it is.
+        """
+        if find_array_typestr(behavior, self._parameters) is not None:
+            return keyword
+
+        params = self._str_parameters(exclude=("__array__",))
+        if params is None:
+            return keyword
+        return f"[{keyword}, {params}]"
 
     def _repr_args(self) -> list[str]:
         out: list[str] = []
@@ -269,9 +303,8 @@ class _DataShapeTransformer(Transformer):
         return ak.types.UnionType(arguments, parameters=parameters)
 
     def list_parameters(self, args):
-        # modify recently created type object
-        args[0].parameters.update(args[1])
-        return args[0]
+        # copy, so that the constructor checks the parameters (UnknownType rejects them)
+        return args[0].copy(parameters={**args[0].parameters, **args[1]})
 
     def categorical(self, args):
         # modify recently created type object
@@ -347,3 +380,33 @@ def from_datashape(datashape, highlevel=True):
 
     else:
         return out
+
+
+@experimental
+def datashape_grammar() -> str:
+    """Return the Lark grammar that type strings follow.
+
+    This is the grammar from which the parser in #ak.types.from_datashape is
+    generated, as text in the [Lark](https://github.com/lark-parser/lark)
+    grammar format. Tools can build their own parser from it, or generate
+    type strings from it, such as with `hypothesis.extra.lark.from_lark`.
+    The grammar describes the syntax only: #ak.types.from_datashape still
+    rejects some strings that it accepts, such as
+    `[unknown, parameters={"x": 1}]`, because #ak.types.UnknownType cannot
+    have parameters.
+
+    Returns:
+        The grammar text.
+
+    Examples:
+        >>> import lark
+        >>> parser = lark.Lark(ak.types.datashape_grammar(), parser="lalr")
+        >>> tree = parser.parse("var * int64")
+        >>> str(tree.data)
+        'start'
+    """
+    return (
+        files("awkward.types")
+        .joinpath("_awkward_datashape_grammar.g")
+        .read_text(encoding="utf-8")
+    )

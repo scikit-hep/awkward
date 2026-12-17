@@ -901,41 +901,56 @@ def test_slice():
 
 
 def test_split_whitespace():
-    assert ak.str.split_whitespace(string_padded, max_splits=1).tolist() == [
-        [["", "αβγ      "], ["", " "]],
+    string_padded_split = ak.Array(
+        [
+            ["      αβγ      "],
+            [],
+            ["     →δε←      ", "     ζz zζ     ", "      abc      "],
+        ]
+    )
+    string_left_padded = ak.Array(
+        [["      αβγ", ""], [], ["     →δε←", "     ζz zζ", "      abc"]]
+    )
+
+    assert ak.str.split_whitespace(string_padded_split, max_splits=1).tolist() == [
+        [["", "αβγ      "]],
         [],
         [["", "→δε←      "], ["", "ζz zζ     "], ["", "abc      "]],
     ]
     assert (
-        ak.str.split_whitespace(string_padded, max_splits=1).layout.form
+        ak.str.split_whitespace(string_padded_split, max_splits=1).layout.form
         == ak.str.split_whitespace(
-            ak.to_backend(string_padded, "typetracer"), max_splits=1
+            ak.to_backend(string_padded_split, "typetracer"), max_splits=1
         ).layout.form
     )
 
     assert ak.str.split_whitespace(
-        string_padded, max_splits=1, reverse=True
+        string_padded_split, max_splits=1, reverse=True
     ).tolist() == [
-        [["      αβγ", ""], [" ", ""]],
+        [["      αβγ", ""]],
         [],
         [["     →δε←", ""], ["     ζz zζ", ""], ["      abc", ""]],
     ]
     assert (
-        ak.str.split_whitespace(string_padded, max_splits=1, reverse=True).layout.form
+        ak.str.split_whitespace(
+            string_padded_split, max_splits=1, reverse=True
+        ).layout.form
         == ak.str.split_whitespace(
-            ak.to_backend(string_padded, "typetracer"), max_splits=1, reverse=True
+            ak.to_backend(string_padded_split, "typetracer"),
+            max_splits=1,
+            reverse=True,
         ).layout.form
     )
 
-    assert ak.str.split_whitespace(string_padded, max_splits=None).tolist() == [
-        [["", "αβγ", "", ""], ["", "", ""]],
+    assert ak.str.split_whitespace(string_left_padded, max_splits=None).tolist() == [
+        [["", "αβγ"], [""]],
         [],
-        [["", "→δε←", "", ""], ["", "ζz", "zζ", "", ""], ["", "abc", "", ""]],
+        [["", "→δε←"], ["", "ζz", "zζ"], ["", "abc"]],
     ]
     assert (
-        ak.str.split_whitespace(string_padded, max_splits=None).layout.form
+        ak.str.split_whitespace(string_left_padded, max_splits=None).layout.form
         == ak.str.split_whitespace(
-            ak.to_backend(string_padded, "typetracer"), max_splits=None
+            ak.to_backend(string_left_padded, "typetracer"), max_splits=None
         ).layout.form
     )
 

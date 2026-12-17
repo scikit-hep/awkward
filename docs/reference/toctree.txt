@@ -163,6 +163,9 @@
 
     generated/ak.sort
     generated/ak.argsort
+    generated/ak.top_k
+    generated/ak.top_k_values
+    generated/ak.top_k_indices
 
 .. toctree::
     :caption: Missing value handling
@@ -369,6 +372,7 @@
     generated/ak.types.UnionType
     generated/ak.types.UnknownType
     generated/ak.types.from_datashape
+    generated/ak.types.datashape_grammar
     generated/ak.types.is_primitive
     generated/ak.types.primitive_to_dtype
     generated/ak.types.dtype_to_primitive
