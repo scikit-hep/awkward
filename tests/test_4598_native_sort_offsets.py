@@ -29,6 +29,8 @@ def compute(monkeypatch):
             return np.asarray(self)
 
     class HostCupy:
+        cuda = SimpleNamespace(get_current_stream=lambda: SimpleNamespace(ptr=123))
+
         def __getattr__(self, name):
             return getattr(np, name)
 
@@ -67,6 +69,7 @@ def compute(monkeypatch):
     cc.SortOrder = SimpleNamespace(ASCENDING=True, DESCENDING=False)
 
     def sort(**kwargs):
+        assert kwargs["stream"].__cuda_stream__() == (0, 123)
         launches.append(kwargs)
         keys = kwargs["d_in_keys"]
         values = kwargs["d_in_values"]
