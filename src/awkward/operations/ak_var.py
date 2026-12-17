@@ -40,6 +40,21 @@ def _has_complex_leaf(layout) -> bool:
     return found
 
 
+def _has_string(layout) -> bool:
+    """True if any node is a string or bytestring."""
+    found = False
+
+    def action(node, **kwargs):
+        nonlocal found
+        if node.parameter("__array__") in ("string", "bytestring"):
+            found = True
+            return node
+        return None
+
+    ak._do.recursively_apply(layout, action, return_array=False)
+    return found
+
+
 @high_level_function()
 def var(
     x,
@@ -299,9 +314,14 @@ def _impl(x, weight, ddof, axis, keepdims, mask_identity, highlevel, behavior, a
             if axis is None:
                 # axis=None collapses to a scalar mean; subtract the scalar so
                 # centring hits the flat content instead of a slow ragged
-                # broadcast. (Empty -> None mean -> one-pass.)
-                m_scalar = xmean[(0,) * xmean.ndim]
-                dev = None if m_scalar is None else (x - m_scalar)
+                # broadcast. (Empty -> None mean -> one-pass.) Strings are not
+                # flattened at axis=None: the mean has one value per character
+                # position, not a scalar, so strings use the one-pass form.
+                if _has_string(x.layout):
+                    dev = None
+                else:
+                    m_scalar = xmean[(0,) * xmean.ndim]
+                    dev = None if m_scalar is None else (x - m_scalar)
             else:
                 try:
                     dev = x - xmean
