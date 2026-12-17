@@ -113,11 +113,15 @@ def kernels():
         "queries": queries,
         "retained_builds": retained_builds,
         "np": np,
+        "intrinsic": lambda f: f,
         "gpu_struct": gpu_struct,
         "TransformIterator": TransformIterator,
         "OpKind": SimpleNamespace(PLUS="sum", MAXIMUM="max"),
         "CountingIterator": lambda x: x,
         "DiscardIterator": lambda: None,
+        "unary_transform": transform,
+        "inclusive_scan": scan,
+        "reduce_into": reduce,
         "_load_i64": lambda address, i: pointers[address][i],
     }
     exec(compile(tree, str(source), "exec"), namespace)
