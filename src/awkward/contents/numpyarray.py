@@ -1447,6 +1447,23 @@ class NumpyArray(NumpyMeta, Content):
             )
         (nparray,) = maybe_materialize(self._raw(numpy))
 
+        if nparray.dtype.kind in "mM":
+            unit, count = np.datetime_data(nparray.dtype)
+            if count != 1:
+                # Arrow units have no multiplier (e.g. "2us"): convert to
+                # the base unit, which keeps the values. NumPy < 2.5 wraps
+                # values that overflow in the conversion, so check them here.
+                base = np.dtype(f"{nparray.dtype.kind}8[{unit}]")
+                ints = nparray.view(np.int64)
+                limit = np.iinfo(np.int64).max // count
+                nat = np.iinfo(np.int64).min
+                if ((ints > limit) | ((ints < -limit) & (ints != nat))).any():
+                    raise OverflowError(
+                        f"cannot convert {nparray.dtype} to {base} for Arrow: "
+                        "values do not fit in int64"
+                    )
+                nparray = nparray.astype(base)
+
         if (
             np.issubdtype(nparray.dtype, np.datetime64)
             and nparray.dtype.name == "datetime64[D]"

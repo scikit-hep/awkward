@@ -62,6 +62,10 @@ def feather_dtype(dtype: np.dtype) -> bool:
         # pyarrow has no extended-precision floats, which exist on some
         # platforms (e.g. float128 on Linux)
         return False
+    if dtype.kind in "mM" and np.datetime_data(dtype)[1] != 1:
+        # Arrow units have no multiplier: `to_arrow` converts e.g. "2us"
+        # to "us", which keeps the values but not the type
+        return False
     if dtype.kind == "M":
         # units coarser than "s" are unsupported, except "D", whose values
         # `to_arrow` corrupts (int64 buffer reinterpreted as date32, #4219)

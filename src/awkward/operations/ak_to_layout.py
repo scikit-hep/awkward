@@ -227,10 +227,6 @@ def _impl(
         )
     elif ak._util.in_module(obj, "pyarrow"):
         return ak.operations.from_arrow(obj, highlevel=False)
-    elif hasattr(obj, "__dlpack__") and hasattr(obj, "__dlpack_device__"):
-        return ak.operations.from_dlpack(
-            obj, highlevel=False, primitive_policy=primitive_policy
-        )
     # Typed scalars
     elif isinstance(obj, np.generic):
         promoted_layout = ak.operations.from_numpy(
@@ -242,6 +238,10 @@ def _impl(
         )
         return _handle_array_like(
             obj, promoted_layout, primitive_policy=primitive_policy
+        )
+    elif hasattr(obj, "__dlpack__") and hasattr(obj, "__dlpack_device__"):
+        return ak.operations.from_dlpack(
+            obj, highlevel=False, primitive_policy=primitive_policy
         )
     # Scalars
     elif isinstance(obj, (str, bytes)):

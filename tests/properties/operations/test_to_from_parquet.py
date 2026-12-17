@@ -40,6 +40,10 @@ def parquet_dtype(dtype: np.dtype) -> bool:
         # pyarrow cannot write extended-precision floats, which exist on
         # some platforms (e.g. float128 on Linux)
         return False
+    if dtype.kind in "mM" and np.datetime_data(dtype)[1] != 1:
+        # Arrow units have no multiplier: `to_arrow` converts e.g. "2us"
+        # to "us", which keeps the values but not the type
+        return False
     if dtype.kind == "M":
         # Only "ns" roundtrips: coarser units are unsupported or coerced
         # ("s" -> "ms"; "D" corrupts values, #4219), and out-of-range
