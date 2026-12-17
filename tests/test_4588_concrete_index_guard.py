@@ -2,6 +2,7 @@
 
 import copy
 import pickle
+import sys
 
 import numpy as np
 import pytest
@@ -184,4 +185,58 @@ def test_numba_rejects_failed_guard_before_execution():
         ):
             write_first(array, output)
     np.testing.assert_array_equal(output, [-123])
+    assert calls == [1]
+
+
+@pytest.mark.parametrize("dtype", [np.int8, np.uint8, np.int32, np.uint32, np.int64])
+def test_valid_guard_repr_mutation_and_dlpack(dtype):
+    calls = []
+    output = np.array([2, 0, 1], dtype=dtype)
+    index = guard_index(
+        ak.index.Index(output), PendingValidation(lambda: calls.append(1))
+    )
+    assert "??" not in repr(index)
+    assert calls == [1]
+    index[1] = 2
+    np.testing.assert_array_equal(output, [2, 2, 1])
+    exported = np.from_dlpack(index)
+    np.testing.assert_array_equal(exported, output)
+    assert exported.dtype == np.dtype(dtype)
+    assert np.shares_memory(exported, output)
+    assert calls == [1]
+
+
+@pytest.mark.skipif(sys.platform == "emscripten", reason="requires threads")
+def test_waiting_consumer_reuses_completed_validation():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event, RLock
+
+    started, waiting = Event(), Event()
+    lock = RLock()
+    calls = []
+
+    class ObservedLock:
+        def __enter__(self):
+            if started.is_set():
+                waiting.set()
+            lock.acquire()
+
+        def __exit__(self, *args):
+            lock.release()
+
+    def validate():
+        calls.append(1)
+        started.set()
+        assert waiting.wait(timeout=10)
+
+    validation = PendingValidation(validate)
+    validation._lock = ObservedLock()
+    index = guard_index(ak.index.Index64(np.array([2, 0, 1])), validation)
+    alias = index[1:]
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first = executor.submit(lambda: index.data)
+        assert started.wait(timeout=10)
+        second = executor.submit(lambda: alias.data)
+        np.testing.assert_array_equal(first.result(timeout=10), [2, 0, 1])
+        np.testing.assert_array_equal(second.result(timeout=10), [0, 1])
     assert calls == [1]

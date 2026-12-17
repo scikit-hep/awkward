@@ -309,9 +309,9 @@ def _synchronize_cuda(stream):
     if stream is None:
         stream = cupy.cuda.get_current_stream()
 
-    stream.synchronize()
     batch = cuda_streamptr_to_contexts.get(stream.ptr)
     if batch is None or not batch[1]:
+        stream.synchronize()
         # Still fence raw CuPy work, but an empty invocation queue has no
         # status to transfer or error word to reallocate/reset.
         return
@@ -319,6 +319,46 @@ def _synchronize_cuda(stream):
     # Only legacy kernels can write the shared error word. A compute-only
     # batch leaves it untouched, so retain it without another allocation/read.
     has_legacy = any(invocation.legacy for invocation in contexts)
+    prefetched = None
+    transfer_error = None
+    # Compute invocations without deferred status can precede the guarded
+    # producer (for example numnull/carry in drop_none). Their work is covered
+    # by the same stream copy. Stop at an aborted call: its status is unsafe.
+    first = next(
+        (
+            invocation
+            for invocation in contexts
+            if invocation.aborted or invocation.deferred_statuses
+        ),
+        None,
+    )
+    mixed_status = (
+        has_legacy
+        and any(
+            not invocation.legacy and invocation.deferred_statuses
+            for invocation in contexts
+        )
+        and not any(invocation.aborted for invocation in contexts)
+    )
+    if mixed_status or (not has_legacy and first is not None and not first.aborted):
+        # A blocking status copy on the producer stream already fences all
+        # preceding work, including writes to the published output. Reuse that
+        # required read instead of synchronizing immediately before it.
+        # Mixed legacy/compute batches must read the shared error word too.
+        # Its blocking copy provides the same fence without moving any decoder
+        # ahead of an earlier invocation in the batch.
+        status = batch[0] if mixed_status else first.deferred_statuses[0][0]
+        try:
+            prefetched = (status, status.get(stream=stream).tolist())
+        except Exception as error:
+            # A failed copy may not have completed the stream. Keep the queue
+            # and scratch attached until this fallback fence succeeds.
+            stream.synchronize()
+            transfer_error = _copy_error(error)
+    else:
+        # Aborted calls may have uninitialized status. Pure legacy and
+        # empty-status batches also retain their explicit producer fence.
+        stream.synchronize()
     if has_legacy:
         with stream:
             error_word = cupy.array(NO_ERROR)
@@ -326,11 +366,15 @@ def _synchronize_cuda(stream):
         error_word = batch[0]
     # Detach only after the fence; scratch remains owned until results resolve.
     cuda_streamptr_to_contexts[stream.ptr] = (error_word, [])
-    first_error = None
+    first_error = transfer_error
     try:
-        invocation_index = (
-            batch[0].get(stream=stream).tolist() if has_legacy else NO_ERROR
-        )
+        if mixed_status:
+            invocation_index = NO_ERROR if transfer_error else prefetched[1]
+            prefetched = None
+        else:
+            invocation_index = (
+                batch[0].get(stream=stream).tolist() if has_legacy else NO_ERROR
+            )
         legacy_index = (
             None
             if invocation_index == NO_ERROR
@@ -344,7 +388,12 @@ def _synchronize_cuda(stream):
                     for status, decode, _keepalive in (
                         () if invocation.aborted else invocation.deferred_statuses
                     ):
-                        decoded = decode(status.get(stream=stream).tolist())
+                        if prefetched is not None and status is prefetched[0]:
+                            host_status = prefetched[1]
+                            prefetched = None
+                        else:
+                            host_status = status.get(stream=stream).tolist()
+                        decoded = decode(host_status)
                         owns_error = isinstance(decoded, _OwnedError)
                         error = decoded.error if owns_error else decoded
                         if error is not None:
