@@ -276,8 +276,9 @@ def test_drop_boundary_preserves_synchronous_fallback(invalid):
 
 @pytest.mark.parametrize("invalid", [False, True])
 @pytest.mark.parametrize("external_drain", [False, True])
+@pytest.mark.parametrize("preceding_status_free", [False, True])
 def test_compute_status_copy_fences_on_producer_once(
-    monkeypatch, invalid, external_drain
+    monkeypatch, invalid, external_drain, preceding_status_free
 ):
     from tests.test_4484_cuda_deferred_status import Status, Stream
 
@@ -326,7 +327,9 @@ def test_compute_status_copy_fences_on_producer_once(
         )
     finally:
         cuda._active_invocation.reset(token)
-    cuda.cuda_streamptr_to_contexts[producer.ptr] = (None, [invocation])
+    preceding = cuda.Invocation("carry", None, legacy=False)
+    contexts = [preceding, invocation] if preceding_status_free else [invocation]
+    cuda.cuda_streamptr_to_contexts[producer.ptr] = (None, contexts)
     guarded = boundary.guard_index(ak.index.Index64(np.array([0, 1])), record)
     alias = guarded[:]
     if external_drain:
@@ -449,3 +452,25 @@ def test_prefetched_error_cancels_later_compute_output(monkeypatch):
         assert invocation.deferred_statuses == []
         assert invocation.completion._error.__traceback__ is None
     assert [status.reads for status in statuses] == [1, 0]
+
+
+def test_aborted_compute_before_status_keeps_explicit_fence(monkeypatch):
+    from tests.test_4484_cuda_deferred_status import Status, Stream
+
+    events = []
+    stream = Stream(123)
+    stream.synchronize = lambda: events.append("fence")
+    aborted = cuda.Invocation("aborted", None, legacy=False)
+    aborted.aborted = True
+    later = cuda.Invocation("drop", None, legacy=False)
+    status = Status([0])
+    later.deferred_statuses.append((status, lambda value: None, ()))
+    monkeypatch.setattr(cuda, "cupy", SimpleNamespace())
+    monkeypatch.setattr(
+        cuda, "cuda_streamptr_to_contexts", {stream.ptr: (None, [aborted, later])}
+    )
+    cuda.synchronize_cuda(stream)
+    assert events == ["fence"]
+    assert status.reads == 1
+    assert isinstance(aborted.completion._error, RuntimeError)
+    assert later.completion._resolved

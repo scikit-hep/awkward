@@ -135,7 +135,10 @@ def test_drop_offsets_validate_on_producer_and_restore_consumer(invalid):
 
 
 @pytest.mark.parametrize("invalid", [False, True])
-def test_blocking_status_copy_replaces_explicit_producer_fence(invalid):
+@pytest.mark.parametrize("preceding_status_free", [False, True])
+def test_blocking_status_copy_replaces_explicit_producer_fence(
+    invalid, preceding_status_free
+):
     # Exercise a real blocking CuPy copy while rejecting a separate explicit
     # fence. The status copy must cover work queued after the status write too.
     with cp.cuda.Stream(non_blocking=True) as producer:
@@ -175,7 +178,9 @@ def test_blocking_status_copy_replaces_explicit_producer_fence(invalid):
             )
         finally:
             cuda._active_invocation.reset(token)
-        cuda.cuda_streamptr_to_contexts[producer.ptr] = (error_word, [invocation])
+        preceding = cuda.Invocation("carry", None, legacy=False)
+        contexts = [preceding, invocation] if preceding_status_free else [invocation]
+        cuda.cuda_streamptr_to_contexts[producer.ptr] = (error_word, contexts)
         for _ in range(2):
             if invalid:
                 with pytest.raises(ValueError, match="invalid offsets"):

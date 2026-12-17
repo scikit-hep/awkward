@@ -321,8 +321,18 @@ def _synchronize_cuda(stream):
     has_legacy = any(invocation.legacy for invocation in contexts)
     prefetched = None
     transfer_error = None
-    first = contexts[0]
-    if not has_legacy and not first.aborted and first.deferred_statuses:
+    # Compute invocations without deferred status can precede the guarded
+    # producer (for example numnull/carry in drop_none). Their work is covered
+    # by the same stream copy. Stop at an aborted call: its status is unsafe.
+    first = next(
+        (
+            invocation
+            for invocation in contexts
+            if invocation.aborted or invocation.deferred_statuses
+        ),
+        None,
+    )
+    if not has_legacy and first is not None and not first.aborted:
         # A blocking status copy on the producer stream already fences all
         # preceding work, including writes to the published output. Reuse that
         # required read instead of synchronizing immediately before it.
