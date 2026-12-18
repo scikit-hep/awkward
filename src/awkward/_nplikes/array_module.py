@@ -21,7 +21,6 @@ from awkward._nplikes.virtual import VirtualNDArray
 from awkward._typing import (
     TYPE_CHECKING,
     Any,
-    DType,
     Final,
     Literal,
     NominalMeta,
@@ -294,17 +293,6 @@ class ArrayModuleNumpyLike(NumpyLike[ArrayLikeT], metaclass=NominalMeta):
             return self._apply_ufunc_nep_50(ufunc, method, args, kwargs)
         else:
             return self._apply_ufunc_legacy(ufunc, method, args, kwargs)
-
-    def _get_nep_50_dtype(
-        self, obj: Any
-    ) -> DType | type[int] | type[complex] | type[float]:
-        if hasattr(obj, "dtype"):
-            return obj.dtype
-        elif isinstance(obj, bool):
-            return np.dtype(np.bool_)
-        else:
-            assert isinstance(obj, (int, complex, float))
-            return type(obj)
 
     # Does NumPy support value-less ufunc resolution?
     def _apply_ufunc_nep_50(
