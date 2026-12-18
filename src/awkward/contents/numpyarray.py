@@ -906,6 +906,16 @@ class NumpyArray(NumpyMeta, Content):
 
             return ak._do.recursively_apply(out, _restore, return_array=True)
 
+        elif negaxis is None and self._data.dtype.kind == "c":
+            # No awkward_sort kernel for complex64/complex128 (reached e.g. by
+            # ak.validity_error on categorical complex content); unique_values
+            # does not need sorted input.
+            return NumpyArray(
+                self._backend.nplike.unique_values(self.to_contiguous()._data),
+                parameters=None,
+                backend=self._backend,
+            )
+
         elif negaxis is None:
             contiguous_self = self.to_contiguous()
 
@@ -1159,8 +1169,8 @@ class NumpyArray(NumpyMeta, Content):
                 nplike = self._backend.nplike
                 # Cast `counts` to np.intp because np.repeat enforces the
                 # 'safe' casting rule on its `repeats` parameter, and on
-                # platforms where np.intp is int32 (Windows 64-bit numpy <2.0,
-                # 32-bit numpy 2.x) an int64 counts array would raise
+                # platforms where np.intp is int32 (32-bit platforms) an int64
+                # counts array would raise
                 # "Cannot cast array data from dtype('int64') to dtype('int32')
                 # according to the rule 'safe'".
                 counts = offsets.data[1:] - offsets.data[:-1]

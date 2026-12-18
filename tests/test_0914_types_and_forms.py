@@ -1,6 +1,8 @@
 # BSD 3-Clause License; see https://github.com/scikit-hep/awkward/blob/main/LICENSE
 
 
+import sys
+
 import numpy as np
 import pytest
 
@@ -36,7 +38,7 @@ def test_UnknownType():
 
 
 @pytest.mark.skipif(
-    ak._util.win,
+    sys.platform == "win32",
     reason="NumPy does not have float16, float128, and complex256 -- on Windows",
 )
 def test_NumpyType():
@@ -987,7 +989,7 @@ def test_OptionType():
                 ak.types.unknowntype.UnknownType(), parameters={"__categorical__": True}
             )
         )
-        == "?categorical[type=unknown]"
+        == "categorical[type=?unknown]"
     )
     assert (
         str(
@@ -996,7 +998,7 @@ def test_OptionType():
                 parameters={"__categorical__": True},
             )
         )
-        == "option[categorical[type=var * unknown]]"
+        == "categorical[type=option[var * unknown]]"
     )
     assert (
         str(
@@ -1007,7 +1009,7 @@ def test_OptionType():
                 parameters={"__categorical__": True},
             )
         )
-        == "option[categorical[type=10 * unknown]]"
+        == "categorical[type=option[10 * unknown]]"
     )
     assert (
         str(
@@ -1016,7 +1018,7 @@ def test_OptionType():
                 parameters={"x": 123, "__categorical__": True},
             )
         )
-        == 'option[categorical[type=unknown], parameters={"x": 123}]'
+        == 'categorical[type=option[unknown, parameters={"x": 123}]]'
     )
     assert (
         str(
@@ -1025,7 +1027,7 @@ def test_OptionType():
                 parameters={"x": 123, "__categorical__": True},
             )
         )
-        == 'option[categorical[type=var * unknown], parameters={"x": 123}]'
+        == 'categorical[type=option[var * unknown, parameters={"x": 123}]]'
     )
     assert (
         str(
@@ -1036,7 +1038,7 @@ def test_OptionType():
                 parameters={"x": 123, "__categorical__": True},
             )
         )
-        == 'option[categorical[type=10 * unknown], parameters={"x": 123}]'
+        == 'categorical[type=option[10 * unknown, parameters={"x": 123}]]'
     )
 
     assert (
@@ -1216,7 +1218,7 @@ def test_EmptyForm():
 
 
 @pytest.mark.skipif(
-    ak._util.win,
+    sys.platform == "win32",
     reason="NumPy does not have float16, float128, and complex256 -- on Windows",
 )
 def test_NumpyForm():
