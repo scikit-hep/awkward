@@ -426,16 +426,43 @@ def _string_order(stringdata, stringstarts, stringstops, run_starts, length, asc
     if length == 0:
         return order
 
+    prefixes = cp.empty(length, dtype=cp.uint64)
+
+    def prefix(i):
+        start = stringstarts[i]
+        size = min(stringstops[i] - start, 8)
+        value = np.uint64(0)
+        for j in range(8):
+            value = value << np.uint64(8)
+            if j < size:
+                value = value | np.uint64(stringdata[start + j])
+        return value
+
+    unary_transform(
+        d_in=CountingIterator(np.int64(0)),
+        d_out=prefixes,
+        op=prefix,
+        num_items=length,
+    )
+
     def less(left, right):
         # Group runs by position, not parent value: a parent may reappear later.
         if run_starts[left] != run_starts[right]:
             return np.int8(run_starts[left] < run_starts[right])
+        if prefixes[left] != prefixes[right]:
+            return np.int8(
+                prefixes[left] < prefixes[right]
+                if ascending
+                else prefixes[left] > prefixes[right]
+            )
         left_start = stringstarts[left]
         right_start = stringstarts[right]
         left_length = stringstops[left] - left_start
         right_length = stringstops[right] - right_start
         common = min(left_length, right_length)
-        i = 0
+        # Zero padding can tie a short string with a longer NUL suffix.
+        # Length comparison below resolves these ties without reading padding.
+        i = 8
         while i < common:
             a = stringdata[left_start + i]
             b = stringdata[right_start + i]
@@ -512,22 +539,29 @@ def awkward_NumpyArray_sort_asstrings_uint8(
         num_items=length,
     )
 
-    def copy_string(i):
-        source = order[i]
-        start = starts[source]
-        stop = stops[source]
-        destination = outoffsets[i]
-        j = start
-        while j < stop:
-            toptr[destination + j - start] = fromptr[j]
-            j += 1
+    def copy_byte(i):
+        # Launch over capacity to avoid transferring the byte count to the host.
+        # Keep unused output capacity untouched.
+        if i < outoffsets[length]:
+            low = 0
+            high = length + 1
+            while low < high:
+                middle = (low + high) // 2
+                if outoffsets[middle] <= i:
+                    low = middle + 1
+                else:
+                    high = middle
+            # upper_bound skips repeated offsets from empty strings.
+            string = low - 1
+            source = starts[order[string]] + i - outoffsets[string]
+            toptr[i] = fromptr[source]
         return np.int8(0)
 
     unary_transform(
         d_in=CountingIterator(np.int64(0)),
         d_out=DiscardIterator(),
-        op=copy_string,
-        num_items=length,
+        op=copy_byte,
+        num_items=toptr.size,
     )
 
 
