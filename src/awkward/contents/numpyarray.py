@@ -65,8 +65,10 @@ def _kernel_unsupported_cast(dtype):
     -> ``float64`` and ``complex256``/``clongdouble`` -> ``complex128`` (these
     lose precision, so callers use original values for extended-precision
     reductions and uniqueness, and correct sort-key collisions). Detected by kind and
-    itemsize so it is platform-independent (on systems where ``longdouble`` is
-    ``float64`` there is nothing wider than 8 bytes, so nothing is remapped).
+    itemsize so it is platform-independent. Where ``longdouble`` is 8 bytes
+    (Windows, macOS arm64) it is not remapped, but the 16-byte ``clongdouble``
+    is: it has the layout of ``complex128`` but is a distinct type without
+    compiled kernels, so it maps to ``complex128`` without loss.
     """
     if dtype.kind == "f":
         if dtype.itemsize == 2:  # float16
@@ -75,6 +77,10 @@ def _kernel_unsupported_cast(dtype):
             return np.dtype(np.float64)
     elif dtype.kind == "c":
         if dtype.itemsize > 16:  # complex256 / clongdouble
+            return np.dtype(np.complex128)
+        if dtype.itemsize == 16 and dtype.type is not np.complex128:
+            # clongdouble where it is 16 bytes (Windows, macOS arm64): the same
+            # layout as complex128, but a distinct type without compiled kernels.
             return np.dtype(np.complex128)
     return None
 
@@ -175,6 +181,11 @@ def _reduce_extended(reducer, array, offsets, starts, shifts, outlength):
             result = _numpy.full(outlength, identity, dtype=data.dtype)
             found = positions >= 0
             result[found] = data[positions[found]]
+            if reducer.initial is not None:
+                combine = _numpy.minimum if name == "min" else _numpy.maximum
+                result = combine(
+                    result, _numpy.asarray(reducer.initial, dtype=data.dtype)
+                )
             return NumpyArray(result, backend=backend)
 
         uniq, inverse = _numpy.unique(data, return_inverse=True)

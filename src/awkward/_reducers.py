@@ -919,7 +919,6 @@ class Min(KernelReducer):
                     outlength,
                 )
             )
-            return ak.contents.NumpyArray(result, backend=array.backend)
         else:
             kernel_array_data = array.data.view(self._dtype_for_kernel(array.dtype))
             result = array.backend.nplike.empty(
@@ -958,9 +957,13 @@ class Min(KernelReducer):
                         self._identity_for(result.dtype),
                     )
                 )
-            return ak.contents.NumpyArray(
-                result.view(array.dtype), backend=array.backend
+        result = result.view(array.dtype)
+        if self._initial is not None and array.dtype.kind in "bc":
+            result = array.backend.nplike.minimum(
+                result,
+                array.backend.nplike.asarray([self._initial], dtype=array.dtype),
             )
+        return ak.contents.NumpyArray(result, backend=array.backend)
 
 
 class AxisNoneMin(Min):
@@ -1057,7 +1060,6 @@ class Max(KernelReducer):
                     outlength,
                 )
             )
-            return ak.contents.NumpyArray(result, backend=array.backend)
         else:
             kernel_array_data = array.data.view(self._dtype_for_kernel(array.dtype))
             result = array.backend.nplike.empty(
@@ -1096,9 +1098,13 @@ class Max(KernelReducer):
                         self._identity_for(result.dtype),
                     )
                 )
-            return ak.contents.NumpyArray(
-                result.view(array.dtype), backend=array.backend
+        result = result.view(array.dtype)
+        if self._initial is not None and array.dtype.kind in "bc":
+            result = array.backend.nplike.maximum(
+                result,
+                array.backend.nplike.asarray([self._initial], dtype=array.dtype),
             )
+        return ak.contents.NumpyArray(result, backend=array.backend)
 
 
 class AxisNoneMax(Max):
