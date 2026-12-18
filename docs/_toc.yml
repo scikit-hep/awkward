@@ -170,6 +170,6 @@ subtrees:
                 subtrees:
                   - entries:
                       - file: user-guide/how-to-specialize-differentiate-jax
-                        title: "Differentiation using JAX"
+                        title: "Interoperating with JAX"
 
       - file: reference/index

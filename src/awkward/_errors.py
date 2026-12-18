@@ -12,6 +12,7 @@ from itertools import islice
 
 import numpy
 
+from awkward._connect.jax import is_jax_array
 from awkward._nplikes.numpy_like import NumpyMetadata
 from awkward._typing import Any, ParamSpec, TypeVar
 
@@ -161,6 +162,17 @@ class ErrorContext:
                     last = valuestr[: last - 3].rfind("...") + 3
                 valuestr = valuestr[:last]
 
+            if len(valuestr) > width:
+                valuestr = valuestr[: width - 3] + "..."
+
+        elif is_jax_array(value):
+            # Conversions still accept JAX arrays/tracers, but they are no
+            # longer nplikes. Do not iterate, transfer, or take len() of a
+            # zero-dimensional array while decorating a conversion error.
+            valuestr = (
+                f"{type(value).__name__}(shape={getattr(value, 'shape', None)}, "
+                f"dtype={getattr(value, 'dtype', None)})"
+            )
             if len(valuestr) > width:
                 valuestr = valuestr[: width - 3] + "..."
 

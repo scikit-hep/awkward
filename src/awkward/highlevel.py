@@ -181,10 +181,10 @@ class Array(NDArrayOperatorsMixin, Iterable, Sized):
         with_name (None or str): Gives tuples and records a name that can be
             used to override their behavior (see below).
         check_valid (bool): If True, verify that the #layout is valid.
-        backend (None, `"cpu"`, `"jax"`, `"cuda"`): If `"cpu"`, the Array will be placed in
+        backend (None, `"cpu"`, `"cuda"`): If `"cpu"`, the Array will be placed in
             main memory for use with other `"cpu"` Arrays and Records; if `"cuda"`,
-            the Array will be placed in GPU global memory using CUDA; if `"jax"`, the structure
-            is copied to the CPU for use with JAX. if None, the `data` are left untouched.
+            the Array will be placed in GPU global memory using CUDA. If None,
+            the `data` are left untouched.
 
     High-level array that can contain data of any type.
 
@@ -296,13 +296,9 @@ class Array(NDArrayOperatorsMixin, Iterable, Sized):
     JAX
     ********
 
-    Derivatives of a calculation on an #ak.Array (s) can be calculated with
-    [JAX](https://github.com/google/jax#readme), but only if the array
-    functions in `ak` / `numpy` are used, not the functions in the `jax`
-    library directly (apart from e.g. `jax.grad`).
+    JAX arrays can be exchanged with #ak.to_jax and #ak.from_jax. Awkward
+    Arrays do not support a JAX backend or JAX automatic differentiation.
 
-    Like NumPy ufuncs, the function and its derivatives are evaluated on the
-    numeric leaves of the data structure, maintaining structure in the output.
     """
 
     # lazily built caches, reset by `_update_class`
@@ -398,8 +394,6 @@ class Array(NDArrayOperatorsMixin, Iterable, Sized):
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
         cls._plain_setattr = _has_plain_setattr(cls)
-
-        ak.jax.register_behavior_class(cls)
 
     _histogram_module_ = awkward._connect.hist
 
@@ -1926,10 +1920,10 @@ class Record(NDArrayOperatorsMixin):
         with_name (None or str): Gives the record type a name that can be
             used to override its behavior (see below).
         check_valid (bool): If True, verify that the #layout is valid.
-        backend (None, `"cpu"`, `"jax"`, `"cuda"`): If `"cpu"`, the Array will be placed in
+        backend (None, `"cpu"`, `"cuda"`): If `"cpu"`, the Array will be placed in
             main memory for use with other `"cpu"` Arrays and Records; if `"cuda"`,
-            the Array will be placed in GPU global memory using CUDA; if `"jax"`, the structure
-            is copied to the CPU for use with JAX. if None, the `data` are left untouched.
+            the Array will be placed in GPU global memory using CUDA. If None,
+            the `data` are left untouched.
 
     High-level record that can contain fields of any type.
 
@@ -2032,8 +2026,6 @@ class Record(NDArrayOperatorsMixin):
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
         cls._plain_setattr = _has_plain_setattr(cls)
-
-        ak.jax.register_behavior_class(cls)
 
     def _set_state(self, layout, behavior, attrs):
         # skip `__setattr__`'s per-name checks, see `_has_plain_setattr`
