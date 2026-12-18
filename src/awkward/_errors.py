@@ -396,9 +396,16 @@ def index_error(subarray, slicer, details: str | None = None) -> IndexError:
     if details is not None:
         message = f": {details}"
 
+    # CUDA index buffers must not be formatted by reading device values while
+    # unwinding an immediate indexing error.
+    if getattr(getattr(subarray, "backend", None), "name", None) == "cuda":
+        formatted_slice = _cuda_argument(slicer)
+    else:
+        formatted_slice = SlicingErrorContext.format_slice(slicer)
+
     # Note: returns an error for the caller to raise!
     return IndexError(
-        f"cannot slice {type(subarray).__name__} (of length {subarray.length}) with {SlicingErrorContext.format_slice(slicer)}{message}"
+        f"cannot slice {type(subarray).__name__} (of length {subarray.length}) with {formatted_slice}{message}"
     )
 
 
@@ -443,8 +450,14 @@ def _cuda_argument(value, *, depth=0):
     """Never inspect array values: formatting a CUDA array can synchronize."""
     from awkward import contents, highlevel, index, record
 
-    if isinstance(value, (highlevel.Array, highlevel.Record)):
-        return f"<{type(value).__name__} type='{value.type}'>"
+    # Full high-level types recursively visit every field and nested layout.
+    # Only capture outer metadata: no form/type construction, behavior lookup,
+    # value formatting, or references that keep device buffers alive.
+    if isinstance(value, highlevel.Array):
+        layout = value._layout
+        return f"<Array layout={type(layout).__name__} length={layout.length}>"
+    if isinstance(value, highlevel.Record):
+        return f"<Record layout={type(value._layout.array).__name__}>"
     if isinstance(value, contents.Content):
         return f"<{type(value).__name__} length={len(value)}>"
     if isinstance(value, record.Record):

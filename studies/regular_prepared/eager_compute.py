@@ -8,7 +8,7 @@ provides ``cp``, so the test does not need ``git show`` of the base commit
 (CI checkouts are shallow).
 """
 
-# ruff: noqa
+# ruff: noqa: F821  # Names are supplied by the AST-execution namespace.
 # pylint: skip-file
 
 

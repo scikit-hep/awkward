@@ -11,7 +11,7 @@ import pytest
 pytest.importorskip("lark")
 
 ROOT = Path(__file__).parents[1]
-GRAMMAR = "studies/type-parser-2/awkward_datashape_grammar.g"
+GRAMMAR = "src/awkward/types/_awkward_datashape_grammar.g"
 PARSER = "src/awkward/types/_awkward_datashape_parser.py"
 
 
