@@ -417,16 +417,23 @@ class RegularArray(RegularMeta[Content], Content):
             where = self._backend.nplike.astype(where, dtype=np.int64)
             copied = True
 
-        negative = where < 0
-        if self._backend.nplike.known_data:
-            if self._backend.nplike.any(negative):
-                if not copied:
-                    where = where.copy()
-                    copied = True
-                where[negative] += self.length
+        if self._backend.name == "cuda":
+            from awkward._connect.cuda._regular_carry_validation import validate_carry
 
-            if self._backend.nplike.any(where >= self.length):
+            where, invalid = validate_carry(where, self.length, copied)
+            if invalid:
                 raise ak._errors.index_error(self, where)
+        else:
+            negative = where < 0
+            if self._backend.nplike.known_data:
+                if self._backend.nplike.any(negative):
+                    if not copied:
+                        where = where.copy()
+                        copied = True
+                    where[negative] += self.length
+
+                if self._backend.nplike.any(where >= self.length):
+                    raise ak._errors.index_error(self, where)
 
         if where.shape[0] is unknown_length or self._size is unknown_length:
             nextcarry = ak.index.Index64.empty(unknown_length, self._backend.nplike)
