@@ -16,6 +16,7 @@
 #define UTF8_FOUR_BYTES_BITS 0xF0
 #define UTF8_CONTINUATION_MASK 0xC0
 #define UTF8_CONTINUATION_BITS 0x80
+#define UTF8_REPLACEMENT_CHARACTER 0xFFFD
 
 
 size_t utf8_codepoint_size(const uint8_t byte);

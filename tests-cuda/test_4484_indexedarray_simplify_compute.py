@@ -44,7 +44,8 @@ def _cuda_cpu_parity(name, specialization, case):
 @pytest.mark.parametrize("outer_dtype", [np.int32, np.uint32, np.int64])
 @pytest.mark.parametrize("inner_dtype", [np.int32, np.uint32, np.int64])
 @pytest.mark.parametrize("option", [False, True])
-def test_public_simplification(outer_dtype, inner_dtype, option):
+@pytest.mark.parametrize("boundary", ["drain", "to_list"])
+def test_public_simplification(outer_dtype, inner_dtype, option, boundary):
     inner_class = (
         ak.contents.IndexedOptionArray
         if option and inner_dtype != np.uint32
@@ -66,10 +67,22 @@ def test_public_simplification(outer_dtype, inner_dtype, option):
         gpu_inner = ak.to_backend(inner, "cuda", highlevel=False)
         outer = ak.index.Index(cp.asarray(outer_values, dtype=outer_dtype))
         assert outer_class.simplified(outer, gpu_inner).to_list() == expected
-        with pytest.raises(ValueError, match="index out of range"):
-            outer_class.simplified(
-                ak.index.Index(cp.asarray([1, 3], dtype=outer_dtype)), gpu_inner
-            )
+        invalid = outer_class.simplified(
+            ak.index.Index(cp.asarray([1, 3], dtype=outer_dtype)), gpu_inner
+        )
+        assert invalid.index.is_all_materialized
+        assert invalid.length == 2  # Metadata does not consume the guarded index.
+        with pytest.raises(ValueError, match="index out of range") as caught:
+            if boundary == "drain":
+                ak._connect.cuda.synchronize_cuda(stream)
+            else:
+                invalid.to_list()
+        assert (caught.value.id, caught.value.attempt) == (1, 3)
+        # Neither draining nor a caught consumer error makes partial data readable.
+        for _ in range(2):
+            with pytest.raises(ValueError, match="index out of range") as repeated:
+                invalid.to_list()
+            assert (repeated.value.id, repeated.value.attempt) == (1, 3)
         ak._connect.cuda.synchronize_cuda(stream)
         assert outer_class.simplified(outer, gpu_inner).to_list() == expected
 
