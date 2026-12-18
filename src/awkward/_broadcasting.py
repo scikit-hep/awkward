@@ -581,17 +581,21 @@ def apply_step(
                     content_is_string = is_string_like(x)
                     inputs_are_strings.append(content_is_string)
                     if (
-                        # Strings don't count as lists in this context
-                        not content_is_string
-                        # Is this layout known to be size==1?
-                        and x.is_regular
-                        and x.size is not unknown_length
-                        and x.size == 1
+                        (
+                            # Strings don't count as lists in this context
+                            not content_is_string
+                            # Is this layout known to be size==1?
+                            and x.is_regular
+                            and x.size is not unknown_length
+                            and x.size == 1
+                        )
+                        # Will this non-list be left-broadcast?
+                        or (options["left_broadcast"] and not x.is_list)
+                    ) and (
                         # Does the computed dim_size support broadcasting
-                        and dimsize_maybe_broadcastable
-                        and size_one_carry_index is None
+                        dimsize_maybe_broadcastable and size_one_carry_index is None
                     ):
-                        # For any (N, 1) array, we know we'll broadcast to (N, M) where M is maxsize
+                        # For any (N, 1) array or non-list, we know we'll broadcast to (N, M) where M is maxsize
                         size_one_carry_index = Index64(
                             nplike.repeat(
                                 nplike.arange(
@@ -610,8 +614,8 @@ def apply_step(
             # b. any (exactly) size-1 content broadcasts to the `size_one_carry_index``
             # c. otherwise, the list size should equal the dimension; recurse into the content as-is
 
-            # If we have non-lists, these are just appended as-is. As we're dealing with regular layouts,
-            # we don't left-broadcast
+            # Non-lists are left-broadcast to the dimension size, as in the general case below.
+            # Strings are appended as-is.
             nextinputs = []
             nextparameters = []
             for i, ((named_axis, ndim), x, x_is_string) in enumerate(
@@ -656,6 +660,31 @@ def apply_step(
                             "cannot broadcast RegularArray of size "
                             f"{x.size} with RegularArray of size {dim_size}{in_function(options)}"
                         )
+                # Handle implicit left-broadcasting (non-NumPy-like broadcasting).
+                elif (
+                    options["left_broadcast"]
+                    and isinstance(x, Content)
+                    and not x.is_list
+                ):
+                    if dimsize_is_zero:
+                        nextinputs.append(x[:0])
+                    elif dimsize_maybe_broadcastable:
+                        nextinputs.append(
+                            x._carry(size_one_carry_index, allow_lazy=False)
+                        )
+                    else:
+                        nextinputs.append(x)
+                    nextparameters.append(NO_PARAMETERS)
+                    # track new dimensions for named axis
+                    # leftbroadcasting adds a new last dimension at depth + 1
+                    depth_context[NAMED_AXIS_KEY][i] = (
+                        _add_named_axis(named_axis, depth + 1, ndim),
+                        ndim + 1 if ndim is not None else ndim,
+                    )
+                    # mirror into the lateral context (independent storage)
+                    lateral_context[NAMED_AXIS_KEY][i] = depth_context[NAMED_AXIS_KEY][
+                        i
+                    ]
                 else:
                     nextinputs.append(x)
                     nextparameters.append(NO_PARAMETERS)
