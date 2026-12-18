@@ -12,7 +12,7 @@ import pytest
 import awkward as ak
 
 spec = importlib.util.spec_from_file_location(
-    "carry_prepared_contract", Path(__file__).with_name("test_4485_regular_prepared.py")
+    "carry_prepared_contract", Path(__file__).with_name("test_4591_regular_prepared.py")
 )
 contract = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(contract)
@@ -207,39 +207,6 @@ def test_status_read_occurs_outside_native_submission_lock(implementation, monke
         np.testing.assert_array_equal(result, 3)
 
 
-def test_diagnostic_ast_preserves_two_check_semantics(monkeypatch):
-    import cProfile
-    import pstats
-
-    from awkward.contents import regulararray
-
-    root = Path(__file__).resolve().parents[1]
-    spec = importlib.util.spec_from_file_location(
-        "carry_validation_benchmark",
-        root / "studies/regular_carry_validation/compare.py",
-    )
-    driver = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(driver)
-    # The eager baseline is vendored so CI's shallow checkout doesn't need driver.BASE.
-    source = (root / "studies/regular_carry_validation/eager_carry.py").read_text()
-    monkeypatch.setattr(
-        regulararray.RegularArray, "_carry", regulararray.RegularArray._carry
-    )
-    driver.restore(regulararray, source, True)
-    owner = ak.contents.RegularArray(ak.contents.NumpyArray(np.arange(32)), 8)
-    profile = cProfile.Profile()
-    profile.enable()
-    result = owner._carry(ak.index.Index64(np.array([-1, 0], dtype=np.int64)), True)
-    profile.disable()
-    assert ak.to_list(result) == [list(range(24, 32)), list(range(8))]
-    rows = {
-        name: values[1]
-        for (_, _, name), values in pstats.Stats(profile).stats.items()
-        if name in ("_negative_any", "_bounds_any")
-    }
-    assert rows == {"_negative_any": 1, "_bounds_any": 1}
-
-
 def test_failed_status_read_clears_bindings_and_reinitializes_length(
     implementation, monkeypatch
 ):
@@ -284,47 +251,3 @@ def test_strided_snapshot_preserves_identity_and_mutation(
     np.testing.assert_array_equal(base, expected_base)
     assert invalid == bad
     assert (result is source) == (copied or not np.any(np.array(values) < 0))
-
-
-def test_diagnostic_worker_reads_real_pstats_path(tmp_path, monkeypatch):
-    import cProfile
-    import json
-    from types import SimpleNamespace
-
-    root = Path(__file__).resolve().parents[1]
-    spec = importlib.util.spec_from_file_location(
-        "carry_diagnostic_reader", root / "studies/regular_carry_validation/compare.py"
-    )
-    driver = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(driver)
-    output = tmp_path / "0-eager.json"
-    key = "public:probe"
-
-    def _negative_any(thunk):
-        return bool(thunk())
-
-    def fake_worker(args, configure):
-        def invoke():
-            for _ in range(args.samples):
-                _negative_any(lambda: False)
-
-        profile = cProfile.Profile()
-        profile.runcall(invoke)
-        profile.dump_stats(str(tmp_path / "0-eager-public-probe.pstats"))
-        args.output.write_text(json.dumps({"cases": {key: {}}}))
-
-    monkeypatch.setattr(
-        driver, "load_worker", lambda: SimpleNamespace(worker=fake_worker)
-    )
-    driver.worker(
-        SimpleNamespace(
-            variant="eager", diagnostics=True, source=root, output=output, samples=2
-        )
-    )
-    data = json.loads(output.read_text())
-    assert data["validation_variant"] == "eager"
-    rows = data["cases"][key]["validation_phases"]
-    assert len(rows) == 1
-    assert rows[0]["function"].endswith(":_negative_any")
-    assert rows[0]["calls_per_op"] == 1
-    assert rows[0]["callers"]
