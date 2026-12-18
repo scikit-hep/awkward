@@ -35,7 +35,8 @@ class RegularMeta(Meta, Generic[T]):
         if self.parameter("__array__") in ("string", "bytestring"):
             return 1
         else:
-            return self._content.purelist_depth + 1
+            depth = self._content.purelist_depth
+            return -1 if depth == -1 else depth + 1
 
     @property
     def is_identity_like(self) -> bool:
