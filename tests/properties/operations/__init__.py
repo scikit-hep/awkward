@@ -9,8 +9,12 @@ The operation modules (`test_flatten.py`, `test_all.py`,
 `test_mean.py`, `test_var.py`, `test_std.py`, `test_moment.py`,
 `test_softmax.py`, `test_num.py`, `test_local_index.py`,
 `test_is_none.py`, `test_firsts.py`, `test_singletons.py`,
-`test_sort.py`, `test_argsort.py`, `test_drop_none.py`) follow one
-template, and each is a complete example to copy. The identifiers are
+`test_sort.py`, `test_argsort.py`, `test_drop_none.py`,
+`test_pad_none.py`, `test_fill_none.py`, `test_combinations.py`,
+`test_argcombinations.py`, `test_to_regular.py`,
+`test_from_regular.py`, `test_run_lengths.py`, `test_top_k.py`,
+`test_top_k_indices.py`, `test_top_k_values.py`) follow one template,
+and each is a complete example to copy. The identifiers are
 operation-invariant — only the module name and the called operation
 say what is under test. `Kwargs`, `DEFAULTS`, and `RelatedKwargs`
 declare the operation's options; `test_kwargs_match_signature` checks
