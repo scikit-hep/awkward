@@ -7,6 +7,7 @@ from awkward._connect.numpy import UNSUPPORTED
 from awkward._dispatch import high_level_function
 from awkward._layout import (
     HighLevelContext,
+    fill_none_with_missing_value,
     maybe_highlevel_to_lowlevel,
     maybe_posaxis,
 )
@@ -38,7 +39,7 @@ def ptp(
 
     Many types are supported, including all Awkward Arrays and Records. The
     range of an empty list is None, unless `mask_identity=False`, in which case
-    it is 0. This operation is the same as NumPy's
+    it is 0 (or `NaT` for datetime/timedelta inputs). This operation is the same as NumPy's
     [ptp](https://docs.scipy.org/doc/numpy/reference/generated/numpy.ptp.html)
     if all lists at a given dimension have the same length and no None values,
     but it generalizes to cases where they do not.
@@ -63,7 +64,8 @@ def ptp(
             broadcasted with the original array.
         mask_identity (bool): If True, reducing over empty lists results in
             None (an option type); otherwise, reducing over empty lists
-            results in the operation's identity of 0.
+            results in the operation's identity of 0 (or `NaT` for
+            datetime/timedelta inputs).
 
     Returns:
         The range of values in each group of elements from `array`.
@@ -133,8 +135,8 @@ def _impl(array, axis, keepdims, mask_identity, highlevel, behavior, attrs):
         assert maxi is not None and mini is not None
 
         if not mask_identity:
-            out = ak.operations.fill_none(
-                out, 0, axis=-1, behavior=ctx.behavior, attrs=ctx.attrs, highlevel=True
+            out = fill_none_with_missing_value(
+                out, 0, axis=-1, behavior=ctx.behavior, attrs=ctx.attrs
             )
 
         if axis is None:
