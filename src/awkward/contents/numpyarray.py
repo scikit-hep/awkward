@@ -117,7 +117,7 @@ def _reduce_extended(reducer, array, offsets, starts, shifts, outlength):
     from awkward import _reducers
 
     backend = array.backend
-    data = array.data
+    (data,) = maybe_materialize(array.data)
     name = reducer.name
 
     if isinstance(
