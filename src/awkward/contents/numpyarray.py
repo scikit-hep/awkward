@@ -906,6 +906,16 @@ class NumpyArray(NumpyMeta, Content):
 
             return ak._do.recursively_apply(out, _restore, return_array=True)
 
+        elif negaxis is None and self._data.dtype.kind == "c":
+            # No awkward_sort kernel for complex64/complex128 (reached e.g. by
+            # ak.validity_error on categorical complex content); unique_values
+            # does not need sorted input.
+            return NumpyArray(
+                self._backend.nplike.unique_values(self.to_contiguous()._data),
+                parameters=None,
+                backend=self._backend,
+            )
+
         elif negaxis is None:
             contiguous_self = self.to_contiguous()
 
