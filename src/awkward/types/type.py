@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Mapping
 from importlib.resources import files
 
 import awkward as ak
+from awkward._behavior import find_array_typestr
 from awkward._experimental import experimental
 from awkward._nplikes.numpy_like import NumpyMetadata
 from awkward._typing import Any, JSONMapping, JSONSerializable, Self
@@ -14,6 +16,23 @@ from awkward._util import STDOUT, UNSET, Sentinel
 from awkward.types._awkward_datashape_parser import Lark_StandAlone, Transformer
 
 np = NumpyMetadata.instance()
+
+
+def _json_dumps(value: JSONSerializable) -> str:
+    # json.dumps writes infinities as Infinity and -Infinity, which are not
+    # JSON; 1e999 and -1e999 are JSON numbers that read back as infinities
+    if isinstance(value, float) and math.isinf(value):
+        return "1e999" if value > 0 else "-1e999"
+    elif isinstance(value, (list, tuple)):
+        return "[" + ", ".join(_json_dumps(x) for x in value) + "]"
+    elif isinstance(value, dict) and all(isinstance(k, str) for k in value):
+        return (
+            "{"
+            + ", ".join(json.dumps(k) + ": " + _json_dumps(v) for k, v in value.items())
+            + "}"
+        )
+    else:
+        return json.dumps(value)
 
 
 class Type:
@@ -63,20 +82,33 @@ class Type:
         else:
             return ""
 
-    def _str_parameters(self) -> str | None:
+    def _str_parameters(self, exclude: tuple[str, ...] = ()) -> str | None:
         out: list[str] = []
         if self._parameters is not None:
             for k, v in self._parameters.items():
                 if v is None:
                     continue
-                if k in self._str_parameters_exclude:
+                if k in self._str_parameters_exclude or k in exclude:
                     continue
-                out.append(json.dumps(k) + ": " + json.dumps(v))
+                out.append(json.dumps(k) + ": " + _json_dumps(v))
 
         if len(out) == 0:
             return None
         else:
             return "parameters={" + ", ".join(out) + "}"
+
+    def _str_keyword(self, keyword: str, behavior: Mapping | None) -> str:
+        """Add the parameters that a keyword such as `string` does not stand for.
+
+        A `__typestr__` from a behavior is used as it is.
+        """
+        if find_array_typestr(behavior, self._parameters) is not None:
+            return keyword
+
+        params = self._str_parameters(exclude=("__array__",))
+        if params is None:
+            return keyword
+        return f"[{keyword}, {params}]"
 
     def _repr_args(self) -> list[str]:
         out: list[str] = []

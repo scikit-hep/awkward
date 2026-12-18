@@ -2806,9 +2806,21 @@ kernels:
           - {name: fromoffsets, type: "Const[List[uint32_t]]", dir: in, role: ListOffsetArray-offsets}
           - {name: offsetslength, type: "int64_t", dir: in, role: default}
           - {name: outmaxcodepoints, type: "List[int64_t]", dir: out}
-    description: null
+    description: >-
+      Return in outmaxcodepoints[0] (preserving its tail) the maximum number of code points that awkward_NumpyArray_utf8_to_utf32_padded writes for any row. Row k reads only fromptr[fromoffsets[k]:fromoffsets[k + 1]]. An invalid leading byte counts as one code point of width 1; a code point truncated by the end of its row counts as one and consumes the rest of the row.
     definition: |
-      Insert Python definition here
+      def awkward_NumpyArray_prepare_utf8_to_utf32_padded(fromptr, fromoffsets, offsetslength, outmaxcodepoints):
+          outmaxcodepoints[0] = 0
+          for row in range(offsetslength - 1):
+              position = fromoffsets[row]
+              stop = fromoffsets[row + 1]
+              count = 0
+              while position < stop:
+                  byte = fromptr[position]
+                  width = (1 if byte & 0x80 == 0 else 2 if byte & 0xE0 == 0xC0 else 3 if byte & 0xF0 == 0xE0 else 4 if byte & 0xF8 == 0xF0 else 0)
+                  position += 1 if width == 0 else min(width, stop - position)
+                  count += 1
+              outmaxcodepoints[0] = max(outmaxcodepoints[0], count)
     automatic-tests: false
 
   - name: awkward_NumpyArray_utf8_to_utf32_padded
@@ -2834,9 +2846,35 @@ kernels:
           - {name: offsetslength, type: "int64_t", dir: in, role: default}
           - {name: maxcodepoints, type: "int64_t", dir: in,  role: default}
           - {name: toptr, type: "List[uint32_t]", dir: out}
-    description: null
+    description: >-
+      Decode each row fromptr[fromoffsets[k]:fromoffsets[k + 1]] into toptr[k * maxcodepoints:(k + 1) * maxcodepoints], zero-padded; maxcodepoints must be at least the count from awkward_NumpyArray_prepare_utf8_to_utf32_padded. No byte outside the row is read. An invalid leading byte becomes U+FFFD and consumes one byte; a code point truncated by the end of its row becomes U+FFFD and consumes the rest of the row. Continuation bytes are masked, not validated, so valid UTF-8 decodes exactly. Never fails.
     definition: |
-      Insert Python definition here
+      def awkward_NumpyArray_utf8_to_utf32_padded(fromptr, fromoffsets, offsetslength, maxcodepoints, toptr):
+          output = 0
+          for row in range(offsetslength - 1):
+              position = fromoffsets[row]
+              stop = fromoffsets[row + 1]
+              count = 0
+              while position < stop:
+                  byte = fromptr[position]
+                  width = (1 if byte & 0x80 == 0 else 2 if byte & 0xE0 == 0xC0 else 3 if byte & 0xF0 == 0xE0 else 4 if byte & 0xF8 == 0xF0 else 0)
+                  if width == 0:
+                      toptr[output] = 0xFFFD
+                      position += 1
+                  elif width > stop - position:
+                      toptr[output] = 0xFFFD
+                      position = stop
+                  else:
+                      value = byte & (0x7F if width == 1 else (1 << (7 - width)) - 1)
+                      for j in range(1, width):
+                          value = (value << 6) | (fromptr[position + j] & 0x3F)
+                      toptr[output] = value
+                      position += width
+                  output += 1
+                  count += 1
+              for j in range(maxcodepoints - count):
+                  toptr[output] = 0
+                  output += 1
     automatic-tests: false
 
   - name: awkward_NumpyArray_pad_zero_to_length
