@@ -125,8 +125,6 @@ def has_issues(a: ak.Array) -> bool:
         return True
     if known_issues.has_issue_4228(a):
         return True
-    if known_issues.has_issue_4229(a):
-        return True
     return False
 
 
