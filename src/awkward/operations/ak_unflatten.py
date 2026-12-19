@@ -298,7 +298,12 @@ def _impl(array, counts, axis, highlevel, behavior, attrs):
             else:
                 return recursively_apply_to_content(apply, layout, depth, **kwargs)
 
-        out = ak._do.recursively_apply(layout, apply)
+        try:
+            out = ak._do.recursively_apply(layout, apply)
+        finally:
+            # `apply` refers to itself through its closure: drop it so that this
+            # function and its closure are freed now, not by the cyclic GC
+            del apply
 
     if (
         current_offsets is not None
