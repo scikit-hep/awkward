@@ -59,10 +59,6 @@ Operations with strings
 Since strings are really just lists, some of the list operations "just work" on strings.
 
 ```{code-cell} ipython3
-ak.num(awkward_array)
-```
-
-```{code-cell} ipython3
 awkward_array[:, 1:]
 ```
 
