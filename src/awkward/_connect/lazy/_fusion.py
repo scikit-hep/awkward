@@ -366,26 +366,65 @@ def _build_region(root: OpNode, counts: dict[int, int]):
     return leaves, expr, text
 
 
-def py_scalar_literal(value) -> str:
+def py_scalar_literal(value, *, bare_non_finite: bool = False) -> str:
     """Emit a folded scalar constant as valid Python source.
 
-    ``repr`` renders ``inf`` / ``nan`` as bare names that do not exist in the
-    compiled op's namespace (a ``NameError`` at exec time, which used to escape
-    the fusion fallback), so this emits explicit ``float(...)`` calls instead.
-    (The CUDA codegen instead resolves the bare names via exec globals — numba
-    cannot compile ``float(str)`` in device code — so both backends stay correct
-    for non-finite constants.)
+    ``repr`` renders ``inf`` / ``nan`` as bare names that do not exist in a
+    default namespace (a ``NameError`` at exec time, which used to escape the
+    fusion fallback), so by default (``bare_non_finite=False``) Python floats
+    emit explicit ``float(...)`` calls. When ``bare_non_finite=True`` (used by
+    the CUDA codegen, where ``inf`` and ``nan`` live in ``_EXEC_GLOBALS`` and
+    Numba device code may reject ``float(str)``), bare ``inf`` / ``-inf`` /
+    ``nan`` names are emitted for non-finite Python floats and complex
+    components alongside ``np.<type>(inf)`` / ``np.<type>(nan)`` for NumPy
+    floats.
 
     Args:
         value: The folded constant (typically an ``int`` or ``float``).
+        bare_non_finite (bool): Emit bare ``inf`` / ``-inf`` / ``nan`` names
+            for non-finite Python floats instead of ``float(...)`` calls.
 
     Returns a string of Python source that evaluates to ``value``.
     """
+    if isinstance(value, np.bool_):
+        return f"np.bool_({value.item()!r})"
+
+    if isinstance(value, np.floating):
+        if math.isinf(value):
+            return (
+                f"np.{type(value).__name__}(inf)"
+                if value > 0
+                else f"np.{type(value).__name__}(-inf)"
+            )
+        if math.isnan(value):
+            return f"np.{type(value).__name__}(nan)"
+        return f"np.{type(value).__name__}({value.item()!r})"
+
+    if isinstance(value, np.complexfloating) and not (
+        math.isfinite(value.real) and math.isfinite(value.imag)
+    ):
+        real = py_scalar_literal(float(value.real), bare_non_finite=bare_non_finite)
+        imag = py_scalar_literal(float(value.imag), bare_non_finite=bare_non_finite)
+        return f"np.{type(value).__name__}(complex({real}, {imag}))"
+
+    if isinstance(value, np.number):
+        return f"np.{type(value).__name__}({value.item()!r})"
+
     if isinstance(value, float):
         if math.isinf(value):
+            if bare_non_finite:
+                return "inf" if value > 0 else "-inf"
             return "float('inf')" if value > 0 else "float('-inf')"
         if math.isnan(value):
-            return "float('nan')"
+            return "nan" if bare_non_finite else "float('nan')"
+
+    if isinstance(value, complex) and not (
+        math.isfinite(value.real) and math.isfinite(value.imag)
+    ):
+        real = py_scalar_literal(value.real, bare_non_finite=bare_non_finite)
+        imag = py_scalar_literal(value.imag, bare_non_finite=bare_non_finite)
+        return f"complex({real}, {imag})"
+
     return repr(value)
 
 
