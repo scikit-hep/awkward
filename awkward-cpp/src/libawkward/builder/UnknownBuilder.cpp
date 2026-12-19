@@ -9,6 +9,7 @@
 #include "awkward/builder/DatetimeBuilder.h"
 #include "awkward/builder/Int64Builder.h"
 #include "awkward/builder/Float64Builder.h"
+#include "awkward/builder/NumberBuilder.h"
 #include "awkward/builder/Complex128Builder.h"
 #include "awkward/builder/StringBuilder.h"
 #include "awkward/builder/ListBuilder.h"
@@ -115,6 +116,16 @@ namespace awkward {
       out = OptionBuilder::fromnulls(options_, nullcount_, out);
     }
     out.get()->complex(x);
+    return out;
+  }
+
+  const BuilderPtr
+  UnknownBuilder::number(const NumberValue& x) {
+    BuilderPtr out = number_builder_fromempty(options_, x.type);
+    if (nullcount_ != 0) {
+      out = OptionBuilder::fromnulls(options_, nullcount_, out);
+    }
+    out.get()->number(x);
     return out;
   }
 

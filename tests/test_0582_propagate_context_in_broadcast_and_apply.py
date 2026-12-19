@@ -14,7 +14,7 @@ def test_toregular():
         [
             {
                 "x": np.arange(2 * 3 * 5).reshape(2, 3, 5).tolist(),
-                "y": np.arange(2 * 3 * 5 * 7).reshape(2, 3, 5, 7),
+                "y": np.arange(2 * 3 * 5 * 7, dtype=np.int64).reshape(2, 3, 5, 7),
             }
         ]
     )

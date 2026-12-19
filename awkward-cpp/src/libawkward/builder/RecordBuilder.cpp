@@ -216,6 +216,27 @@ namespace awkward {
   }
 
   const BuilderPtr
+  RecordBuilder::number(const NumberValue& x) {
+    if (!begun_) {
+      BuilderPtr out = UnionBuilder::fromsingle(options_, shared_from_this());
+      out.get()->number(x);
+      return out;
+    }
+    else if (nextindex_ == -1) {
+      throw std::invalid_argument(
+        std::string("called 'number' immediately after 'begin_record'; "
+                    "needs 'index' or 'end_record'") + FILENAME(__LINE__));
+    }
+    else if (!contents_[(size_t)nextindex_].get()->active()) {
+      maybeupdate(nextindex_, contents_[(size_t)nextindex_].get()->number(x));
+    }
+    else {
+      contents_[(size_t)nextindex_].get()->number(x);
+    }
+    return nullptr;
+  }
+
+  const BuilderPtr
   RecordBuilder::datetime(int64_t x, const std::string& unit) {
     if (!begun_) {
       BuilderPtr out = UnionBuilder::fromsingle(options_, shared_from_this());

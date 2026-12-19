@@ -90,6 +90,13 @@ namespace awkward {
   }
 
   const BuilderPtr
+  BoolBuilder::number(const NumberValue& x) {
+    BuilderPtr out = UnionBuilder::fromsingle(options_, shared_from_this());
+    out.get()->number(x);
+    return out;
+  }
+
+  const BuilderPtr
   BoolBuilder::datetime(int64_t x, const std::string& unit) {
     BuilderPtr out = UnionBuilder::fromsingle(options_, shared_from_this());
     out.get()->datetime(x, unit);

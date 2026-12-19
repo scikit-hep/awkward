@@ -104,6 +104,12 @@ namespace awkward {
   }
 
   const BuilderPtr
+  Complex128Builder::number(const NumberValue& x) {
+    buffer_.append(std::complex<double>(x.as<double>(), 0));
+    return nullptr;
+  }
+
+  const BuilderPtr
   Complex128Builder::datetime(int64_t x, const std::string& unit) {
     BuilderPtr out = UnionBuilder::fromsingle(options_, shared_from_this());
     out.get()->datetime(x, unit);

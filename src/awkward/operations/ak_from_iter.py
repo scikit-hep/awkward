@@ -35,8 +35,12 @@ def from_iter(
     The following Python types are supported.
 
     * bool, including `np.bool_`: converted into #ak.contents.NumpyArray.
-    * int, including `np.integer`: converted into #ak.contents.NumpyArray.
-    * float, including `np.floating`: converted into #ak.contents.NumpyArray.
+    * int: converted into #ak.contents.NumpyArray of `int64`.
+    * float: converted into #ak.contents.NumpyArray of `float64`.
+    * `np.integer` and `np.floating`: converted into #ak.contents.NumpyArray
+      with the same dtype (`np.longdouble` becomes `float64`). Mixed number
+      types are promoted as `np.result_type` would, with Python int and
+      float counting as `int64` and `float64`.
     * bytes: converted into #ak.contents.ListOffsetArray with parameter
       `"__array__"` equal to `"bytestring"` (unencoded bytes).
     * str: converted into #ak.contents.ListOffsetArray with parameter

@@ -13,6 +13,88 @@ namespace awkward {
   class Builder;
   using BuilderPtr = std::shared_ptr<Builder>;
 
+  /// @brief NumPy integer and floating-point types that ArrayBuilder can
+  /// accumulate with their own dtype.
+  ///
+  /// `int64` and `float64` are built by Int64Builder and Float64Builder;
+  /// the others by NumberBuilder.
+  enum class NumberType : int8_t {
+    int8, int16, int32, int64,
+    uint8, uint16, uint32, uint64,
+    float16, float32, float64
+  };
+
+  /// @brief Returns the NumPy name of a NumberType, such as `"int8"`.
+  EXPORT_SYMBOL const char*
+    number_type_name(NumberType type);
+
+  /// @brief Returns the NumberType that NumPy's `np.result_type` gives for
+  /// two NumberTypes.
+  EXPORT_SYMBOL NumberType
+    promote_number_types(NumberType a, NumberType b);
+
+  /// @brief A number together with its NumPy type.
+  ///
+  /// Signed integers are kept in `i`, unsigned integers in `u` and
+  /// floating-point numbers (including `float16`) in `d`.
+  struct NumberValue {
+    NumberType type;
+    union {
+      int64_t i;
+      uint64_t u;
+      double d;
+    };
+
+    static NumberValue
+      from_signed(NumberType type, int64_t x) {
+        NumberValue out;
+        out.type = type;
+        out.i = x;
+        return out;
+      }
+
+    static NumberValue
+      from_unsigned(NumberType type, uint64_t x) {
+        NumberValue out;
+        out.type = type;
+        out.u = x;
+        return out;
+      }
+
+    static NumberValue
+      from_floating(NumberType type, double x) {
+        NumberValue out;
+        out.type = type;
+        out.d = x;
+        return out;
+      }
+
+    bool
+      is_signed() const {
+        return type <= NumberType::int64;
+      }
+
+    bool
+      is_unsigned() const {
+        return type >= NumberType::uint8  &&  type <= NumberType::uint64;
+      }
+
+    /// @brief Converts the value to `T` with a `static_cast`.
+    template <typename T>
+    T
+      as() const {
+        if (is_signed()) {
+          return static_cast<T>(i);
+        }
+        else if (is_unsigned()) {
+          return static_cast<T>(u);
+        }
+        else {
+          return static_cast<T>(d);
+        }
+      }
+  };
+
   /// @class BuffersContainer
   ///
   /// @brief Abstract class to represent the output of ak.to_buffers.
@@ -87,6 +169,11 @@ namespace awkward {
     /// @brief Adds a complex value `x` to the accumulated data.
     virtual const BuilderPtr
       complex(std::complex<double> x) = 0;
+
+    /// @brief Adds a number `x` that keeps its NumPy type, promoting the
+    /// accumulated data as `np.result_type` would.
+    virtual const BuilderPtr
+      number(const NumberValue& x) = 0;
 
     /// @brief Adds a datetime value `x` to the accumulated data.
     virtual const BuilderPtr

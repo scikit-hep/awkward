@@ -62,6 +62,11 @@ namespace awkward {
     void
       complex(std::complex<double> x);
 
+    /// @brief Adds a number `x` that keeps its NumPy type to the
+    /// accumulated data.
+    void
+      number(const NumberValue& x);
+
     /// @brief Adds a datetime value `x` to the accumulated data.
     void
       datetime(int64_t x, const std::string& unit);

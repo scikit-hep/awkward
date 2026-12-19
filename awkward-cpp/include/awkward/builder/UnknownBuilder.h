@@ -64,6 +64,9 @@ namespace awkward {
       complex(std::complex<double> x) override;
 
     const BuilderPtr
+      number(const NumberValue& x) override;
+
+    const BuilderPtr
       datetime(int64_t x, const std::string& unit) override;
 
     const BuilderPtr

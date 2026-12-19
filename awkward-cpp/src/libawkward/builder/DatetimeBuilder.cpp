@@ -115,6 +115,13 @@ namespace awkward {
   }
 
   const BuilderPtr
+  DatetimeBuilder::number(const NumberValue& x) {
+    BuilderPtr out = UnionBuilder::fromsingle(options_, shared_from_this());
+    out.get()->number(x);
+    return out;
+  }
+
+  const BuilderPtr
   DatetimeBuilder::datetime(int64_t x, const std::string& unit) {
     if (unit == units_) {
       content_.append(x);
