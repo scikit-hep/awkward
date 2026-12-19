@@ -58,5 +58,6 @@ for _function in (
     numpy.cumprod,
     numpy.sort,
     numpy.argsort,
+    numpy.unique,
 ):
     _register_unary(_function)
