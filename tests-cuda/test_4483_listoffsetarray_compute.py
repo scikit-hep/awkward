@@ -286,7 +286,8 @@ def test_tiled_drop_none_decreasing_offsets_and_dispatch(
         assert isinstance(setup.count, _DropCountTiled) == tiled
 
 
-def test_public_drop_none_rejects_offsets_beyond_content():
+@pytest.mark.parametrize("boundary", ["drain", "to_list"])
+def test_public_drop_none_rejects_offsets_beyond_content(boundary):
     layout = ak.contents.ListOffsetArray(
         ak.index.Index64(np.array([0, 2, 5], dtype=np.int64)),
         ak.contents.IndexedOptionArray(
@@ -294,7 +295,24 @@ def test_public_drop_none_rejects_offsets_beyond_content():
             ak.contents.NumpyArray(np.array([0.0, 1.0])),
         ),
     )
-    for backend in ("cpu", "cuda"):
-        array = ak.to_backend(ak.Array(layout), backend)
-        with pytest.raises(ValueError, match=r"offsets\[i\] > len\(content\)"):
-            ak.drop_none(array, axis=1)
+    with pytest.raises(ValueError, match=r"offsets\[i\] > len\(content\)"):
+        ak.drop_none(ak.Array(layout), axis=1)
+    with cp.cuda.Stream(non_blocking=True) as stream:
+        array = ak.to_backend(ak.Array(layout), "cuda")
+        result = ak.drop_none(array, axis=1)
+        assert result.layout.offsets.is_all_materialized
+        assert not result.layout.offsets._validation._resolved
+        with pytest.raises(
+            ValueError, match=r"offsets\[i\] > len\(content\)"
+        ) as caught:
+            if boundary == "drain":
+                ak._connect.cuda.synchronize_cuda(stream)
+            else:
+                ak.to_list(result)
+        assert caught.value.id == 2
+        assert caught.value.attempt == ak._util.kSliceNone
+        for _ in range(2):
+            with pytest.raises(ValueError, match=r"offsets\[i\] > len\(content\)"):
+                ak.to_backend(result, "cpu")
+        # Leave no pending error for the next test in this worker.
+        ak._connect.cuda.synchronize_cuda(stream)
