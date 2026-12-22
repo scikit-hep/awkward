@@ -5,9 +5,11 @@ import awkward as ak
 from awkward._backends.backend import Backend, KernelKeyType
 from awkward._backends.dispatch import register_backend
 from awkward._kernels import CudaComputeKernel, CupyKernel, NumpyKernel
+from awkward._nplikes.array_like import ArrayLike
 from awkward._nplikes.cupy import Cupy
 from awkward._nplikes.numpy import Numpy
 from awkward._nplikes.numpy_like import NumpyMetadata
+from awkward._nplikes.shape import ShapeItem
 from awkward._typing import Final
 
 np = NumpyMetadata.instance()
@@ -27,6 +29,13 @@ class CupyBackend(Backend):
     def __init__(self):
         super().__init__()
         self._cupy = Cupy.instance()
+
+    def maybe_validate_carry(
+        self, where: ArrayLike, length: ShapeItem, copied: bool
+    ) -> tuple[ArrayLike, bool]:
+        from awkward._connect.cuda._regular_carry_validation import validate_carry
+
+        return validate_carry(where, length, copied)
 
     def _new_kernel(
         self, index: KernelKeyType

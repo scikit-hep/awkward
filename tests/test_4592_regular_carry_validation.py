@@ -251,3 +251,104 @@ def test_strided_snapshot_preserves_identity_and_mutation(
     np.testing.assert_array_equal(base, expected_base)
     assert invalid == bad
     assert (result is source) == (copied or not np.any(np.array(values) < 0))
+
+
+def test_backend_validation_default_does_not_inspect_data():
+    from awkward._backends.numpy import NumpyBackend
+    from awkward._backends.typetracer import TypeTracerBackend
+    from awkward._nplikes.shape import unknown_length
+
+    # The default hook must also accept shape-only input without reading it.
+    for backend in (NumpyBackend.instance(), TypeTracerBackend.instance()):
+        assert backend.maybe_validate_carry(object(), unknown_length, False) is None
+
+
+@pytest.mark.thread_unsafe
+@pytest.mark.parametrize("copied", [False, True])
+def test_cuda_backend_validation_delegates_lazily(monkeypatch, copied):
+    import sys
+    from types import ModuleType
+
+    from awkward._backends.cupy import CupyBackend
+
+    module = ModuleType("awkward._connect.cuda._regular_carry_validation")
+    calls = []
+    source = np.array([-1, 0], dtype=np.int64)
+    result = (np.array([2, 0], dtype=np.int64), False)
+
+    def validate(where, length, allowed_copy):
+        calls.append((where, length, allowed_copy))
+        return result
+
+    module.validate_carry = validate
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    # No CuPy allocation/initialization is needed to test this delegation.
+    backend = object.__new__(CupyBackend)
+    assert backend.maybe_validate_carry(source, 3, copied) is result
+    assert len(calls) == 1
+    assert calls[0][0] is source
+    assert calls[0][1:] == (3, copied)
+
+
+@pytest.mark.parametrize("copied", [False, True])
+@pytest.mark.parametrize("dtype", [np.int32, np.int64])
+@pytest.mark.parametrize("invalid", [False, True])
+def test_generic_backend_carry_preserves_normalization_and_copy(copied, dtype, invalid):
+    source = np.array([-1, 3 if invalid else 0], dtype=dtype)
+    original = source.copy()
+    layout = ak.contents.RegularArray(ak.contents.NumpyArray(np.arange(6)), 2)
+    allow_lazy = "copied" if copied else False
+    if invalid:
+        with pytest.raises(IndexError):
+            layout._carry(ak.index.Index(source), allow_lazy)
+    else:
+        result = layout._carry(ak.index.Index(source), allow_lazy)
+        assert result.to_list() == [[4, 5], [0, 1]]
+    expected = original.copy()
+    if copied and dtype is np.int64:
+        expected[0] = 2
+    np.testing.assert_array_equal(source, expected)
+
+
+@pytest.mark.thread_unsafe
+@pytest.mark.parametrize("invalid", [False, True])
+def test_regular_carry_dispatches_validation_through_backend(monkeypatch, invalid):
+    from awkward._backends.numpy import NumpyBackend
+
+    calls = []
+    normalized = np.array([2, 0], dtype=np.int64)
+
+    def validate(self, source, length, copied):
+        calls.append((source.copy(), length, copied))
+        return normalized, invalid
+
+    monkeypatch.setattr(NumpyBackend, "maybe_validate_carry", validate)
+    layout = ak.contents.RegularArray(ak.contents.NumpyArray(np.arange(6)), 2)
+    source = np.array([-1, 0], dtype=np.int64)
+    if invalid:
+
+        def forbidden(*args, **kwargs):
+            raise AssertionError("invalid carry must be rejected before gathering")
+
+        monkeypatch.setattr(ak.contents.NumpyArray, "_carry", forbidden)
+        with pytest.raises(IndexError):
+            layout._carry(ak.index.Index64(source), False)
+    else:
+        assert layout._carry(ak.index.Index64(source), False).to_list() == [
+            [4, 5],
+            [0, 1],
+        ]
+    assert len(calls) == 1
+    np.testing.assert_array_equal(calls[0][0], source)
+    assert calls[0][1:] == (3, False)
+
+
+def test_typetracer_carry_retains_generic_path():
+    from awkward._nplikes.shape import unknown_length
+
+    layout = ak.contents.RegularArray(ak.contents.NumpyArray(np.arange(6)), 2)
+    tracer = layout.to_typetracer(forget_length=True)
+    carry = ak.index.Index64.empty(unknown_length, tracer.backend.nplike)
+    result = tracer._carry(carry, False)
+    assert result.form == layout.form
+    assert result.length is unknown_length

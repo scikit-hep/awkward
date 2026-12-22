@@ -6,8 +6,10 @@ from abc import ABC, abstractmethod
 
 import awkward as ak
 from awkward._kernels import KernelError, KernelKeyType
+from awkward._nplikes.array_like import ArrayLike
 from awkward._nplikes.numpy import Numpy
 from awkward._nplikes.numpy_like import NumpyLike, NumpyMetadata
+from awkward._nplikes.shape import ShapeItem
 from awkward._singleton import PublicSingleton
 from awkward._typing import Callable, NominalMeta, TypeAlias, TypeVar
 
@@ -45,6 +47,17 @@ class Backend(PublicSingleton, ABC, metaclass=NominalMeta):
 
     def prepare_reducer(self, reducer: ak._reducers.Reducer) -> ak._reducers.Reducer:
         return reducer
+
+    def maybe_validate_carry(
+        self, where: ArrayLike, length: ShapeItem, copied: bool
+    ) -> tuple[ArrayLike, bool] | None:
+        """Optionally normalize RegularArray row indices and check upper bounds.
+
+        Return normalized indices and an invalid flag, or None to use the
+        generic layout checks. A specialized implementation must preserve the
+        caller's copy permission and finish validation before gathering content.
+        """
+        return None
 
     def format_kernel_error(
         self,

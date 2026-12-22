@@ -417,10 +417,9 @@ class RegularArray(RegularMeta[Content], Content):
             where = self._backend.nplike.astype(where, dtype=np.int64)
             copied = True
 
-        if self._backend.name == "cuda":
-            from awkward._connect.cuda._regular_carry_validation import validate_carry
-
-            where, invalid = validate_carry(where, self.length, copied)
+        validated = self._backend.maybe_validate_carry(where, self.length, copied)
+        if validated is not None:
+            where, invalid = validated
             if invalid:
                 raise ak._errors.index_error(self, where)
         else:
