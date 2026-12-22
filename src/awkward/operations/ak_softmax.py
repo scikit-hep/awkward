@@ -62,14 +62,12 @@ def softmax(
             Named axes are attached to an array using #ak.with_named_axis and
             removed with #ak.without_named_axis; also see the
             [Named axes user guide](../../user-guide/how-to-array-properties-named-axis.html).
-        keepdims (bool): If False, this function decreases the number of
-            dimensions by 1; if True, the output values are wrapped in a new
-            length-1 dimension so that the result of this operation may be
-            broadcasted with the original array.
-        mask_identity (bool): If True, the application of this function on
-            empty lists results in None (an option type); otherwise, the
-            calculation is followed through with the reducers' identities,
-            usually resulting in floating-point `nan`.
+        keepdims (bool): Has no effect: the output always has the same
+            dimensions as `x`.
+        mask_identity (bool): If True, the denominator is computed with
+            `ak.sum(..., mask_identity=True)`, which gives the output values
+            an option type. With either value, an empty list in `x` is an
+            empty list in the output.
         highlevel (bool): If True, return an #ak.Array; otherwise, return
             a low-level #ak.contents.Content subclass.
         behavior (None or dict): Custom #ak.behavior for the output array, if
