@@ -1,10 +1,10 @@
 # BSD 3-Clause License; see https://github.com/scikit-hep/awkward/blob/main/LICENSE
 
-import ast
 import importlib.util
 import itertools
+import sys
 from pathlib import Path
-from threading import RLock
+from types import ModuleType, SimpleNamespace
 
 import numpy as np
 import pytest
@@ -17,6 +17,9 @@ spec = importlib.util.spec_from_file_location(
 contract = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(contract)
 prepared_implementation = contract.implementation
+
+# Import replacement and the CuPy singleton are shared process state.
+pytestmark = pytest.mark.thread_unsafe
 
 
 def eager(source, length, copied):
@@ -84,17 +87,49 @@ def implementation(prepared_implementation, monkeypatch):
     namespace["cp"].uint8 = np.uint8
     namespace.update(
         make_reduce_into=make_reduce,
-        _cache_lock=RLock(),
         _native_lock=namespace["_setup_lock"],
-        maybe_materialize=lambda *args: args,
     )
+    # Import the actual module, including its initialization, against host
+    # compute/state doubles. Callback execution still uses the real functions.
+    dependencies = {
+        "cuda": {"__path__": []},
+        "cuda.compute": {
+            "__path__": [],
+            **{
+                name: namespace[name]
+                for name in (
+                    "CountingIterator",
+                    "DiscardIterator",
+                    "make_reduce_into",
+                    "make_unary_transform",
+                )
+            },
+        },
+        "cuda.compute.op": {"make_op_adapter": contiguous_adapter},
+        "awkward._connect.cuda._regular_prepared": {
+            "_setup_lock": namespace["_native_lock"],
+            "_State": namespace["_State"],
+        },
+        "awkward._connect.cuda._regulararray": {"_Stream": namespace["_Stream"]},
+    }
+    for name, attributes in dependencies.items():
+        module = ModuleType(name)
+        module.__dict__.update(attributes)
+        monkeypatch.setitem(sys.modules, name, module)
+    from awkward._nplikes.cupy import Cupy
+
+    monkeypatch.setattr(
+        Cupy,
+        "instance",
+        classmethod(lambda cls: SimpleNamespace(_module=namespace["cp"])),
+    )
+    name = "awkward._connect.cuda._regular_carry_validation"
     path = Path(ak.__file__).parent / "_connect/cuda/_regular_carry_validation.py"
-    tree = ast.parse(path.read_text())
-    body = [
-        node for node in tree.body if isinstance(node, (ast.ClassDef, ast.FunctionDef))
-    ]
-    exec(compile(ast.Module(body=body, type_ignores=[]), str(path), "exec"), namespace)
-    return namespace, buffer, events, current
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, name, module)
+    spec.loader.exec_module(module)
+    return module.__dict__, buffer, events, current
 
 
 @pytest.mark.parametrize("copied", [False, True])
@@ -171,6 +206,68 @@ def test_workspace_and_factory_reuse_across_lengths_and_streams(implementation):
     assert sum(event[0] == "prepare_reduce" for event in events) == 2
     assert sum(event[0] == "workspace_query" for event in events) == 2
     assert sum(event[0] == "fill" for event in events) == 2
+
+
+def test_workspace_size_cache_evicts_oldest_and_requeries(implementation):
+    namespace, buffer, events, _ = implementation
+    setup = namespace["_setup"](0, 1, 11)
+    for count in range(65, 98):
+        source = np.arange(count, dtype=np.int64).view(buffer)
+        result, invalid = namespace["validate_carry"](source, 100, False)
+        assert result is source
+        assert not invalid
+        assert len(setup.workspace_sizes) <= 32
+    assert list(setup.workspace_sizes) == list(range(66, 98))
+    # Revisiting an evicted size must query storage again, while retaining the
+    # prepared reducer. A cache hit must not issue another workspace query.
+    source = np.arange(65, dtype=np.int64).view(buffer)
+    for _ in range(2):
+        result, invalid = namespace["validate_carry"](source, 100, False)
+        assert result is source
+        assert not invalid
+    assert list(setup.workspace_sizes) == [*range(67, 98), 65]
+    assert sum(event[0] == "prepare_reduce" for event in events) == 1
+    assert sum(event[0] == "workspace_query" for event in events) == 34
+
+
+@pytest.mark.parametrize("stage", ["small", "normalize", "reduce"])
+def test_submission_failure_clears_bindings_and_allows_retry(
+    implementation, monkeypatch, stage
+):
+    namespace, buffer, events, _ = implementation
+    setup = namespace["_setup"](0, 1, 11)
+    source = np.full(65 if stage == "reduce" else 3, -1, dtype=np.int64).view(buffer)
+    original = source.copy()
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("submission failed")
+
+    with monkeypatch.context() as patch:
+        if stage == "reduce":
+            namespace["validate_carry"](source, 4, False)
+            patch.setattr(setup, "reducer", fail)
+        else:
+            original_transform = setup.transform
+
+            def transform(name, operation, count):
+                if name == stage:
+                    fail()
+                return original_transform(name, operation, count)
+
+            patch.setattr(setup, "transform", transform)
+        with pytest.raises(RuntimeError, match="submission failed"):
+            namespace["validate_carry"](source, 4, False)
+    assert setup.last_length is None
+    assert all(
+        state.data_ptr() == 0 for state in (setup.source, setup.status, setup.output)
+    )
+    np.testing.assert_array_equal(source, original)
+    fills = sum(event[0] == "fill" for event in events)
+    result, invalid = namespace["validate_carry"](source, 4, False)
+    assert not invalid
+    np.testing.assert_array_equal(result, 3)
+    np.testing.assert_array_equal(source, original)
+    assert sum(event[0] == "fill" for event in events) == fills + 1
 
 
 def test_virtual_materialization_precedes_parameter_binding(implementation):
