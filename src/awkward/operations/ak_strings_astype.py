@@ -66,7 +66,9 @@ def _impl(array, to, highlevel, behavior, attrs):
             or layout.parameter("__array__") == "bytestring"
         ):
             if layout.length == 0:
-                return ak.contents.NumpyArray(numpy.empty(0, dtype=np.dtype(to)))
+                return ak.contents.NumpyArray(
+                    layout.backend.nplike.empty(0, dtype=np.dtype(to))
+                )
             layout = ak.operations.without_parameters(
                 layout, highlevel=False, behavior=behavior
             )

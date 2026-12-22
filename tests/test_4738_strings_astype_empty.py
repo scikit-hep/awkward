@@ -54,6 +54,27 @@ def test_strings_astype_empty_option():
         ak.types.OptionType(ak.types.NumpyType("int32")), 0
     )
 
+    masked = ak.mask(ak.Array(["1", "2"])[:0], np.zeros(0, dtype=bool))
+    result = ak.strings_astype(masked, np.int32)
+    assert result.tolist() == []
+    assert result.type == ak.types.ArrayType(
+        ak.types.OptionType(ak.types.NumpyType("int32")), 0
+    )
+
+
+def test_strings_astype_empty_typetracer():
+    array = ak.to_backend(ak.Array(["1", "2"])[:0], "typetracer")
+    result = ak.strings_astype(array, np.float64)
+    assert ak.backend(result) == "typetracer"
+    assert result.type == ak.types.ArrayType(ak.types.NumpyType("float64"), 0)
+
+    array = ak.to_backend(ak.Array([["1.1", "2.2"], ["3.3"]])[:, :0], "typetracer")
+    result = ak.strings_astype(array, np.float64)
+    assert ak.backend(result) == "typetracer"
+    assert result.type == ak.types.ArrayType(
+        ak.types.ListType(ak.types.NumpyType("float64")), 2
+    )
+
 
 def test_strings_astype_nonempty_unchanged():
     result = ak.strings_astype(ak.Array(["1", "22", None, "333"]), np.int64)
