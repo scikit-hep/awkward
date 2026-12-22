@@ -38,6 +38,10 @@ SPECIALIZATIONS = [("sort", np.int64)] + [
 @pytest.fixture(scope="module")
 def reference():
     path = Path(__file__).resolve().parents[1] / "awkward-cpp/tests-spec/kernels.py"
+    if not path.exists():
+        pytest.skip(
+            "generated kernel reference is unavailable; run nox -s prepare -- --tests"
+        )
     spec = importlib.util.spec_from_file_location("offset_origin_reference", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
