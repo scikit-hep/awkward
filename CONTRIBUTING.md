@@ -188,11 +188,11 @@ python -m pytest tests-cuda-kernels-explicit
 
 #### Changing the type-string grammar
 
-`src/awkward/types/_awkward_datashape_parser.py` is generated from `studies/type-parser-2/awkward_datashape_grammar.g` by the [Lark](https://github.com/lark-parser/lark) standalone tool, and the generated file is committed. After editing the grammar, regenerate it:
+`src/awkward/types/_awkward_datashape_parser.py` is generated from `src/awkward/types/_awkward_datashape_grammar.g` by the [Lark](https://github.com/lark-parser/lark) standalone tool, and the generated file is committed. After editing the grammar, regenerate it:
 
 ```bash
 python -m pip install lark
-python -m lark.tools.standalone studies/type-parser-2/awkward_datashape_grammar.g -o src/awkward/types/_awkward_datashape_parser.py
+python -m lark.tools.standalone src/awkward/types/_awkward_datashape_grammar.g -o src/awkward/types/_awkward_datashape_parser.py
 ```
 
 Do not edit the generated file by hand. `tests/test_4561_datashape_parser_matches_grammar.py` checks that it matches the grammar.

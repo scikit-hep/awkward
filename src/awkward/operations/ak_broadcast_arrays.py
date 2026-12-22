@@ -252,7 +252,10 @@ def _impl(
         else:
             return None
 
-    depth_context, lateral_context = NamedAxesWithDims.prepare_contexts(arrays)
+    depth_context, lateral_context = NamedAxesWithDims.prepare_contexts(
+        arrays,
+        unwrap_kwargs={"none_policy": "promote"},
+    )
     out = ak._broadcasting.broadcast_and_apply(
         inputs,
         action,
