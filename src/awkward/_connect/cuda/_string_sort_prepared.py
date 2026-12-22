@@ -97,12 +97,12 @@ class _PreparedOrder:
             self.prefix_state.bind(prefixes, length)
             if self.transform is None:
                 self.transform = make_unary_transform(
-                    d_in=self.iterator, d_out=self.prefix_state, op=self.prefix_op
+                    d_in=self.iterator, d_out=prefixes, op=self.prefix_op
                 )
             stream = _Stream()
             self.transform(
                 d_in=self.iterator,
-                d_out=self.prefix_state,
+                d_out=prefixes,
                 op=self.prefix_op,
                 num_items=length,
                 stream=stream,
