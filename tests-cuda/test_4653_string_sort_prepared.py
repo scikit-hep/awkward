@@ -3,6 +3,8 @@
 import gc
 import importlib
 import weakref
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import numpy as np
 import pytest
@@ -75,3 +77,31 @@ def test_real_inputs_are_released_after_completion():
     del arrays
     gc.collect()
     assert all(ref() is None for ref in refs)
+
+
+def test_per_thread_default_streams_do_not_share_scratch():
+    cp.cuda.runtime.deviceSynchronize()
+    prepared._setup.cache_clear()
+    barrier = Barrier(2)
+
+    def run(seed):
+        with cp.cuda.Device(0), cp.cuda.Stream.ptds:
+            # Attach this thread's context before rendezvous and cache lookup.
+            cp.empty(1)
+            barrier.wait(timeout=60)
+            pending = []
+            for count in (257, 513, 257, 65):
+                words = [bytes([97 + (i + seed) % 20]) for i in range(count)]
+                values = buffers(words)
+                result = prepared.string_order(*values, count, True)
+                expected = sorted(range(count), key=words.__getitem__)
+                pending.append((values, result, expected))
+            cp.cuda.get_current_stream().synchronize()
+            for _values, result, expected in pending:
+                np.testing.assert_array_equal(cp.asnumpy(result), expected)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(run, seed) for seed in (0, 7)]
+        for future in futures:
+            future.result(timeout=180)
+    assert prepared._setup.cache_info().currsize == 2

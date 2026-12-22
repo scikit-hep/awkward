@@ -4,7 +4,7 @@
 
 from collections import OrderedDict
 from functools import lru_cache
-from threading import RLock
+from threading import RLock, current_thread
 
 from cuda.compute import CountingIterator, make_merge_sort, make_unary_transform
 from cuda.compute.op import make_op_adapter
@@ -142,7 +142,7 @@ class _PreparedOrder:
 
 
 @lru_cache(maxsize=8)
-def _setup(device, context, stream, dtypes, ascending):
+def _setup(device, context, stream, dtypes, ascending, thread=None):
     return _PreparedOrder(dtypes, ascending)
 
 
@@ -160,12 +160,17 @@ def string_order(data, starts, stops, runs, length, ascending):
     # Serialize native descriptor mutation even when factories share a cached
     # prepared object. Independent streams overlap once submission returns.
     with _submission_lock:
-        prepared = _setup(
+        key = (
             cp.cuda.runtime.getDevice(),
             cp.cuda.driver.ctxGetCurrent(),
             stream.ptr,
             tuple(array.dtype.str for array in arrays),
             bool(ascending),
+        )
+        # CU_STREAM_PER_THREAD (2) denotes a different GPU stream in each host
+        # thread. Keep its Thread object in the bounded key to avoid ID reuse.
+        prepared = (
+            _setup(*key, thread=current_thread()) if stream.ptr == 2 else _setup(*key)
         )
         prepared(arrays, order, length)
     return order

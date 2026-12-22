@@ -230,6 +230,21 @@ def test_cache_entry_count_is_bounded(implementation, monkeypatch):
     assert module._setup.cache_info().currsize == 8
 
 
+def test_per_thread_stream_handle_has_separate_owners(implementation, monkeypatch):
+    module, buffer, events, current = implementation
+    current[0] = 2
+    monkeypatch.setattr(
+        module.cp.cuda, "get_current_stream", lambda: SimpleNamespace(ptr=2)
+    )
+    owners = [object(), object()]
+    for owner in (owners[0], owners[1], owners[0]):
+        monkeypatch.setattr(module, "current_thread", lambda owner=owner: owner)
+        result = module.string_order(*arrays([b"b", b"a"], buffer), 2, True)
+        assert result.tolist() == [1, 0]
+    assert module._setup.cache_info().currsize == 2
+    assert sum(event[0] == "prepare_sort" for event in events) == 2
+
+
 @pytest.mark.parametrize("stage", ["prefix", "sort"])
 def test_failed_submission_clears_bindings_and_retries(
     implementation, monkeypatch, stage
