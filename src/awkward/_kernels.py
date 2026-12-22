@@ -273,6 +273,7 @@ class CudaComputeKernel(BaseKernel):
         invocation = ak_cuda.Invocation(
             name=self.key[0],
             error_context=ak._errors.ErrorContext.cuda_primary(),
+            legacy=False,
         )
         ak_cuda.cuda_streamptr_to_contexts[cupy_stream_ptr][1].append(invocation)
         token = ak_cuda._active_invocation.set(
@@ -281,9 +282,8 @@ class CudaComputeKernel(BaseKernel):
         try:
             return self._impl(*args)
         except BaseException:
-            # Submission can fail after registering an uninitialized status or
-            # enqueueing work. Keep the slot and buffers until stream completion
-            # without decoding that status or shifting legacy invocation IDs.
+            # Retain queued buffers through completion, but never decode an
+            # uninitialized status left by a failed submission.
             invocation.aborted = True
             raise
         finally:

@@ -23,9 +23,17 @@ class Status:
         return self.value
 
 
+class Stream(SimpleNamespace):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        pass
+
+
 @pytest.fixture
 def state(monkeypatch):
-    stream = SimpleNamespace(ptr=17, synchronize=lambda: None)
+    stream = Stream(ptr=17, synchronize=lambda: None)
     monkeypatch.setattr(cuda, "cuda_streamptr_to_contexts", {})
     monkeypatch.setattr(
         cuda,
@@ -87,7 +95,8 @@ def test_context_and_decoder_failure_cleanup(state):
     cuda.cuda_streamptr_to_contexts[state.ptr] = (Status(cuda.NO_ERROR), [invocation])
     with pytest.raises(ValueError, match="context: index out of range at 2: -9"):
         cuda.synchronize_cuda(state)
-    invocation.deferred_statuses[0] = (Status([]), decode, ())
+    assert invocation.deferred_statuses == []
+    invocation, _ = enqueue(state, [], Context())
     cuda.cuda_streamptr_to_contexts[state.ptr] = (Status(cuda.NO_ERROR), [invocation])
     with pytest.raises(ValueError):
         cuda.synchronize_cuda(state)
@@ -140,7 +149,7 @@ def test_stream_isolation_and_scratch_lifetime(state):
     class Scratch:
         pass
 
-    other = SimpleNamespace(ptr=18, synchronize=lambda: None)
+    other = Stream(ptr=18, synchronize=lambda: None)
     first, _ = enqueue(state, [-1, 0])
     second, _ = enqueue(other, [4, 10])
     scratch = Scratch()

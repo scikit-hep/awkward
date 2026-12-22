@@ -6,6 +6,8 @@
 #include "awkward/common.h"
 #include "awkward/util.h"
 
+#include <cstdlib>
+
 
 namespace awkward {
   #define NATIVELY_BIG_ENDIAN (*(uint16_t *)"\0\xff" < 0x100)
@@ -324,6 +326,23 @@ namespace awkward {
     }
 
     std::shared_ptr<OUT> ptr_;
+  };
+
+  /// @class ForthOutputBufferDeleter
+  ///
+  /// @brief `std::shared_ptr` deleter for ForthOutputBuffer storage, which
+  /// is allocated with `malloc` so that it can grow with `realloc`.
+  ///
+  /// Setting `released` hands ownership of the pointer back to the buffer
+  /// (just before it is passed to `realloc`), so the deleter must not free it.
+  class ForthOutputBufferDeleter {
+  public:
+    void operator()(void* p) const noexcept {
+      if (!released) {
+        std::free(p);
+      }
+    }
+    bool released = false;
   };
 
 }

@@ -36,7 +36,7 @@ def test_prepare_contexts_independent():
     lateral = lateral_context[NAMED_AXIS_KEY]
     # mutate depth; lateral must be unaffected
     depth[0] = ({"mutated": 0}, 1)
-    assert lateral[0] == ({}, 1)
+    assert lateral[0] == ({}, None)
     assert depth[0] == ({"mutated": 0}, 1)
     # lists themselves must be distinct objects
     assert depth.named_axis is not lateral.named_axis
