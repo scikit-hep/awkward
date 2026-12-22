@@ -78,6 +78,27 @@ def test_regular_array_without_option():
     assert str(result.type) == "2 * 2 * int64"
 
 
+@pytest.mark.parametrize("axis", [1, None])
+def test_bitmasked_in_empty_listarray(axis):
+    content = ak.contents.BitMaskedArray(
+        ak.index.IndexU8(np.zeros(0, np.uint8)),
+        ak.contents.NumpyArray(np.zeros(0)),
+        valid_when=False,
+        length=0,
+        lsb_order=False,
+    )
+    array = ak.Array(
+        ak.contents.ListArray(
+            ak.index.Index64(np.zeros(0, np.int64)),
+            ak.index.Index64(np.zeros(0, np.int64)),
+            content,
+        )
+    )
+    result = ak.drop_none(array, axis=axis)
+    assert result.to_list() == []
+    assert str(result.type) == "0 * var * float64"
+
+
 def test_typetracer():
     array = ak.zip({"x": [[1, 2], [3]], "y": [[None, 4], [5]]}, depth_limit=1)
     tt = ak.Array(array.layout.to_typetracer(forget_length=True))
