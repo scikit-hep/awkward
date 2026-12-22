@@ -230,12 +230,15 @@ def _impl(x, weight, ddof, axis, keepdims, mask_identity, highlevel, behavior, a
                 attrs=ctx.attrs,
             )
 
+        # x (strings: one dimension fewer than out), or x * weight (weight can
+        # have more dimensions than x; strings cannot be weighted)
+        reduced = x if weight is None else out
         if axis is None:
             if not keepdims:
-                out = out[(0,) * x.ndim]
+                out = out[(0,) * reduced.ndim]
         else:
             if not keepdims:
-                posaxis = maybe_posaxis(x.layout, axis, 1)
+                posaxis = maybe_posaxis(reduced.layout, axis, 1)
                 out = out[(slice(None, None),) * posaxis + (0,)]
 
         wrapped = ctx.without_attr(NAMED_AXIS_KEY).wrap(

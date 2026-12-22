@@ -53,6 +53,18 @@ def test_values():
     )
 
 
+def test_weight_with_more_dimensions():
+    x = ak.Array([1.0, 2.0])
+    weight = ak.Array([[1.0, 1.0], [2.0]])
+    assert ak.mean(x, weight=weight) == pytest.approx(1.5)
+    assert ak.mean(x, weight=weight, axis=-1).to_list() == [1.0, 2.0]
+    assert ak.mean(x, weight=weight, keepdims=True).to_list() == [[1.5]]
+    assert ak.var(x, weight=weight) == pytest.approx(0.25)
+    assert ak.var(x, weight=weight, keepdims=True).to_list() == [[0.25]]
+    assert ak.std(x, weight=weight) == pytest.approx(0.5)
+    assert ak.std(x, weight=weight, keepdims=True).to_list() == [[0.5]]
+
+
 def test_numeric_unchanged():
     array = ak.Array([[1.0, 2.0, 3.0], [], [4.0]])
     assert ak.mean(array, axis=-1).to_list()[0] == 2.0
