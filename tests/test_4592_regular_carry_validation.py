@@ -350,14 +350,35 @@ def test_strided_snapshot_preserves_identity_and_mutation(
     assert (result is source) == (copied or not np.any(np.array(values) < 0))
 
 
-def test_backend_validation_default_does_not_inspect_data():
+@pytest.mark.parametrize("copied", [False, True])
+@pytest.mark.parametrize("values", [[], [0, 2], [-1, 0], [-9, -8, 0], [-1, 3], [3]])
+def test_generic_backend_validation_matches_eager(values, copied):
     from awkward._backends.numpy import NumpyBackend
+
+    source = np.array(values, dtype=np.int64)
+    expected_source = source.copy()
+    expected, expected_invalid = eager(expected_source, 3, copied)
+    result, invalid = NumpyBackend.instance().validate_carry(source, 3, copied)
+    np.testing.assert_array_equal(result, expected)
+    np.testing.assert_array_equal(source, expected_source)
+    assert invalid == expected_invalid
+    assert (result is source) == (copied or not np.any(np.array(values) < 0))
+
+
+def test_typetracer_backend_validation_does_not_inspect_data(monkeypatch):
     from awkward._backends.typetracer import TypeTracerBackend
     from awkward._nplikes.shape import unknown_length
 
-    # The default hook must also accept shape-only input without reading it.
-    for backend in (NumpyBackend.instance(), TypeTracerBackend.instance()):
-        assert backend.maybe_validate_carry(object(), unknown_length, False) is None
+    backend = TypeTracerBackend.instance()
+    source = ak.index.Index64.empty(unknown_length, backend.nplike).data
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("typetracer validation must not reduce index values")
+
+    monkeypatch.setattr(type(backend.nplike), "any", forbidden)
+    result, invalid = backend.validate_carry(source, unknown_length, False)
+    assert result is source
+    assert not invalid
 
 
 @pytest.mark.thread_unsafe
@@ -381,7 +402,7 @@ def test_cuda_backend_validation_delegates_lazily(monkeypatch, copied):
     monkeypatch.setitem(sys.modules, module.__name__, module)
     # No CuPy allocation/initialization is needed to test this delegation.
     backend = object.__new__(CupyBackend)
-    assert backend.maybe_validate_carry(source, 3, copied) is result
+    assert backend.validate_carry(source, 3, copied) is result
     assert len(calls) == 1
     assert calls[0][0] is source
     assert calls[0][1:] == (3, copied)
@@ -419,7 +440,7 @@ def test_regular_carry_dispatches_validation_through_backend(monkeypatch, invali
         calls.append((source.copy(), length, copied))
         return normalized, invalid
 
-    monkeypatch.setattr(NumpyBackend, "maybe_validate_carry", validate)
+    monkeypatch.setattr(NumpyBackend, "validate_carry", validate)
     layout = ak.contents.RegularArray(ak.contents.NumpyArray(np.arange(6)), 2)
     source = np.array([-1, 0], dtype=np.int64)
     if invalid:

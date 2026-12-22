@@ -11,7 +11,7 @@ from awkward._nplikes.numpy import Numpy
 from awkward._nplikes.numpy_like import NumpyLike, NumpyMetadata
 from awkward._nplikes.shape import ShapeItem
 from awkward._singleton import PublicSingleton
-from awkward._typing import Callable, NominalMeta, TypeAlias, TypeVar
+from awkward._typing import Callable, NominalMeta, TypeAlias, TypeVar, cast
 
 np = NumpyMetadata.instance()
 numpy = Numpy.instance()
@@ -48,16 +48,24 @@ class Backend(PublicSingleton, ABC, metaclass=NominalMeta):
     def prepare_reducer(self, reducer: ak._reducers.Reducer) -> ak._reducers.Reducer:
         return reducer
 
-    def maybe_validate_carry(
+    def validate_carry(
         self, where: ArrayLike, length: ShapeItem, copied: bool
-    ) -> tuple[ArrayLike, bool] | None:
-        """Optionally normalize RegularArray row indices and check upper bounds.
+    ) -> tuple[ArrayLike, bool]:
+        """Normalize row indices and report an upper-bound failure before gathering.
 
-        Return normalized indices and an invalid flag, or None to use the
-        generic layout checks. A specialized implementation must preserve the
-        caller's copy permission and finish validation before gathering content.
+        Add length once to negative indices, preserving the caller's copy
+        permission. Shape-only backends do not inspect index values.
         """
-        return None
+        negative = where < 0
+        if not self.nplike.known_data:
+            return where, False
+
+        if self.nplike.any(negative):
+            if not copied:
+                where = self.nplike.asarray(where, copy=True)
+            where[negative] += cast(int, length)
+
+        return where, bool(self.nplike.any(where >= length))
 
     def format_kernel_error(
         self,

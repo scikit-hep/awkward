@@ -30,7 +30,7 @@ class CupyBackend(Backend):
         super().__init__()
         self._cupy = Cupy.instance()
 
-    def maybe_validate_carry(
+    def validate_carry(
         self, where: ArrayLike, length: ShapeItem, copied: bool
     ) -> tuple[ArrayLike, bool]:
         from awkward._connect.cuda._regular_carry_validation import validate_carry
