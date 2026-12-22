@@ -417,16 +417,9 @@ class RegularArray(RegularMeta[Content], Content):
             where = self._backend.nplike.astype(where, dtype=np.int64)
             copied = True
 
-        negative = where < 0
-        if self._backend.nplike.known_data:
-            if self._backend.nplike.any(negative):
-                if not copied:
-                    where = where.copy()
-                    copied = True
-                where[negative] += self.length
-
-            if self._backend.nplike.any(where >= self.length):
-                raise ak._errors.index_error(self, where)
+        where, invalid = self._backend.validate_carry(where, self.length, copied)
+        if invalid:
+            raise ak._errors.index_error(self, where)
 
         if where.shape[0] is unknown_length or self._size is unknown_length:
             nextcarry = ak.index.Index64.empty(unknown_length, self._backend.nplike)
@@ -1090,17 +1083,40 @@ class RegularArray(RegularMeta[Content], Content):
             nextoffsets = self._compact_offsets64(True)
             nextstarts = nextoffsets[:-1]
 
-            outcontent = self._content._reduce_next(
-                reducer,
-                negaxis,
-                nextstarts,
-                shifts,
-                nextoffsets,
-                self.length,
-                mask,
-                keepdims,
-                behavior,
-            )
+            if (
+                self._backend.name == "cuda"
+                and self._content.is_numpy
+                and self._content.purelist_depth == 1
+            ):
+                from awkward._connect.cuda._segment_hint import regular_segment_size
+
+                hint_context = regular_segment_size(
+                    nextoffsets.data, self.length, self._size
+                )
+                with hint_context:
+                    outcontent = self._content._reduce_next(
+                        reducer,
+                        negaxis,
+                        nextstarts,
+                        shifts,
+                        nextoffsets,
+                        self.length,
+                        mask,
+                        keepdims,
+                        behavior,
+                    )
+            else:
+                outcontent = self._content._reduce_next(
+                    reducer,
+                    negaxis,
+                    nextstarts,
+                    shifts,
+                    nextoffsets,
+                    self.length,
+                    mask,
+                    keepdims,
+                    behavior,
+                )
 
             # Same "is the reduction immediately below us?" handling as before,
             # unchanged because it doesn't touch parents/offsets.
@@ -1332,7 +1348,12 @@ class RegularArray(RegularMeta[Content], Content):
             contents = content._remove_structure(backend, options)
             if options["keepdims"]:
                 return [
-                    RegularArray(c, size=c.length, parameters=self._parameters)
+                    RegularArray(
+                        c,
+                        size=c.length,
+                        zeros_length=1,
+                        parameters=self._parameters,
+                    )
                     for c in contents
                 ]
             else:
