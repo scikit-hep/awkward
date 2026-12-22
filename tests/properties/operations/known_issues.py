@@ -919,3 +919,228 @@ def has_issue_4697(a: ak.Array) -> bool:
         elif not (node.is_numpy or node.is_unknown):
             stack.append(node.content)
     return False
+
+
+def has_issue_4701(a: ak.Array) -> bool:
+    """Return `True` if a categorical node is an `IndexedOptionArray`.
+
+    `IndexedOptionArray._argsort_next` merges the option node's
+    parameters into its result, an integer `NumpyArray` of positions,
+    and a `NumpyArray` rejects the `categorical` parameter, so
+    `ak.argsort` fails with `TypeError` ("NumpyArray is not allowed to
+    have parameters["__array__"] = "categorical"") at every axis. The
+    trigger is any categorical `IndexedOptionArray`, over-matching one
+    over lists (on which the call succeeds with positions labeled
+    categorical). Reported:
+    https://github.com/scikit-hep/awkward/issues/4701
+    """
+    return any(
+        isinstance(node, ak.forms.IndexedOptionForm)
+        and node.parameter("__array__") == "categorical"
+        for node in _forms(a.layout.form)
+    )
+
+
+def _forms(form: ak.forms.Form) -> list[ak.forms.Form]:
+    """Return every node of the form."""
+    out = []
+    stack = [form]
+    while stack:
+        node = stack.pop()
+        out.append(node)
+        if node.is_record or node.is_union:
+            stack.extend(node.contents)
+        elif not (node.is_numpy or node.is_unknown):
+            stack.append(node.content)
+    return out
+
+
+def has_issue_2919(a: ak.Array) -> bool:
+    """Return `True` if a list is stored as a `ListArray`.
+
+    The caller applies the option conditions (for `ak.drop_none`, an
+    integer `axis` other than 0). `ak.drop_none` shortens the content
+    of a list before it rebuilds the list's offsets, and
+    `ListArray._rebuild_without_nones` converts the list with its old
+    starts and stops against the shortened content, so a `ListArray`
+    whose starts and stops are not compact fails with `ValueError`
+    ("stops[i] > len(content)"). The trigger is any `ListArray`,
+    compact or not. Reported:
+    https://github.com/scikit-hep/awkward/issues/2919
+    """
+    return any(isinstance(node, ak.forms.ListForm) for node in _forms(a.layout.form))
+
+
+def has_issue_4700(a: ak.Array) -> bool:
+    """Return `True` if a list holds an `IndexedOptionArray` with a 32-bit index.
+
+    The caller applies the option conditions (for `ak.drop_none`, an
+    `axis` other than 0, `None` included).
+    `ListOffsetArray._rebuild_without_nones` looks up the kernel
+    `awkward_ListOffsetArray_drop_none_indexes` by the dtypes of its
+    new offsets (always `int64`), of the indexes of the missing
+    values, and of its own offsets, and the kernel exists only with
+    all three `int32` or all three `int64`. An `IndexedOptionArray`
+    returns the indexes with the dtype of its own index, so with an
+    `Index32` the call fails with `KeyError`. The trigger is any list
+    whose content is such an `IndexedOptionArray`. Reported:
+    https://github.com/scikit-hep/awkward/issues/4700
+    """
+    return any(
+        node.is_list
+        and isinstance(node.content, ak.forms.IndexedOptionForm)
+        and node.content.index == "i32"
+        for node in _forms(a.layout.form)
+    )
+
+
+def has_issue_4699(a: ak.Array) -> bool:
+    """Return `True` if a regular list is in the array.
+
+    The caller applies the option conditions (for `ak.drop_none`, an
+    integer `axis` other than 0). At such an axis, `ak.drop_none`
+    rebuilds each list at the axis with `_rebuild_without_nones`,
+    which `RegularArray` does not define, so the call fails with
+    `AttributeError`. The trigger is any regular list, at any depth
+    (over-matching one away from the axis).
+    Reported: https://github.com/scikit-hep/awkward/issues/4699
+    """
+    return any(isinstance(node, ak.forms.RegularForm) for node in _forms(a.layout.form))
+
+
+def has_issue_4723(a: ak.Array) -> bool:
+    """Return `True` if a categorical node is an `IndexedOptionArray`.
+
+    `IndexedOptionArray._fill_none` and `_fill_none_numeric` give the
+    filled result the option node's own parameters, and the result,
+    a `NumpyArray`, a `UnionArray`, or the list type of a string,
+    rejects the `categorical` parameter, so `ak.fill_none` fails with
+    `TypeError` (e.g., "NumpyArray is not allowed to have
+    parameters["__array__"] = "categorical"") for any value. The
+    trigger is any categorical `IndexedOptionArray`, over-matching
+    one at a level the axis does not fill. Reported:
+    https://github.com/scikit-hep/awkward/issues/4723
+    """
+    return any(
+        isinstance(node, ak.forms.IndexedOptionForm)
+        and node.parameter("__array__") == "categorical"
+        for node in _forms(a.layout.form)
+    )
+
+
+def has_issue_4726(a: ak.Array) -> bool:
+    """Return `True` if the array has a list.
+
+    `ak.argcombinations` replaces the array with its local index at
+    `axis` and computes combinations at the same `axis` of that
+    result, which is shallower, so a negative `axis` other than -1
+    resolves to another level: the call returns combinations at the
+    wrong level, or fails with `AxisError` ("axis=-2 exceeds the depth
+    of this array (1)"). The caller applies the option condition (a
+    negative `axis` other than -1); only an array with a list has such
+    an axis. Reported:
+    https://github.com/scikit-hep/awkward/issues/4726
+    """
+    return a.layout.minmax_depth[1] > 1
+
+
+def has_issue_4725(a: ak.Array) -> bool:
+    """Return `True` if the layout hides a variable-length list.
+
+    `ak.to_regular` checks the lengths of every list in a node's
+    content, including lists the array does not reach: behind a
+    missing value, skipped by an index, or outside the offsets or
+    the starts and stops. It fails with `ValueError` ("cannot convert
+    to RegularArray because subarray lengths are not regular") when
+    such a list's length differs from the others. The trigger is a
+    node that can hide part of its content, over a content with a
+    variable-length list, over-matching hidden lists of the common
+    length and nodes that hide nothing. Reported:
+    https://github.com/scikit-hep/awkward/issues/4725
+    """
+    stack = [a.layout]
+    while stack:
+        node = stack.pop()
+        if node.is_record or node.is_union:
+            stack.extend(node.contents)
+            continue
+        if node.is_numpy or node.is_unknown:
+            continue
+        hides = (
+            node.is_indexed
+            or node.is_list
+            or (node.is_option and not isinstance(node, ak.contents.UnmaskedArray))
+        )
+        if hides and _has_var_list(node.content.form):
+            return True
+        stack.append(node.content)
+    return False
+
+
+def _has_var_list(form: ak.forms.Form) -> bool:
+    """Return `True` if the form has a variable-length list."""
+    return any(
+        isinstance(node, ak.forms.ListForm | ak.forms.ListOffsetForm)
+        for node in _forms(form)
+    )
+
+
+def has_issue_4727(a: ak.Array) -> bool:
+    """Return `True` if an `UnmaskedArray` has an option node under it.
+
+    `UnmaskedArray._fill_none` passes the call to its content instead
+    of returning the content, so `ak.fill_none` at the axis of an
+    `UnmaskedArray` fills the missing values of the option nodes one
+    level deeper, without raising. `ak.top_k` fills missing lists
+    before it selects at an outer axis, and the filled values change
+    the array's type, so `ak.top_k` fails with `ValueError` ("cannot
+    use non-negative axis on a nested list structure of variable
+    depth"). The trigger is an `UnmaskedArray` with an option node
+    anywhere under it, over-matching one at an axis that is not
+    filled. Reported:
+    https://github.com/scikit-hep/awkward/issues/4727
+    """
+    return any(
+        isinstance(node, ak.forms.UnmaskedForm)
+        and any(sub.is_option for sub in _forms(node.content))
+        for node in _forms(a.layout.form)
+    )
+
+
+def has_issue_4738(a: ak.Array) -> bool:
+    """Return `True` if the array has a string or a bytestring.
+
+    `ak.strings_astype` takes the length of the longest string to pad
+    to, which `ak.max` returns as `None` for an empty string array, so
+    `ak.strings_astype` fails with `ctypes.ArgumentError` ("argument
+    4: TypeError: wrong type"), and `ak.zeros_like`, `ak.ones_like`,
+    and `ak.full_like` with a `dtype`, which call it, fail with
+    `TypeError` ("'<' not supported between instances of 'NoneType'
+    and 'int'"). The trigger is any string or bytestring,
+    over-matching one with a string in it. Reported:
+    https://github.com/scikit-hep/awkward/issues/4738
+    """
+    return any(
+        node.parameter("__array__") in ("string", "bytestring")
+        for node in _forms(a.layout.form)
+    )
+
+
+def has_issue_4509(a: ak.Array) -> bool:
+    """Return `True` if the array has a categorical node with complex values.
+
+    `ak.is_valid` and `ak.validity_error` check that a categorical's
+    content is unique, and the check looks up the `awkward_sort`
+    kernel, which has no complex variant, so it fails with `KeyError`.
+    The trigger is a complex leaf anywhere under a categorical node,
+    over-matching complex values nested in records or lists. Reported:
+    https://github.com/scikit-hep/awkward/issues/4509
+    """
+    return any(
+        node.parameter("__array__") == "categorical"
+        and any(
+            sub.is_numpy and sub.primitive.startswith("complex")
+            for sub in _forms(node.content)
+        )
+        for node in _forms(a.layout.form)
+    )
