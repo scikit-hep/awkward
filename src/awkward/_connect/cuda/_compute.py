@@ -30,6 +30,35 @@ cp = cupy_nplike._module
 numpy_nplike = Numpy.instance()
 np = numpy_nplike._module
 
+
+def _current_stream():
+    """CCCL stream adapter for the current CuPy stream.
+
+    Without an explicit stream CCCL launches on the legacy default stream, which
+    a non-blocking CuPy stream does not wait for: callers that then read the
+    output on their current stream could see it before it is written.
+    """
+    stream = cp.cuda.get_current_stream()
+    return SimpleNamespace(__cuda_stream__=lambda: (0, stream.ptr))
+
+
+def _on_current_stream(algorithm):
+    @functools.wraps(algorithm)
+    def launch(*args, stream=None, **kwargs):
+        if stream is None:
+            stream = _current_stream()
+        return algorithm(*args, stream=stream, **kwargs)
+
+    return launch
+
+
+# Every CCCL launch in this module defaults to the caller's current stream.
+inclusive_scan = _on_current_stream(inclusive_scan)
+reduce_into = _on_current_stream(reduce_into)
+select = _on_current_stream(select)
+unary_transform = _on_current_stream(unary_transform)
+segmented_reduce = _on_current_stream(segmented_reduce)
+
 # NOTE: error messages in this module deliberately keep the legacy
 # "... in compiled CUDA code (<kernel name>)" suffix even though these checks
 # run host-side in Python: the generated CUDA unit tests (and downstream
@@ -426,6 +455,7 @@ def _string_order(stringdata, stringstarts, stringstops, run_starts, length, asc
         d_out_keys=order,
         num_items=length,
         op=less,
+        stream=_current_stream(),
     )
     return order
 
@@ -930,7 +960,7 @@ def segmented_sort(
             start_offsets_in=start_o,
             end_offsets_in=end_o,
             order=order,
-            stream=None,
+            stream=_current_stream(),
         )
         if origin:
             toptr[:origin] = fromptr[:origin]
@@ -946,7 +976,7 @@ def segmented_sort(
         start_offsets_in=start_o,
         end_offsets_in=end_o,
         order=order,
-        stream=None,
+        stream=_current_stream(),
     )
     if origin:
         toptr[:origin] = fromptr[:origin]
@@ -1028,7 +1058,7 @@ def segmented_argsort(
         start_offsets_in=start_o,
         end_offsets_in=end_o,
         order=order,
-        stream=None,
+        stream=_current_stream(),
     )
 
     # Convert global indices to segment-local (CPU kernel does `j - start_off`).
@@ -1940,6 +1970,14 @@ def awkward_RegularArray_getitem_jagged_expand(
     ]
 
 
+def awkward_UnionArray_nestedfill_tags_index(
+    totags, toindex, tmpstarts, tag, fromcounts, length
+):
+    from awkward._connect.cuda._unionarray import nestedfill_tags_index
+
+    return nestedfill_tags_index(totags, toindex, tmpstarts, tag, fromcounts, length)
+
+
 # For each position i where fromtags[i] == fromwhich, sets totags[i] = towhich and
 # toindex[i] = fromindex[i] + base. Other positions are left unchanged.
 # Example:
@@ -2442,26 +2480,9 @@ def awkward_RegularArray_getitem_next_range_spreadadvanced(
 def awkward_RegularArray_getitem_next_range(
     tocarry, regular_start, step, length, size, nextsize
 ):
-    if length == 0 or nextsize == 0:
-        return
+    from awkward._connect.cuda._regular_prepared import next_range
 
-    # Vectorised CuPy (minimal allocation): a fresh `fill` closure each call
-    # leaked `tocarry` via unary_transform's op-identity-keyed cache. Computes the
-    # carry in place; the common nextsize==1 case needs a single buffer.
-    dtype = tocarry.dtype.type
-    n = length * nextsize
-    out = cp.arange(n, dtype=dtype)
-    if nextsize == 1:
-        out *= dtype(size)
-        out += dtype(regular_start)
-    else:
-        j = out % nextsize
-        out //= nextsize
-        out *= dtype(size)
-        out += dtype(regular_start)
-        j *= dtype(step)
-        out += j
-    tocarry[:n] = out
+    return next_range(tocarry, regular_start, step, length, size, nextsize)
 
 
 # Used when a RegularArray is indexed by two simultaneous advanced indices.
@@ -2507,21 +2528,9 @@ def awkward_RegularArray_getitem_next_array_advanced(
 def awkward_RegularArray_getitem_next_array(
     tocarry, toadvanced, fromarray, length, lenarray, size
 ):
-    if length == 0 or lenarray == 0:
-        return
+    from awkward._connect.cuda._regular_prepared import next_array
 
-    # Vectorised CuPy (minimal allocation): the per-call `fill_both` closure
-    # leaked via unary_transform's op-identity-keyed cache. Reuses one arange
-    # buffer in place (i = k // lenarray) to stay within the per-call budget.
-    dtype = tocarry.dtype.type
-    n = length * lenarray
-    k = cp.arange(n, dtype=dtype)
-    j = k % lenarray
-    toadvanced[:n] = j
-    k //= lenarray
-    k *= dtype(size)
-    k += fromarray[j].astype(dtype, copy=False)
-    tocarry[:n] = k
+    return next_array(tocarry, toadvanced, fromarray, length, lenarray, size)
 
 
 # Expands a carry index over a RegularArray of fixed-size sublists.
@@ -2529,18 +2538,9 @@ def awkward_RegularArray_getitem_next_array(
 # tocarry[i*size + j] = fromcarry[i]*size + j
 # Example: fromcarry=[2, 0], size=3 → tocarry=[6, 7, 8, 0, 1, 2]
 def awkward_RegularArray_getitem_carry(tocarry, fromcarry, lencarry, size):
-    if lencarry == 0 or size == 0:
-        return
+    from awkward._connect.cuda._regular_prepared import carry
 
-    # Vectorised CuPy: the `fill` closure captured the device array `fromcarry`,
-    # defeating cuda.compute's cache and leaking `tocarry` per call.
-    dtype = tocarry.dtype.type
-    k = cp.arange(lencarry * size, dtype=dtype)
-    i = k // size
-    j = k % size
-    tocarry[: lencarry * size] = (
-        fromcarry[i].astype(dtype, copy=False) * dtype(size) + j
-    )
+    return carry(tocarry, fromcarry, lencarry, size)
 
 
 # Checks whether any two subranges of tmpptr (defined by fromstarts/fromstops) are equal.
@@ -4245,7 +4245,7 @@ def awkward_ListArray_getitem_jagged_numvalid(
 
 # Counts the number of null (missing) entries in an indexed array.
 def awkward_IndexedArray_numnull(numnull, fromindex, lenindex):
-    from awkward._connect.cuda._listoffsetarray import _Stream
+    from awkward._connect.cuda._indexedarray import _Stream
 
     index_dtype = numnull.dtype
     scalar_type = index_dtype.type
@@ -4295,6 +4295,8 @@ def _async_error_slot(kernel_name, messages):
     context = ak_cuda.cuda_streamptr_to_contexts.get(cp.cuda.get_current_stream().ptr)
     if context is None or len(context[1]) == 0 or context[1][-1].name != kernel_name:
         return None, None
+    # This compute implementation writes the shared legacy error word.
+    context[1][-1].legacy = True
     invocation_index = len(context[1]) - 1
     error_value = cp.full(
         1, invocation_index * (1 << ak_cuda.ERROR_BITS), dtype=cp.uint64
@@ -4307,10 +4309,42 @@ def awkward_IndexedArray_simplify(
 ):
     if outerlength == 0:
         return None
+    from awkward._connect.cuda._index_guard import _defer_simplify
     from awkward._connect.cuda._indexedarray import simplify_status
 
-    # This migration reports bounds errors eagerly. Reading the status is an
-    # explicit host synchronization, unlike the former deferred RawKernel path.
+    if _defer_simplify.get():
+        from awkward._connect.cuda import _OwnedError, defer_status
+
+        scratch = []
+        status = simplify_status(
+            toindex,
+            outerindex,
+            outerlength,
+            innerindex,
+            innerlength,
+            keepalive=scratch,
+        )
+
+        def decode(values):
+            row, attempt = values
+            if row >= outerlength:
+                return None
+            error = ValueError(
+                f"index out of range while attempting to get index {attempt} "
+                "(in compiled code: cuda.compute (awkward_IndexedArray_simplify))"
+            )
+            error.id = row
+            error.attempt = attempt
+            return _OwnedError(error)
+
+        return defer_status(
+            status,
+            decode,
+            stream=cp.cuda.get_current_stream(),
+            keepalive=(toindex, outerindex, innerindex, *scratch),
+        )
+
+    # Direct callers retain the eager validation contract.
     row, _attempt = (
         simplify_status(toindex, outerindex, outerlength, innerindex, innerlength)
         .get()
@@ -4456,6 +4490,24 @@ def awkward_UnionArray_filltags_const(totags, totagsoffset, length, base):
         d_out=totags[totagsoffset : totagsoffset + length],
         op=fill_const,
         num_items=length,
+    )
+
+
+def awkward_UnionArray_flatten_length(
+    total_length, fromtags, fromindex, length, offsetsraws
+):
+    from awkward._connect.cuda._unionarray import flatten_length
+
+    return flatten_length(total_length, fromtags, fromindex, length, offsetsraws)
+
+
+def awkward_UnionArray_flatten_combine(
+    totags, toindex, tooffsets, fromtags, fromindex, length, offsetsraws
+):
+    from awkward._connect.cuda._unionarray import flatten_combine
+
+    return flatten_combine(
+        totags, toindex, tooffsets, fromtags, fromindex, length, offsetsraws
     )
 
 
@@ -4716,6 +4768,22 @@ def awkward_UnionArray_validity(tags, index, length, numcontents, lencontents):
     raise ValueError(
         "index[i] >= len(content[tags[i]]) in compiled CUDA code (awkward_UnionArray_validity)"
     )
+
+
+def awkward_NumpyArray_prepare_utf8_to_utf32_padded(
+    fromptr, fromoffsets, offsetslength, outmaxcodepoints
+):
+    from awkward._connect.cuda._utf8 import prepare
+
+    return prepare(fromptr, fromoffsets, offsetslength, outmaxcodepoints)
+
+
+def awkward_NumpyArray_utf8_to_utf32_padded(
+    fromptr, fromoffsets, offsetslength, maxcodepoints, toptr
+):
+    from awkward._connect.cuda._utf8 import decode
+
+    return decode(fromptr, fromoffsets, offsetslength, maxcodepoints, toptr)
 
 
 def awkward_RegularArray_reduce_local_nextparents_64(nextparents, size, length):
