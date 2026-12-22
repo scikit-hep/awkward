@@ -69,23 +69,35 @@ def to_regular(array, axis=1, *, highlevel=True, behavior=None, attrs=None):
     return _impl(array, axis, highlevel, behavior, attrs)
 
 
-def _apply_to_reached(layout, action, depth, depth_context, lateral_context, options):
+def _apply_to_reached(
+    layout, action, continuation, depth, depth_context, lateral_context, options
+):
     # The content of an option, indexed, ListArray, or union node can hold lists
     # that the node does not reach; drop them so that to_RegularArray does not
     # check their lengths.
-    if layout.is_option and not isinstance(layout, ak.contents.UnmaskedArray):
+    if (layout.is_option and not isinstance(layout, ak.contents.UnmaskedArray)) or (
+        layout.is_indexed and layout.parameter("__array__") != "categorical"
+    ):
+        # packing copies the content, so it is done only if the lists that
+        # the node passes on are not regular
+        try:
+            return continuation()
+        except AxisError:
+            raise
+        except ValueError:
+            pass
+
         packed = layout.to_IndexedOptionArray64().to_packed(recursive=False)
-        return ak.contents.IndexedOptionArray.simplified(
+        if layout.is_option:
+            make = ak.contents.IndexedOptionArray.simplified
+        else:
+            make = ak.contents.IndexedArray.simplified
+        return make(
             packed.index,
             packed.content._recursively_apply(
                 action, depth, copy.copy(depth_context), lateral_context, options
             ),
-            parameters=packed.parameters,
-        )
-
-    elif layout.is_indexed and layout.parameter("__array__") != "categorical":
-        return layout.project()._recursively_apply(
-            action, depth, depth_context, lateral_context, options
+            parameters=layout.parameters,
         )
 
     elif isinstance(layout, ak.contents.ListArray):
@@ -128,7 +140,13 @@ def _impl(array, axis, highlevel, behavior, attrs):
             **kwargs,
         ):
             out = _apply_to_reached(
-                layout, action, depth, depth_context, lateral_context, options
+                layout,
+                action,
+                continuation,
+                depth,
+                depth_context,
+                lateral_context,
+                options,
             )
             if out is not None:
                 return out
@@ -143,7 +161,15 @@ def _impl(array, axis, highlevel, behavior, attrs):
 
     else:
 
-        def action(layout, depth, depth_context, lateral_context, options, **kwargs):
+        def action(
+            layout,
+            continuation,
+            depth,
+            depth_context,
+            lateral_context,
+            options,
+            **kwargs,
+        ):
             posaxis = maybe_posaxis(layout, axis, depth)
             if posaxis == depth and layout.is_list:
                 return layout.to_RegularArray()
@@ -155,7 +181,13 @@ def _impl(array, axis, highlevel, behavior, attrs):
 
             else:
                 return _apply_to_reached(
-                    layout, action, depth, depth_context, lateral_context, options
+                    layout,
+                    action,
+                    continuation,
+                    depth,
+                    depth_context,
+                    lateral_context,
+                    options,
                 )
 
         out = ak._do.recursively_apply(layout, action)

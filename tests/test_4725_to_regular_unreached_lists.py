@@ -94,3 +94,38 @@ def test_to_regular_typetracer():
     array = ak.Array(_indexed_option(), backend="typetracer")
     assert str(ak.to_regular(array, axis=1).type) == "3 * option[## * int64]"
     assert str(ak.to_regular(array, axis=None).type) == "3 * option[## * int64]"
+
+
+@pytest.mark.parametrize("axis", [1, None])
+def test_to_regular_typetracer_indexed(axis):
+    array = ak.Array(_indexed(), backend="typetracer")
+    assert str(ak.to_regular(array, axis=axis).type) == "2 * ## * int64"
+
+
+@pytest.mark.parametrize("axis", [1, None])
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda lists: ak.contents.IndexedOptionArray(
+            ak.index.Index64(np.array([0, -1, 2])), lists
+        ),
+        lambda lists: ak.contents.IndexedArray(
+            ak.index.Index64(np.array([0, 2])), lists
+        ),
+        lambda lists: ak.contents.ByteMaskedArray(
+            ak.index.Index8(np.array([1, 0, 1], dtype=np.int8)), lists, valid_when=True
+        ),
+    ],
+)
+def test_to_regular_does_not_copy_regular_content(make, axis):
+    # the lists that are not reached have the same length as the others, so
+    # the content is not copied and the node is kept
+    data = np.arange(6)
+    lists = ak.contents.ListOffsetArray(
+        ak.index.Index64(np.array([0, 2, 4, 6])), ak.contents.NumpyArray(data)
+    )
+    layout = make(lists)
+    result = ak.to_regular(layout, axis=axis, highlevel=False)
+    assert type(result) is type(layout)
+    assert result.to_list() == ak.to_list(layout)
+    assert np.shares_memory(result.content.content.data, data)
