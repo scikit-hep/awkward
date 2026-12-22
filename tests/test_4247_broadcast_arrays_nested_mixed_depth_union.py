@@ -1,7 +1,5 @@
 # BSD 3-Clause License; see https://github.com/scikit-hep/awkward/blob/main/LICENSE
 
-import pytest
-
 import awkward as ak
 
 
@@ -80,5 +78,8 @@ def test_broadcast_arrays_regular_of_union():
     array = ak.Array(ak.contents.RegularArray(inner.layout, 2))
     assert array.layout.purelist_depth == -1
 
-    with pytest.raises(ValueError, match="cannot broadcast"):
-        ak.broadcast_arrays(array, ak.Array([10, 20]))
+    # #4627 left-broadcasts each scalar into its corresponding regular row,
+    # including the list branch of this mixed-depth union (#4625).
+    left, right = ak.broadcast_arrays(array, ak.Array([10, 20]))
+    assert left.to_list() == [[100, 200], [[1], [3]]]
+    assert right.to_list() == [[10, 10], [[20], [20]]]
