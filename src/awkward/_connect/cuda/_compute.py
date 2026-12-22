@@ -420,71 +420,11 @@ def _validated_sort_offsets(offsets, offsetslength, length, kernel_name):
 
 
 def _string_order(stringdata, stringstarts, stringstops, run_starts, length, ascending):
-    from cuda.compute import merge_sort
+    from awkward._connect.cuda._string_sort_prepared import string_order
 
-    order = cp.empty(length, dtype=cp.int64)
-    if length == 0:
-        return order
-
-    prefixes = cp.empty(length, dtype=cp.uint64)
-
-    def prefix(i):
-        start = stringstarts[i]
-        size = min(stringstops[i] - start, 8)
-        value = np.uint64(0)
-        for j in range(8):
-            value = value << np.uint64(8)
-            if j < size:
-                value = value | np.uint64(stringdata[start + j])
-        return value
-
-    unary_transform(
-        d_in=CountingIterator(np.int64(0)),
-        d_out=prefixes,
-        op=prefix,
-        num_items=length,
+    return string_order(
+        stringdata, stringstarts, stringstops, run_starts, length, ascending
     )
-
-    def less(left, right):
-        # Group runs by position, not parent value: a parent may reappear later.
-        if run_starts[left] != run_starts[right]:
-            return np.int8(run_starts[left] < run_starts[right])
-        if prefixes[left] != prefixes[right]:
-            return np.int8(
-                prefixes[left] < prefixes[right]
-                if ascending
-                else prefixes[left] > prefixes[right]
-            )
-        left_start = stringstarts[left]
-        right_start = stringstarts[right]
-        left_length = stringstops[left] - left_start
-        right_length = stringstops[right] - right_start
-        common = min(left_length, right_length)
-        # Zero padding can tie a short string with a longer NUL suffix.
-        # Length comparison below resolves these ties without reading padding.
-        i = 8
-        while i < common:
-            a = stringdata[left_start + i]
-            b = stringdata[right_start + i]
-            if a != b:
-                return np.int8(a < b if ascending else a > b)
-            i += 1
-        if left_length != right_length:
-            return np.int8(
-                left_length < right_length if ascending else left_length > right_length
-            )
-        # A total order makes ties stable even if the underlying sort is not.
-        # Providing stable ties also satisfies the unstable kernel contract.
-        return np.int8(left < right)
-
-    merge_sort(
-        d_in_keys=CountingIterator(np.int64(0)),
-        d_out_keys=order,
-        num_items=length,
-        op=less,
-        stream=_current_stream(),
-    )
-    return order
 
 
 def awkward_ListOffsetArray_argsort_strings(
