@@ -420,44 +420,11 @@ def _validated_sort_offsets(offsets, offsetslength, length, kernel_name):
 
 
 def _string_order(stringdata, stringstarts, stringstops, run_starts, length, ascending):
-    from cuda.compute import merge_sort
+    from awkward._connect.cuda._string_sort_prepared import string_order
 
-    order = cp.empty(length, dtype=cp.int64)
-    if length == 0:
-        return order
-
-    def less(left, right):
-        # Group runs by position, not parent value: a parent may reappear later.
-        if run_starts[left] != run_starts[right]:
-            return np.int8(run_starts[left] < run_starts[right])
-        left_start = stringstarts[left]
-        right_start = stringstarts[right]
-        left_length = stringstops[left] - left_start
-        right_length = stringstops[right] - right_start
-        common = min(left_length, right_length)
-        i = 0
-        while i < common:
-            a = stringdata[left_start + i]
-            b = stringdata[right_start + i]
-            if a != b:
-                return np.int8(a < b if ascending else a > b)
-            i += 1
-        if left_length != right_length:
-            return np.int8(
-                left_length < right_length if ascending else left_length > right_length
-            )
-        # A total order makes ties stable even if the underlying sort is not.
-        # Providing stable ties also satisfies the unstable kernel contract.
-        return np.int8(left < right)
-
-    merge_sort(
-        d_in_keys=CountingIterator(np.int64(0)),
-        d_out_keys=order,
-        num_items=length,
-        op=less,
-        stream=_current_stream(),
+    return string_order(
+        stringdata, stringstarts, stringstops, run_starts, length, ascending
     )
-    return order
 
 
 def awkward_ListOffsetArray_argsort_strings(
@@ -512,22 +479,29 @@ def awkward_NumpyArray_sort_asstrings_uint8(
         num_items=length,
     )
 
-    def copy_string(i):
-        source = order[i]
-        start = starts[source]
-        stop = stops[source]
-        destination = outoffsets[i]
-        j = start
-        while j < stop:
-            toptr[destination + j - start] = fromptr[j]
-            j += 1
+    def copy_byte(i):
+        # Launch over capacity to avoid transferring the byte count to the host.
+        # Keep unused output capacity untouched.
+        if i < outoffsets[length]:
+            low = 0
+            high = length + 1
+            while low < high:
+                middle = (low + high) // 2
+                if outoffsets[middle] <= i:
+                    low = middle + 1
+                else:
+                    high = middle
+            # upper_bound skips repeated offsets from empty strings.
+            string = low - 1
+            source = starts[order[string]] + i - outoffsets[string]
+            toptr[i] = fromptr[source]
         return np.int8(0)
 
     unary_transform(
         d_in=CountingIterator(np.int64(0)),
         d_out=DiscardIterator(),
-        op=copy_string,
-        num_items=length,
+        op=copy_byte,
+        num_items=toptr.size,
     )
 
 
