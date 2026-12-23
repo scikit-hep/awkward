@@ -6,6 +6,173 @@ import pytest
 from tests.test_4486_unionarray_compute import kernels
 
 
+def test_pair_scan_rebinds_inputs_and_reuses_preparation():
+    import gc
+    import weakref
+
+    module, pointers = kernels()
+    namespace = module._Flatten.run.__globals__
+    original = namespace["make_inclusive_scan"]
+    factory_calls, observed, references = [], [], []
+
+    def factory(**build):
+        factory_calls.append(build)
+        prepared = original(**build)
+
+        def call(*, temp_storage, **arguments):
+            if temp_storage is not None:
+                source = arguments["d_in"].array
+                assert source.dtype.names == ("signed", "positive")
+                references.append(weakref.ref(source))
+                observed.append(
+                    (source.copy(), arguments["op"], arguments["init_value"])
+                )
+            return prepared(temp_storage=temp_storage, **arguments)
+
+        return call
+
+    namespace["make_inclusive_scan"] = factory
+    pointers[123] = np.array([4, 1, 1, 5], dtype=np.int64)
+    first_op = first_initial = None
+    for iteration, length in enumerate((3, 65, 1, 129, 4, 65)):
+        # Keep input identities, addresses, values and declared lengths changing.
+        pointers[123] = pointers[123] + iteration
+        tags = np.zeros(length + 2, dtype=np.int8)
+        index = (np.arange(length + 2, dtype=np.int64) + iteration) % 3
+        values = np.diff(pointers[123])[index[:length]]
+        expected = [
+            item
+            for row in index[:length]
+            for item in range(*pointers[123][row : row + 2])
+        ]
+        outtags = np.full(len(expected) + 3, 99, dtype=np.int8)
+        outindex = np.full(len(expected) + 3, 99, dtype=np.int64)
+        offsets = np.full(length + 3, 99, dtype=np.int64)
+        module.flatten_combine(
+            outtags,
+            outindex,
+            offsets,
+            tags,
+            index,
+            length,
+            np.array([123], dtype=np.int64),
+        )
+        np.testing.assert_array_equal(outindex, expected + [99] * 3)
+        np.testing.assert_array_equal(outtags, [0] * len(expected) + [99] * 3)
+        np.testing.assert_array_equal(offsets, np.r_[0, values.cumsum(), 99, 99])
+        pair, operation, initial = observed[-1]
+        np.testing.assert_array_equal(pair["signed"], values)
+        np.testing.assert_array_equal(pair["positive"], np.maximum(values, 0))
+        if iteration == 0:
+            first_op, first_initial = operation, initial
+        assert operation is first_op
+        assert initial is first_initial
+    assert len(factory_calls) == 1
+    gc.collect()
+    assert all(reference() is None for reference in references)
+    for build in factory_calls:
+        assert build["d_in"].array is None
+        assert build["d_out"].array is None
+
+
+@pytest.mark.parametrize("stage", ["bind", "transform", "scan"])
+def test_failed_preparation_clears_all_bindings_and_retries(stage):
+    module, pointers = kernels()
+    pointers[123] = np.array([4, 1, 1, 5], dtype=np.int64)
+    tags = np.zeros(3, dtype=np.int8)
+    index = np.arange(3, dtype=np.int64)
+    table = np.array([123], dtype=np.int64)
+
+    def invoke():
+        output = np.full(7, 99, dtype=np.int64)
+        offsets = np.full(6, 99, dtype=np.int64)
+        module.flatten_combine(
+            np.full(7, 99, dtype=np.int8), output, offsets, tags, index, 3, table
+        )
+        return output, offsets
+
+    invoke()
+    setup = module._flatten_setup(
+        0, 1, 123, tags.dtype.str, index.dtype.str, tags.dtype.str, True
+    )
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("preparation failed")
+
+    with pytest.MonkeyPatch.context() as patch:
+        if stage == "bind":
+            target = setup.algorithms["prefixes"][2]["d_out"]
+            original = module._ArrayState.bind
+
+            def bind(self, array):
+                original(self, array)
+                if self is target:
+                    fail()
+
+            patch.setattr(module._ArrayState, "bind", bind)
+        elif stage == "transform":
+            adapter, _, state = setup.transforms["sizes"]
+            patch.setitem(setup.transforms, "sizes", (adapter, fail, state))
+        else:
+            _, sizes, states = setup.algorithms["prefixes"]
+            patch.setitem(setup.algorithms, "prefixes", (fail, sizes, states))
+        with pytest.raises(RuntimeError, match="preparation failed"):
+            invoke()
+    states = [*setup.states]
+    states.extend(
+        state for _, _, state in setup.transforms.values() if state is not None
+    )
+    states.extend(
+        state for _, _, group in setup.algorithms.values() for state in group.values()
+    )
+    assert all(state.array is None for state in states)
+    output, offsets = invoke()
+    np.testing.assert_array_equal(output, [1, 2, 3, 4, 99, 99, 99])
+    np.testing.assert_array_equal(offsets, [0, -3, -3, 1, 99, 99])
+
+
+def test_structured_proxy_reuses_descriptor_and_clears_pointer():
+    import ast
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    import awkward as ak
+
+    path = Path(ak.__file__).parent / "_connect/cuda/_unionarray.py"
+    node = next(
+        node
+        for node in ast.parse(path.read_text()).body
+        if isinstance(node, ast.ClassDef) and node.name == "_ArrayState"
+    )
+    namespace = {"np": np}
+    exec(
+        compile(ast.Module(body=[node], type_ignores=[]), str(path), "exec"), namespace
+    )
+    dtype = np.dtype([("signed", np.int64), ("positive", np.int64)])
+    state = namespace["_ArrayState"](dtype)
+    descriptor = state.__cuda_array_interface__["descr"]
+    assert descriptor == dtype.descr
+    for address, length in ((4096, 3), (8192, 65), (16384, 1)):
+        state.bind(
+            SimpleNamespace(
+                __cuda_array_interface__={
+                    "shape": (length,),
+                    "strides": None,
+                    "typestr": dtype.str,
+                    "data": (address, False),
+                    "version": 3,
+                }
+            )
+        )
+        bound = state.__cuda_array_interface__
+        assert state.data_ptr() == address and len(state) == length
+        assert bound["descr"] is descriptor
+        state.clear()
+        assert state.data_ptr() == 0 and len(state) == 0
+        assert state.__cuda_array_interface__["descr"] is descriptor
+        assert bound["data"] == (address, False)
+
+
 @pytest.mark.parametrize("padding", [0, 5])
 def test_flatten_reuses_setup_across_more_than_cache_capacity(padding):
     module, pointers = kernels()

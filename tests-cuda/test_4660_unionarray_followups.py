@@ -26,13 +26,16 @@ def test_flatten_pair_scan_varying_lengths_and_streams(dtype, monkeypatch):
     for length in range(1, 43):
         for stream in streams:
             with stream:
-                offsets = cp.asarray([4, 1, 1, 5], dtype=cp.int64)
+                # Change pointee values as well as addresses and lengths;
+                # stale prepared iterator state must not pass by coincidence.
+                host_offsets = np.array([4, 1, 1, 5]) + length
+                offsets = cp.asarray(host_offsets, dtype=cp.int64)
                 pointers = cp.asarray([offsets.data.ptr], dtype=cp.int64)
                 index = cp.arange(length + 2, dtype=dtype) % 3
                 tags = cp.zeros(length + 2, dtype=cp.int8)
                 rows = np.arange(length) % 3
                 expected = [
-                    item for row in rows for item in range(*[4, 1, 1, 5][row : row + 2])
+                    item for row in rows for item in range(*host_offsets[row : row + 2])
                 ]
                 outtags = cp.full(len(expected) + 3, 99, dtype=cp.int8)
                 outindex = cp.full(len(expected) + 3, 99, dtype=cp.int64)
@@ -68,6 +71,26 @@ def test_flatten_pair_scan_varying_lengths_and_streams(dtype, monkeypatch):
             offsets.get(), np.r_[0, np.array([-3, 0, 4])[rows].cumsum(), 99, 99]
         )
     assert module._flatten_setup.cache_info().misses == 2
+    for stream in streams:
+        with stream:
+            setup = module._flatten_setup(
+                cp.cuda.runtime.getDevice(),
+                cp.cuda.driver.ctxGetCurrent(),
+                stream.ptr,
+                np.dtype(np.int8).str,
+                np.dtype(dtype).str,
+                np.dtype(np.int8).str,
+                True,
+            )
+        assert setup.sizes.dtype.names == ("signed", "positive")
+        _, _, scan_states = setup.algorithms["prefixes"]
+        states = [*setup.states, *scan_states.values()]
+        states.extend(
+            state for _, _, state in setup.transforms.values() if state is not None
+        )
+        for state in states:
+            assert state.__cuda_array_interface__["data"] == (0, False)
+            assert state.__cuda_array_interface__["shape"] == (0,)
 
 
 @pytest.mark.parametrize("length", [3, 64, 65, 129])

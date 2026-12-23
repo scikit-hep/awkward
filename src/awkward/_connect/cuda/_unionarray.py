@@ -10,7 +10,6 @@ from cuda.compute import (
     CountingIterator,
     DiscardIterator,
     OpKind,
-    TransformIterator,
     gpu_struct,
     make_inclusive_scan,
     make_reduce_into,
@@ -46,19 +45,30 @@ class _ArrayState:
     # acts on the replacement arrays, not on this Python class.
     def __init__(self, dtype):
         self.dtype = np.dtype(dtype)
+        # Structured dtype descriptions are immutable metadata. Build them
+        # once, rather than asking NumPy to reconstruct the field list on every
+        # bind and clear (both are on the warmed submission path).
+        self._empty_interface = {
+            "shape": (0,),
+            "strides": None,
+            "typestr": self.dtype.str,
+            "data": (0, False),
+            "version": 3,
+        }
+        if self.dtype.fields is not None:
+            self._empty_interface["descr"] = self.dtype.descr
         self.clear()
 
     def bind(self, array):
         interface = array.__cuda_array_interface__
-        self.__cuda_array_interface__ = {
-            "shape": tuple(interface["shape"]),
-            "strides": interface.get("strides"),
-            "typestr": interface["typestr"],
-            "data": (interface["data"][0], False),
-            "version": 3,
-        }
-        if self.dtype.fields is not None:
-            self.__cuda_array_interface__["descr"] = self.dtype.descr
+        bound = self._empty_interface.copy()
+        bound.update(
+            shape=tuple(interface["shape"]),
+            strides=interface.get("strides"),
+            typestr=interface["typestr"],
+            data=(interface["data"][0], False),
+        )
+        self.__cuda_array_interface__ = bound
 
     def __len__(self):
         return self.__cuda_array_interface__["shape"][0]
@@ -67,26 +77,13 @@ class _ArrayState:
         return self.__cuda_array_interface__["data"][0]
 
     def clear(self):
-        self.__cuda_array_interface__ = {
-            "shape": (0,),
-            "strides": None,
-            "typestr": self.dtype.str,
-            "data": (0, False),
-            "version": 3,
-        }
-
-        if self.dtype.fields is not None:
-            self.__cuda_array_interface__["descr"] = self.dtype.descr
+        self.__cuda_array_interface__ = self._empty_interface.copy()
 
 
 @gpu_struct
 class _Prefixes:
     signed: np.int64
     positive: np.int64
-
-
-def _prefixes(value):
-    return _Prefixes(value, max(value, np.int64(0)))
 
 
 def _add_prefixes(left, right):
@@ -101,8 +98,9 @@ class _Flatten:
         self.tags = tags = _ArrayState(tag_dtype)
         self.index = index = _ArrayState(index_dtype)
         self.pointers = pointers = _ArrayState(np.int64)
-        self.sizes = sizes = _ArrayState(np.int64)
-        self.prefixes = prefixes = _ArrayState(_Prefixes.dtype)
+        self.prefix_dtype = _Prefixes.dtype
+        self.sizes = sizes = _ArrayState(self.prefix_dtype if combine else np.int64)
+        self.prefixes = prefixes = _ArrayState(self.prefix_dtype)
         self.outtags = outtags = _ArrayState(output_tag_dtype)
         self.outindex = outindex = _ArrayState(np.int64)
         self.outoffsets = outoffsets = _ArrayState(np.int64)
@@ -117,10 +115,20 @@ class _Flatten:
             outoffsets,
         )
 
-        def size(row):
-            pointer = pointers[tags[row]]
-            at = np.int64(index[row])
-            return _load_i64(pointer, at + 1) - _load_i64(pointer, at)
+        if combine:
+
+            def size(row):
+                pointer = pointers[tags[row]]
+                at = np.int64(index[row])
+                value = _load_i64(pointer, at + 1) - _load_i64(pointer, at)
+                return _Prefixes(value, max(value, np.int64(0)))
+
+        else:
+
+            def size(row):
+                pointer = pointers[tags[row]]
+                at = np.int64(index[row])
+                return _load_i64(pointer, at + 1) - _load_i64(pointer, at)
 
         def fill(item):
             # Upper-bound search skips repeated positions (empty/decreasing
@@ -150,6 +158,8 @@ class _Flatten:
         self.transforms = {}
         self.algorithms = {}
         self.initial = np.asarray(0, dtype=np.int64)
+        self.pair_initial = _Prefixes(np.int64(0), np.int64(0)) if combine else None
+        self.pair_op = make_op_adapter(_add_prefixes) if combine else None
 
     def transform(self, name, operation, output, stream, length=None):
         # Prepared CCCL descriptors retain their last array argument. Bind only
@@ -159,10 +169,10 @@ class _Flatten:
             state = _ArrayState(output.dtype) if hasattr(output, "dtype") else None
             self.transforms[name] = (adapter, None, state)
         adapter, prepared, state = self.transforms[name]
-        if state is not None:
-            state.bind(output)
         target = state if state is not None else output
         try:
+            if state is not None:
+                state.bind(output)
             if prepared is None:
                 prepared = make_unary_transform(
                     d_in=self.iterator, d_out=target, op=adapter
@@ -181,18 +191,14 @@ class _Flatten:
 
     def algorithm(self, name, factory, build, arguments):
         if name not in self.algorithms:
-            states = {
-                key: _ArrayState(build[key].dtype)
-                for key in ("d_in", "d_out")
-                if not isinstance(build[key], TransformIterator)
-            }
+            states = {key: _ArrayState(build[key].dtype) for key in ("d_in", "d_out")}
             self.algorithms[name] = (None, {}, states)
         prepared, sizes, states = self.algorithms[name]
-        for key, state in states.items():
-            state.bind(arguments[key])
-        build = {**build, **states}
-        arguments = {**arguments, **states}
         try:
+            for key, state in states.items():
+                state.bind(arguments[key])
+            build = {**build, **states}
+            arguments = {**arguments, **states}
             if prepared is None:
                 prepared = factory(**build)
                 self.algorithms[name] = (prepared, sizes, states)
@@ -218,7 +224,7 @@ class _Flatten:
 
     def run(self, tags, index, pointers, outputs, length):
         self.length = length
-        sizes = cp.empty(self.length, dtype=cp.int64)
+        sizes = cp.empty(self.length, dtype=self.sizes.dtype)
         bindings = [
             (self.tags, tags[:length]),
             (self.index, index[:length]),
@@ -226,7 +232,7 @@ class _Flatten:
             (self.sizes, sizes),
         ]
         if self.combine:
-            prefixes = cp.empty(self.length, dtype=_Prefixes.dtype)
+            prefixes = cp.empty(self.length, dtype=self.prefix_dtype)
             bindings.extend(
                 zip(
                     (self.prefixes, self.outtags, self.outindex, self.outoffsets),
@@ -234,20 +240,20 @@ class _Flatten:
                     strict=True,
                 )
             )
-        for state, array in bindings:
-            state.bind(array)
         stream = _Stream()
         try:
+            for state, array in bindings:
+                state.bind(array)
             self.transform("sizes", self.size, sizes, stream)
             if self.combine:
-                # One associative pair scan preserves both signed offsets and
-                # positive carry positions, including decreasing offset pairs.
-                source = TransformIterator(self.sizes, _prefixes)
+                # The existing size transform writes pairs directly. Reading
+                # them through a rebound pointer proxy avoids constructing an
+                # iterator (and snapshotting its input pointer) on every call.
                 build = {
-                    "d_in": source,
+                    "d_in": sizes,
                     "d_out": prefixes,
-                    "op": _add_prefixes,
-                    "init_value": _Prefixes(np.int64(0), np.int64(0)),
+                    "op": self.pair_op,
+                    "init_value": self.pair_initial,
                 }
                 arguments = {**build, "num_items": length, "stream": stream}
                 self.algorithm("prefixes", make_inclusive_scan, build, arguments)
