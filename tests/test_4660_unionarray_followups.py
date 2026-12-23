@@ -1,5 +1,7 @@
 # BSD 3-Clause License; see https://github.com/scikit-hep/awkward/blob/main/LICENSE
 
+import sys
+
 import numpy as np
 import pytest
 
@@ -293,6 +295,7 @@ def test_nested_empty_output_still_advances_starts():
     np.testing.assert_array_equal(starts, [0, 5, 0])
 
 
+@pytest.mark.skipif(sys.platform == "emscripten", reason="requires threads")
 @pytest.mark.parametrize("stream", [0, 2, 123])
 @pytest.mark.parametrize("kind", ["length", "combine", "nested"])
 def test_thread_owned_ptds_cache(stream, kind):
