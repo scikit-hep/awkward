@@ -41,6 +41,36 @@ def assert_kwargs_match_signature(
     assert related_keys <= keys
 
 
+def without_categorical(a: ak.Array) -> ak.Array:
+    """Return `a` with the `"categorical"` label dropped from every node.
+
+    A conversion that writes a categorical array as its projected values
+    (`to_json`, `to_numpy`, and `to_arrow` with the default
+    `categorical_as_dictionary=False`) returns it unlabeled, so a
+    roundtrip result equals this array, not `a`. A non-option categorical
+    node is replaced by its projection, because a union may hold an
+    `IndexedArray` only if it is categorical; the other nodes are rebuilt
+    with `copy` rather than their simplifying constructors, which could
+    merge union contents.
+    """
+    return ak.Array(_without_categorical(a.layout), behavior=a.behavior)
+
+
+def _without_categorical(layout: ak.contents.Content) -> ak.contents.Content:
+    parameters = dict(layout.parameters)
+    if parameters.get("__array__") == "categorical":
+        if not layout.is_option:
+            return layout.project()
+        del parameters["__array__"]
+    if layout.is_unknown or layout.is_numpy:
+        return layout
+    if layout.is_record or layout.is_union:
+        contents = [_without_categorical(c) for c in layout.contents]
+        return layout.copy(contents=contents, parameters=parameters)
+    content = _without_categorical(layout.content)
+    return layout.copy(content=content, parameters=parameters)
+
+
 def temporal_sums_fit_int64(a: ak.Array) -> bool:
     """Return `True` if no sum or difference of temporal values can leave int64.
 
