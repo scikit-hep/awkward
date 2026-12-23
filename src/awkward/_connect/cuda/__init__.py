@@ -3,8 +3,6 @@
 
 import contextvars
 import copy
-import glob
-import os
 from threading import RLock
 
 import numpy
@@ -29,7 +27,6 @@ from awkward._connect.cuda.reducers import get_cuda_compute_reducer  # noqa: F40
 
 cuda_streamptr_to_contexts = {}
 kernel_errors = {}
-kernel = None
 
 ERROR_BITS = 8
 NO_ERROR = numpy.iinfo(numpy.uint64).max
@@ -40,74 +37,6 @@ NO_ERROR = numpy.iinfo(numpy.uint64).max
 # objects in workloads that never synchronize explicitly, at the cost of one
 # stream synchronization per MAX_PENDING_INVOCATIONS kernel launches.
 MAX_PENDING_INVOCATIONS = 8192
-
-
-dtype_to_ctype = {
-    numpy.bool_: "bool",
-    numpy.int8: "int8_t",
-    numpy.uint8: "uint8_t",
-    numpy.int16: "int16_t",
-    numpy.uint16: "uint16_t",
-    numpy.int32: "int32_t",
-    numpy.uint32: "uint32_t",
-    numpy.int64: "int64_t",
-    numpy.uint64: "uint64_t",
-    numpy.float32: "float",
-    numpy.float64: "double",
-}
-
-
-def fetch_specialization(keys):
-    specialized_name = keys[0].replace("'", "") + "<"
-
-    keys = keys[1:]
-    for key in keys[:-1]:
-        if dtype_to_ctype.get(key) is None:
-            dtype_string = repr(key)
-            specialized_name = specialized_name + dtype_string.split("'")[1] + "_t, "
-        else:
-            specialized_name = specialized_name + dtype_to_ctype[key] + ", "
-
-    if dtype_to_ctype.get(keys[-1]) is None:
-        dtype_string = repr(keys[-1])
-        specialized_name = specialized_name + dtype_string.split("'")[1] + "_t>"
-    else:
-        specialized_name = specialized_name + dtype_to_ctype[keys[-1]] + ">"
-
-    return specialized_name
-
-
-def fetch_template_specializations(kernel_dict, cuda_src):
-    # Only signatures whose name matches a __global__ template in the CUDA
-    # sources get specialized. This skips kernels dispatched to cuda.compute
-    # and launchers built from several sub-kernels (e.g. '_a', '_b'), while
-    # including those sub-kernels' own signatures.
-    import re
-
-    kernel_templates = set(re.findall(r"__global__\s+void\s+(\w+)\s*\(", cuda_src))
-
-    return [
-        fetch_specialization(list(keys))
-        for keys in kernel_dict
-        if keys[0] in kernel_templates
-    ]
-
-
-def populate_kernel_errors(kernel_name, cu_file):
-    import re
-
-    pattern_errstring = "// message:"
-
-    result_errstring = [_.start() for _ in re.finditer(pattern_errstring, cu_file)]
-
-    err_strings = []
-    for index in result_errstring:
-        error = cu_file[index:]
-        error = error[error.find('"') : error.find("\n")]
-        error = error.replace('"', "")
-        err_strings.append(error)
-
-    kernel_errors[kernel_name] = err_strings
 
 
 _active_invocation = contextvars.ContextVar("awkward_cuda_invocation", default=None)
@@ -249,54 +178,6 @@ def import_cupy(name="Awkward Arrays with CUDA"):
         raise ModuleNotFoundError(error_message.format(name))
 
     return cupy
-
-
-def initialize_cuda_kernels(cupy):
-    if cupy is not None:
-        global kernel
-
-        if kernel is None:
-            import awkward._connect.cuda._kernel_signatures
-
-            cuda_src = f"#define ERROR_BITS {ERROR_BITS}\n#define NO_ERROR {NO_ERROR}"
-
-            cuda_kernels_path = os.path.join(
-                os.path.dirname(os.path.realpath(__file__)), "cuda_kernels"
-            )
-
-            with open(
-                os.path.join(cuda_kernels_path, "cuda_common.cu"),
-                encoding="utf-8",
-            ) as header_file:
-                cuda_src = cuda_src + "\n" + header_file.read()
-            for filename in glob.glob(os.path.join(cuda_kernels_path, "awkward_*.cu")):
-                with open(filename, encoding="utf-8") as cu_file:
-                    cu_code = cu_file.read()
-                    populate_kernel_errors(
-                        filename[filename.find("awkward_") : filename.find(".cu")],
-                        cu_code,
-                    )
-                    cuda_src = cuda_src + "\n" + cu_code
-
-            # Pass an empty Raw Module to fetch all template specializations
-            template_specializations = fetch_template_specializations(
-                awkward._connect.cuda._kernel_signatures.by_signature(None), cuda_src
-            )
-            cuda_kernel_templates = cupy.RawModule(
-                code=cuda_src,
-                options=(
-                    "--std=c++11",
-                    "--diag-suppress=186",
-                ),
-                name_expressions=template_specializations,
-            )
-            kernel = awkward._connect.cuda._kernel_signatures.by_signature(
-                cuda_kernel_templates
-            )
-
-        return kernel
-    else:
-        raise ModuleNotFoundError(error_message.format("Awkward Arrays with CUDA"))
 
 
 def synchronize_cuda(stream=None):

@@ -32,15 +32,6 @@ def write_if_changed(path):
         file.write(content)
 
 
-# Only registered raw kernels need CUDA sources; other supported kernels
-# dispatch through the canonical signature table to cuda.compute.
-cuda_kernels_impl = [
-    "awkward_ListOffsetArray_reduce_nonlocal_nextshifts_64",
-    # Numeric value reducers without compiled CUDA sources are emitted as None
-    # and dispatched through the canonical table to cuda.compute.
-]
-
-
 def reproducible_datetime():
     timestamp = int(os.environ.get("SOURCE_DATE_EPOCH", time.time()))
     build_date = datetime.datetime.fromtimestamp(timestamp, tz=datetime.UTC)
@@ -285,117 +276,18 @@ from numpy import (
     float64,
 )
 
-from awkward._connect.cuda import fetch_specialization
-from awkward._connect.cuda import import_cupy
-
-import math
-
-cupy = import_cupy("Awkward Arrays with CUDA")
+# Signatures the CUDA backend accepts. CupyBackend maps each kernel name to its
+# cuda.compute implementation.
 """
         )
 
-        file.write(
-            """
-def by_signature(cuda_kernel_templates):
-    out = {}
-"""
-        )
-        with open(
-            os.path.join(
-                os.path.dirname(CURRENT_DIR),
-                "src",
-                "awkward",
-                "_connect",
-                "cuda",
-                "cuda_kernels",
-                "cuda_common.cu",
-            ),
-        ) as cu_file:
-            code = cu_file.read()
-            python_code = code[
-                code.find("// BEGIN PYTHON") : code.find("// END PYTHON")
-            ]
-            python_code = python_code.replace("// BEGIN PYTHON", "")
-            python_code = python_code.replace("// ", "    ")
-            file.write(python_code)
-
+        file.write("kernel_signatures = frozenset({\n")
         for spec in specification["kernels"]:
             for childfunc in spec["specializations"]:
                 special = [repr(spec["name"])]
                 [type_to_pytype(x["type"], special) for x in childfunc["args"]]
-                dirlist = [repr(x["dir"]) for x in childfunc["args"]]
-                ispointerlist = [
-                    repr("List" in x["type"] or "ListArray-at" == x.get("role", None))
-                    for x in childfunc["args"]
-                ]
-                if spec["name"] in cuda_kernels_impl:
-                    with open(
-                        os.path.join(
-                            os.path.dirname(CURRENT_DIR),
-                            "src",
-                            "awkward",
-                            "_connect",
-                            "cuda",
-                            "cuda_kernels",
-                            spec["name"] + ".cu",
-                        ),
-                    ) as cu_file:
-                        code = cu_file.read()
-
-                        if "// BEGIN PYTHON" not in code:
-                            file.write(
-                                """
-    def f(grid, block, args):
-        cuda_kernel_templates.get_function(fetch_specialization([{}]))(grid, block, args)
-    f.dir = [{}]
-    f.is_ptr = [{}]
-    out[{}] = f
-""".format(
-                                    ", ".join(special),
-                                    ", ".join(dirlist),
-                                    ", ".join(ispointerlist),
-                                    ", ".join(special),
-                                )
-                            )
-                        else:
-                            python_code = code[
-                                code.find("// BEGIN PYTHON") : code.find(
-                                    "// END PYTHON"
-                                )
-                            ]
-                            python_code = python_code.replace("// BEGIN PYTHON", "")
-                            python_code = python_code.replace("// ", "    ")
-
-                            if "{dtype_specializations}" in python_code:
-                                python_code = python_code.replace(
-                                    "{dtype_specializations}", ", ".join(special[1:])
-                                )
-
-                            file.write(python_code)
-                            file.write(
-                                """    f.dir = [{}]
-    f.is_ptr = [{}]
-    out[{}] = f
-""".format(
-                                    ", ".join(dirlist),
-                                    ", ".join(ispointerlist),
-                                    ", ".join(special),
-                                )
-                            )
-                else:
-                    file.write(
-                        """
-    out[{}] = None
-""".format(
-                            ", ".join(special),
-                        )
-                    )
-
-        file.write(
-            """
-    return out
-"""
-        )
+                file.write("    ({}),\n".format(", ".join(special)))
+        file.write("})\n")
 
     print("Done with  src/awkward/_connect/cuda/_kernel_signatures.py...")
 
