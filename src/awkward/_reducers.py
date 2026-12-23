@@ -556,7 +556,9 @@ class AxisNoneSumOfSquares(SumOfSquares):
         nplike = array.backend.nplike
         data = array.data
         widened = (
-            data if data.dtype == np.dtype(np.float64) else data.astype(np.float64)
+            data
+            if data.dtype == np.dtype(np.float64)
+            else nplike.astype(data, np.float64)
         )
         result_scalar = nplike.sum(widened * widened, axis=None, dtype=np.float64)
         result_array = nplike.reshape(nplike.asarray(result_scalar), (1,))
