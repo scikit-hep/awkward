@@ -273,6 +273,9 @@ Thanks especially to the gracious help of Awkward Array contributors (including 
       <td align="center" valign="top" width="14.28%"><a href="https://roshan-ramani.vercel.app/"><img src="https://avatars.githubusercontent.com/u/154859727?v=4&size=100" width="100px" height="100px" alt="Roshan Ramani"/><br /><sub><b>Roshan Ramani</b></sub></a><br /><a href="https://github.com/scikit-hep/awkward/commits?author=rawsun007" title="Code">💻</a> <a href="https://github.com/scikit-hep/awkward/commits?author=rawsun007" title="Documentation">📖</a></td>
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/JoeyTan21"><img src="https://avatars.githubusercontent.com/u/105514503?v=4&size=100" width="100px" height="100px" alt="Joey Tan"/><br /><sub><b>Joey Tan</b></sub></a><br /><a href="https://github.com/scikit-hep/awkward/commits?author=JoeyTan21" title="Code">💻</a></td>
     </tr>
+    <tr>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/vera-rubin"><img src="https://avatars.githubusercontent.com/u/322284620?v=4&size=100" width="100px" height="100px" alt="Nathan Chandrasekar"/><br /><sub><b>Nathan Chandrasekar</b></sub></a><br /><a href="https://github.com/scikit-hep/awkward/commits?author=vera-rubin" title="Code">💻</a></td>
+    </tr>
   </tbody>
 </table>
 
