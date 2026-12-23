@@ -5,7 +5,6 @@ import pytest
 
 import awkward as ak
 from awkward._errors import ErrorContext
-from awkward._nplikes.virtual import VirtualNDArray
 
 cp = pytest.importorskip("cupy")
 
@@ -58,7 +57,7 @@ def test_invalid_field_projection_uses_metadata_note(
 
     monkeypatch.setattr(ErrorContext, "format_argument", forbidden)
     result = array["x"]
-    assert isinstance(result.layout.index.data, VirtualNDArray)
+    assert result.layout.index.is_all_materialized
     assert len(result) == length
     with pytest.raises(ValueError, match="index out of range") as caught:
         if boundary == "drain":
