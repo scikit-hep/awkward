@@ -98,6 +98,7 @@ def _impl(array, axis, highlevel, behavior, attrs):
             out = layout[slicer[[0]]][0]
         else:
             out = layout[slicer[[1]]][0]
+        out = ak.highlevel.prepare_layout(out)
 
     else:
 
