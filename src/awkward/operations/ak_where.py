@@ -107,7 +107,7 @@ def _numeric_leaf(obj, backend):
         return obj if _numeric_leaf(obj.content, backend) is not None else None
     if isinstance(obj, ak.contents.NumpyArray):
         leaf, data = obj, obj.data
-    elif isinstance(obj, ak.contents.Content):
+    elif isinstance(obj, (ak.contents.Content, str, bytes)):
         return None
     else:
         # a promoted scalar is 0-d, which `where` broadcasts
@@ -123,11 +123,29 @@ def _numeric_leaf(obj, backend):
     return leaf
 
 
+def _repeat_string(obj, length, backend):
+    """A string (or bytestring) array of ``length`` copies of ``obj``."""
+    layout = ak.operations.to_layout(obj, string_policy="promote").to_backend(backend)
+    return layout._carry(
+        ak.index.Index64.zeros(length, nplike=backend.nplike), allow_lazy=False
+    )
+
+
 def _impl3(condition, x, y, mergebool, highlevel, behavior, attrs):
     with HighLevelContext(behavior=behavior, attrs=attrs) as ctx:
         layouts = ensure_same_backend(
-            ctx.unwrap(x, allow_record=False, primitive_policy="pass-through"),
-            ctx.unwrap(y, allow_record=False, primitive_policy="pass-through"),
+            ctx.unwrap(
+                x,
+                allow_record=False,
+                primitive_policy="pass-through",
+                string_policy="pass-through",
+            ),
+            ctx.unwrap(
+                y,
+                allow_record=False,
+                primitive_policy="pass-through",
+                string_policy="pass-through",
+            ),
             ctx.unwrap(condition, allow_record=False, primitive_policy="error"),
         )
 
@@ -167,14 +185,18 @@ def _impl3(condition, x, y, mergebool, highlevel, behavior, attrs):
                 backend.nplike.arange(tags.length, dtype=np.int64),
                 nplike=backend.nplike,
             )
-            if not isinstance(x, ak.contents.Content):
+            if isinstance(x, (str, bytes)):
+                x = _repeat_string(x, tags.length, backend)
+            elif not isinstance(x, ak.contents.Content):
                 x = ak.contents.NumpyArray(
                     backend.nplike.repeat(
                         backend.nplike.asarray(x),
                         backend.nplike.shape_item_as_index(tags.length),
                     )
                 )
-            if not isinstance(y, ak.contents.Content):
+            if isinstance(y, (str, bytes)):
+                y = _repeat_string(y, tags.length, backend)
+            elif not isinstance(y, ak.contents.Content):
                 y = ak.contents.NumpyArray(
                     backend.nplike.repeat(
                         backend.nplike.asarray(y),
