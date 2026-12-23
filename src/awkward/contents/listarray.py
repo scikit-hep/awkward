@@ -39,6 +39,7 @@ from awkward.contents.content import (
     ToArrowOptions,
 )
 from awkward.contents.listoffsetarray import ListOffsetArray
+from awkward.errors import AxisError
 from awkward.forms.form import Form, FormKeyPathT
 from awkward.forms.listform import ListForm
 from awkward.index import Index
@@ -1387,6 +1388,10 @@ class ListArray(ListMeta[Content], Content):
             posaxis = maybe_posaxis(self, axis, depth)
             if posaxis is not None and posaxis + 1 == depth:
                 return self._pad_none_axis0(target, clip)
+            elif self.parameter("__array__") in ("string", "bytestring"):
+                raise AxisError(
+                    f"axis={axis} exceeds the depth of this array ({depth})"
+                )
             elif posaxis is not None and posaxis + 1 == depth + 1:
                 _min = ak.index.Index64.empty(1, self._backend.nplike)
                 assert (

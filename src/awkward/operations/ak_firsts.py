@@ -104,7 +104,11 @@ def _impl(array, axis, highlevel, behavior, attrs):
         def action(layout, depth, backend, **kwargs):
             posaxis = maybe_posaxis(layout, axis, depth)
 
-            if posaxis == depth and layout.is_list:
+            if layout.is_leaf or ak._broadcasting.is_string_like(layout):
+                raise AxisError(
+                    f"axis={axis} exceeds the depth of this array ({depth})"
+                )
+            elif posaxis == depth and layout.is_list:
                 # this is a copy of the raw array
                 index = starts = backend.nplike.asarray(
                     layout.starts.data, dtype=np.int64, copy=True
@@ -121,11 +125,6 @@ def _impl(array, axis, highlevel, behavior, attrs):
 
                 return ak.contents.IndexedOptionArray.simplified(
                     ak.index.Index64(index), layout._content
-                )
-
-            elif layout.is_leaf:
-                raise AxisError(
-                    f"axis={axis} exceeds the depth of this array ({depth})"
                 )
 
         out = ak._do.recursively_apply(layout, action, numpy_to_regular=True)

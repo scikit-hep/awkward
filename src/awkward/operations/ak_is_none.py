@@ -89,7 +89,7 @@ def _impl(array, axis, highlevel, behavior, attrs):
                     backend.nplike.zeros(layout.length, dtype=np.bool_)
                 )
 
-        elif layout.is_leaf:
+        elif layout.is_leaf or ak._broadcasting.is_string_like(layout):
             raise AxisError(f"axis={axis} exceeds the depth of this array ({depth})")
 
     out = ak._do.recursively_apply(layout, action, numpy_to_regular=True)
