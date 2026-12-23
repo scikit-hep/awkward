@@ -55,6 +55,10 @@ jobs:
           - '' # use default arch
         dependencies-kind:
           - full
+        exclude:
+          # The x86 job covers Python 3.11 on Windows
+          - runs-on: windows-latest
+            python-version: '3.11'
         include:
           - python-version: '3.11'
             python-architecture: x86
@@ -138,11 +142,17 @@ jobs:
         if: (matrix.python-version == '3.12') && (matrix.runs-on == 'ubuntu-latest')
         run: pipx run nox -s diagnostics -- --check-spec-sorted
 
-      # Not with xdist: these tests are too short for it to pay off
-      - name: Test specification and CPU kernels
+      # Not with xdist: the kernel tests are too short for it to pay off
+      - name: Test specification
+        # These only test the Python reference kernels, so one job is enough
+        if: (matrix.python-version == '3.15') && (matrix.runs-on == 'ubuntu-latest')
         run: >-
           python -m pytest -vv -rs
           awkward-cpp/tests-spec awkward-cpp/tests-spec-explicit
+
+      - name: Test CPU kernels
+        run: >-
+          python -m pytest -vv -rs
           awkward-cpp/tests-cpu-kernels awkward-cpp/tests-cpu-kernels-explicit
 
       - name: Test non-kernels (Python)
@@ -509,14 +519,13 @@ jobs:
 
       # Not with xdist: under emulation, starting the workers costs more than
       # running the tests in parallel saves
-      - name: Test specification and CPU kernels
+      - name: Test CPU kernels
         run: |
           docker run --rm --platform=linux/${ARCH} -e "TERM=${TERM}" \
             -v $(pwd):/awkward the_container \
             /bin/bash -c '
               source .venv/bin/activate && cd /awkward &&
               python -m pytest -vv -rs \
-                awkward-cpp/tests-spec awkward-cpp/tests-spec-explicit \
                 awkward-cpp/tests-cpu-kernels awkward-cpp/tests-cpu-kernels-explicit
             '
 
