@@ -89,6 +89,34 @@ def _to_rectilinear(arg, backend: Backend):
         return arg
 
 
+def _wrap_array_function_result(x, behavior, attrs):
+    if isinstance(x, tuple):
+        wrapped = tuple(_wrap_array_function_result(y, behavior, attrs) for y in x)
+        if hasattr(x, "_fields"):
+            return type(x)(*wrapped)
+        else:
+            return wrapped
+    elif isinstance(x, list):
+        return [_wrap_array_function_result(y, behavior, attrs) for y in x]
+    elif type(x) is dict:
+        return {
+            key: _wrap_array_function_result(value, behavior, attrs)
+            for key, value in x.items()
+        }
+    else:
+        out = ak.operations.ak_to_layout._impl(
+            x,
+            allow_record=True,
+            allow_unknown=True,
+            none_policy="pass-through",
+            regulararray=True,
+            use_from_iter=True,
+            primitive_policy="pass-through",
+            string_policy="pass-through",
+        )
+        return wrap_layout(out, behavior=behavior, allow_other=True, attrs=attrs)
+
+
 def array_function(
     func,
     types,
@@ -110,33 +138,7 @@ def array_function(
         rectilinear_kwargs = {k: _to_rectilinear(v, backend) for k, v in kwargs.items()}
         result = func(*rectilinear_args, **rectilinear_kwargs)
 
-        def wrap_result(x):
-            if isinstance(x, tuple):
-                wrapped = tuple(wrap_result(y) for y in x)
-                if hasattr(x, "_fields"):
-                    return type(x)(*wrapped)
-                else:
-                    return wrapped
-            elif isinstance(x, list):
-                return [wrap_result(y) for y in x]
-            elif type(x) is dict:
-                return {key: wrap_result(value) for key, value in x.items()}
-            else:
-                out = ak.operations.ak_to_layout._impl(
-                    x,
-                    allow_record=True,
-                    allow_unknown=True,
-                    none_policy="pass-through",
-                    regulararray=True,
-                    use_from_iter=True,
-                    primitive_policy="pass-through",
-                    string_policy="pass-through",
-                )
-                return wrap_layout(
-                    out, behavior=behavior, allow_other=True, attrs=attrs
-                )
-
-        return wrap_result(result)
+        return _wrap_array_function_result(result, behavior, attrs)
 
 
 def implements(numpy_function):
@@ -523,6 +525,96 @@ def array_ufunc(ufunc, method: str, inputs, kwargs: dict[str, Any]):
         return tuple(wrapped_out)
 
 
+def cupy_kernel_name(kernel) -> str:
+    return f"{type(kernel).__module__}.{getattr(kernel, '__name__', type(kernel).__name__)}"
+
+
+_numpy_ufunc_of_cupy_ufunc: dict | None = None
+
+
+def _numpy_equivalent_of_cupy_ufunc(kernel):
+    """
+    Return the NumPy ufunc that a CuPy ufunc implements (e.g. `numpy.add` for
+    `cupy.add`), or None for a kernel that has no NumPy counterpart.
+
+    Using the NumPy ufunc lets behavior overloads, string and categorical
+    handling, which are keyed on NumPy ufuncs, apply to CuPy calls too. On the
+    "cuda" backend, NumPy hands the computation back to CuPy, so it still runs
+    on the GPU.
+    """
+    global _numpy_ufunc_of_cupy_ufunc
+    if _numpy_ufunc_of_cupy_ufunc is None:
+        import cupy
+
+        mapping = {}
+        for name in dir(numpy):
+            numpy_ufunc = getattr(numpy, name)
+            cupy_ufunc = getattr(cupy, name, None)
+            if (
+                isinstance(numpy_ufunc, numpy.ufunc)
+                and isinstance(cupy_ufunc, cupy.ufunc)
+                and (numpy_ufunc.nin, numpy_ufunc.nout)
+                == (cupy_ufunc.nin, cupy_ufunc.nout)
+            ):
+                mapping.setdefault(cupy_ufunc, numpy_ufunc)
+        _numpy_ufunc_of_cupy_ufunc = mapping
+
+    # cupy.ufunc and cupy.ElementwiseKernel objects are hashable (by identity)
+    return _numpy_ufunc_of_cupy_ufunc.get(kernel)
+
+
+def array_cupy_elementwise_kernel(kernel, inputs, kwargs: dict[str, Any]):
+    """
+    Args:
+        kernel: a `cupy.ufunc` or `cupy.ElementwiseKernel`
+        inputs: the positional arguments of the call; at least one of them
+            is an Awkward Array or Record
+        kwargs: the keyword arguments of the call
+
+    Implements CuPy's `__cupy_override_elementwise_kernel__` protocol, which
+    `cupy.ufunc.__call__` and `cupy.ElementwiseKernel.__call__` use to hand
+    the call to an argument that knows how to evaluate it. The kernel is
+    applied to the innermost NumPy-like buffers, preserving the structure,
+    in the same way as #ak.Array.__array_ufunc__ applies NumPy ufuncs.
+
+    A CuPy ufunc that has a NumPy counterpart (e.g. `cupy.add`) is applied as
+    that NumPy ufunc, so that it behaves exactly like `numpy.add`, including
+    behavior overloads registered for `numpy.add`. Other kernels (custom
+    `cupy.ElementwiseKernel`s and CuPy-only ufuncs) are applied as they are;
+    behavior overloads for them are looked up under the kernel object itself.
+    """
+    name = cupy_kernel_name(kernel)
+
+    # CuPy calls the hook with the keyword arguments of `cupy.ufunc.__call__`
+    # (out, dtype, casting); `cupy.ElementwiseKernel.__call__` removes its own
+    # (size, stream, block_size) before calling the hook.
+    kwargs = dict(kwargs)
+    if kwargs.pop("out", None) is not None:
+        raise TypeError(
+            f"{name}: the 'out' argument is not supported for Awkward Arrays"
+        )
+    nin = getattr(kernel, "nin", None)
+    if nin is not None and len(inputs) != nin:
+        raise TypeError(
+            f"{name} takes {nin} input argument(s), but {len(inputs)} were given "
+            "(output arguments are not supported for Awkward Arrays)"
+        )
+
+    backend = backend_of(*inputs, coerce_to_common=True)
+    if backend.name != "cuda":
+        raise TypeError(
+            f"{name} can only be applied to Awkward Arrays with the "
+            f"'cuda' backend, not {backend.name!r}; "
+            "use ak.to_backend(array, 'cuda') to move the array to the GPU, "
+            "or use the equivalent NumPy ufunc"
+        )
+
+    numpy_ufunc = _numpy_equivalent_of_cupy_ufunc(kernel)
+    return array_ufunc(
+        kernel if numpy_ufunc is None else numpy_ufunc, "__call__", inputs, kwargs
+    )
+
+
 def action_for_matmul(inputs):
     raise NotImplementedError
 
@@ -530,3 +622,169 @@ def action_for_matmul(inputs):
 def convert_to_array(layout, dtype=None, copy=None):
     out = ak.operations.to_numpy(layout, allow_missing=False)
     return numpy.asarray(out, dtype=dtype, copy=copy)
+
+
+def _contains_record(form) -> bool:
+    if form.is_record:
+        return True
+    elif form.is_union:
+        return any(_contains_record(x) for x in form.contents)
+    elif form.is_numpy or form.is_unknown:
+        return False
+    else:
+        return _contains_record(form.content)
+
+
+def _contains_missing(layout, depth) -> bool:
+    # checked at every level: flattening would silently drop missing lists
+    array = wrap_layout(layout)
+    return any(ak.any(ak.is_none(array, axis=axis), axis=None) for axis in range(depth))
+
+
+def _same_list_structure(left, right) -> bool:
+    if left.length != right.length or left.purelist_depth != right.purelist_depth:
+        return False
+    left, right = wrap_layout(left), wrap_layout(right)
+    for axis in range(1, left.layout.purelist_depth):
+        # compared one axis at a time: equal counts at this axis make the
+        # next axis's counts arrays have the same structure
+        if not ak.all(ak.num(left, axis=axis) == ak.num(right, axis=axis), axis=None):
+            return False
+    return True
+
+
+def _histogram_data(backend: Backend, **named_args):
+    """
+    Flattens the data arguments of a histogram function (the coordinates and
+    the weights), as NumPy does for multidimensional input. This lets ragged
+    Awkward Arrays be histogrammed. As in NumPy, the arguments must all have
+    the same structure, not just the same number of values after flattening.
+    """
+    out = dict.fromkeys(named_args)
+    named_args = {k: v for k, v in named_args.items() if v is not None}
+    if not any(
+        backend_of_obj(v, default=None) is not None
+        and not backend_of_obj(v, default=None).nplike.is_own_array(v)
+        for v in named_args.values()
+    ):
+        # no Awkward data arguments: let NumPy check and flatten them
+        out.update({k: _to_rectilinear(v, backend) for k, v in named_args.items()})
+        return list(out.values())
+
+    if backend.name == "typetracer":
+        raise TypeError(
+            "cannot compute a histogram of typetracer arrays: it needs the data"
+        )
+
+    layouts = {}
+    for name, arg in named_args.items():
+        layout = ak.to_layout(
+            arg,
+            allow_record=False,
+            allow_unknown=False,
+            primitive_policy="error",
+            string_policy="error",
+        ).to_backend(backend)
+        if _contains_record(layout.form):
+            raise TypeError(
+                f"cannot histogram {name!r}: it contains records. Select a field, "
+                f"such as array.fieldname, to histogram its values"
+            )
+        min_depth, max_depth = layout.minmax_depth
+        if min_depth != max_depth:
+            raise TypeError(
+                f"cannot histogram {name!r}: it mixes lists and numbers at the "
+                f"same level (a union of different depths)"
+            )
+        if _contains_missing(layout, max_depth):
+            raise ValueError(
+                f"cannot histogram {name!r}: it contains missing values (None). "
+                f"Remove them with ak.drop_none or replace them with ak.fill_none"
+            )
+        layouts[name] = layout
+
+    (first_name, first), *others = layouts.items()
+    for name, other in others:
+        if not _same_list_structure(first, other):
+            raise ValueError(
+                f"{name!r} should have the same structure (list lengths) as "
+                f"{first_name!r}"
+            )
+
+    for name, layout in layouts.items():
+        out[name] = ak.operations.ak_ravel._impl(
+            layout, highlevel=False, behavior=None, attrs=None
+        ).to_backend_array(allow_missing=False)
+    return list(out.values())
+
+
+def _histogram_backend(*args) -> Backend:
+    return common_backend(frozenset(_find_backends(args)))
+
+
+# The outputs of the histogram functions are counts and bin edges, which are
+# always rectilinear. They are returned as plain NumPy (or CuPy) arrays rather
+# than ak.Array, so that libraries such as Matplotlib can use them directly
+# (https://github.com/scikit-hep/awkward/issues/3703).
+
+
+@implements("histogram")
+def _histogram(a, bins=10, range=None, density=None, weights=None):
+    backend = _histogram_backend(a, bins, range, weights)
+    a, weights = _histogram_data(backend, a=a, weights=weights)
+    return numpy.histogram(
+        a,
+        bins=_to_rectilinear(bins, backend),
+        range=_to_rectilinear(range, backend),
+        density=density,
+        weights=weights,
+    )
+
+
+@implements("histogram_bin_edges")
+def _histogram_bin_edges(a, bins=10, range=None, weights=None):
+    backend = _histogram_backend(a, bins, range, weights)
+    a, weights = _histogram_data(backend, a=a, weights=weights)
+    return numpy.histogram_bin_edges(
+        a,
+        bins=_to_rectilinear(bins, backend),
+        range=_to_rectilinear(range, backend),
+        weights=weights,
+    )
+
+
+@implements("histogram2d")
+def _histogram2d(x, y, bins=10, range=None, density=None, weights=None):
+    backend = _histogram_backend(x, y, bins, range, weights)
+    x, y, weights = _histogram_data(backend, x=x, y=y, weights=weights)
+    return numpy.histogram2d(
+        x,
+        y,
+        bins=_to_rectilinear(bins, backend),
+        range=_to_rectilinear(range, backend),
+        density=density,
+        weights=weights,
+    )
+
+
+@implements("histogramdd")
+def _histogramdd(sample, bins=10, range=None, density=None, weights=None):
+    backend = _histogram_backend(sample, bins, range, weights)
+    if isinstance(sample, (tuple, list)):
+        # a sequence of D coordinate arrays, each of which is flattened
+        *sample, weights = _histogram_data(
+            backend,
+            **{f"sample[{i}]": x for i, x in enumerate(sample)},
+            weights=weights,
+        )
+    else:
+        # an (N, D) array, which must be rectilinear, and N weights
+        sample = _to_rectilinear(sample, backend)
+        weights = _to_rectilinear(weights, backend)
+    return numpy.histogramdd(
+        sample,
+        bins=_to_rectilinear(bins, backend),
+        range=_to_rectilinear(range, backend),
+        density=density,
+        weights=weights,
+    )

@@ -74,7 +74,7 @@ class RegularType(Type):
     def _str(self, indent: str, compact: bool, behavior: Mapping | None) -> list[str]:
         typestr = self._get_typestr(behavior)
         if typestr is not None:
-            out = [f"{typestr}[{self._size}]"]
+            out = [self._str_keyword(f"{typestr}[{self._size}]", behavior)]
 
         else:
             params = self._str_parameters()
