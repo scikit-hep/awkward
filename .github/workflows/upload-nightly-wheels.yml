@@ -1,65 +1,102 @@
 name: Upload nightly wheels to Anaconda Cloud
 
 on:
-  # Run daily at 2:34 UTC to upload nightly wheels to Anaconda Cloud
+  # Run daily at 1:23 UTC
   schedule:
-    - cron: '34 2 * * *'
-  # Run on demand with workflow dispatch
+    - cron: '23 1 * * *'
+  # Run on demand with workflow dispatch; only `main` uploads the wheels
   workflow_dispatch:
+    inputs:
+      force-cpp:
+        description: Build awkward-cpp even if it did not change
+        required: false
+        default: false
+        type: boolean
 
 permissions:
-  actions: read # Required to inspect and download artifacts from prior workflow runs.
+  contents: read
 
 concurrency:
   group: upload-nightly-wheels-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  upload_nightly_wheels:
-    name: Upload nightly wheels to Anaconda Cloud
-    runs-on: ubuntu-slim
-    defaults:
-      run:
-        # The login shell is necessary for the setup-micromamba setup
-        # to work in subsequent jobs.
-        # https://github.com/mamba-org/setup-micromamba#about-login-shells
-        shell: bash -e -l {0}
+  check-cpp:
+    name: Check if awkward-cpp needs a build
     if: github.repository_owner == 'scikit-hep'
+    runs-on: ubuntu-slim
+    permissions:
+      actions: read # Required to inspect prior workflow runs.
+      contents: read
+    outputs:
+      build-cpp: ${{ steps.check.outputs.build-cpp }}
 
     steps:
-      # https://github.com/actions/download-artifact/issues/3#issuecomment-1017141067
-      - name: Download wheel artifacts from last build on 'main'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The channel removes wheels after 30 days, so also build once a week.
+      # Only successful runs count, so a failed build or upload is repeated.
+      - name: Compare with the last nightly that built awkward-cpp
+        id: check
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          FORCE_CPP: ${{ inputs.force-cpp }}
         run: |
-          PROJECT_REPO="scikit-hep/awkward"
-          BRANCH="main"
-          WORKFLOW_NAME="reusable-build-wheels.yml"
-          ARTIFACT_PATTERN="awkward*wheel*"  # awkward-wheel and awkward-cpp-wheels-*
+          build=true
+          if [ "${FORCE_CPP}" != "true" ]; then
+            since=$(date --utc --date="7 days ago" +%Y-%m-%dT%H:%M:%SZ)
+            runs=$(
+              gh run list --repo "${GITHUB_REPOSITORY}" --branch main --status success \
+                --workflow upload-nightly-wheels.yml --created ">${since}" \
+                --json databaseId,headSha --jq '.[] | "\(.databaseId) \(.headSha)"'
+            )
+            while read -r id sha; do
+              [ -n "${id}" ] || continue
+              count=$(
+                gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${id}/artifacts" \
+                  --jq '[.artifacts[] | select(.name | startswith("awkward-cpp-wheels-"))] | length'
+              )
+              [ "${count}" -gt 0 ] || continue
+              echo "Run ${id} built awkward-cpp from ${sha}"
+              if git diff --quiet "${sha}" HEAD -- \
+                awkward-cpp header-only dev \
+                kernel-specification.yml kernel-test-data.json \
+                .github/workflows/reusable-build-wheels.yml
+              then
+                build=false
+              fi
+              break
+            done <<< "${runs}"
+          fi
+          echo "build-cpp=${build}" | tee -a "${GITHUB_OUTPUT}"
 
-          gh run --repo "${PROJECT_REPO}" \
-             list --branch "${BRANCH}" \
-                  --workflow "${WORKFLOW_NAME}" \
-                  --json event,status,conclusion,databaseId > runs.json
-          RUN_ID=$(
-            jq --compact-output \
-              '[
-                .[] |
-                # Filter on "schedule" and "workflow_dispatch" events to main (nightly build) ...
-                select(.event == "schedule" or .event == "workflow_dispatch") |
-                # that have completed successfully ...
-                select(.status == "completed" and .conclusion == "success")
-               ] |
-              # and get ID of latest build of wheels.
-              sort_by(.databaseId) | reverse | .[0].databaseId' runs.json
-          )
-          gh run --repo "${PROJECT_REPO}" view "${RUN_ID}"
-          gh run --repo "${PROJECT_REPO}" \
-             download "${RUN_ID}" --pattern "${ARTIFACT_PATTERN}"
+  build-wheels:
+    needs: [check-cpp]
+    uses: $/.github/workflows/reusable-build-wheels.yml
+    with:
+      build-cpp: ${{ fromJSON(needs.check-cpp.outputs.build-cpp) }}
 
-          mkdir dist
-          mv ${ARTIFACT_PATTERN}/*.whl dist/
-          ls -l dist/
+  upload_nightly_wheels:
+    name: Upload nightly wheels to Anaconda Cloud
+    needs: [build-wheels]
+    # Without a status function, the skipped awkward-cpp jobs could skip this job
+    if: ${{ !cancelled() && needs.build-wheels.result == 'success' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-slim
+
+    steps:
+      # awkward-wheel, and awkward-cpp-wheels-* if they were built
+      - name: Download wheels
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: "awkward*wheel*"
+          path: dist
+          merge-multiple: true
+
+      - name: List wheels
+        run: ls -l dist/
 
       - name: Upload wheels to Anaconda Cloud as nightlies
         uses: scientific-python/upload-nightly-action@5a74a2a4ec19d7ab8b5317c1cdd356c150d92cd0 # 0.6.6
