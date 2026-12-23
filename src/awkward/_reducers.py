@@ -556,7 +556,9 @@ class AxisNoneSumOfSquares(SumOfSquares):
         nplike = array.backend.nplike
         data = array.data
         widened = (
-            data if data.dtype == np.dtype(np.float64) else data.astype(np.float64)
+            data
+            if data.dtype == np.dtype(np.float64)
+            else nplike.astype(data, np.float64)
         )
         result_scalar = nplike.sum(widened * widened, axis=None, dtype=np.float64)
         result_array = nplike.reshape(nplike.asarray(result_scalar), (1,))
@@ -980,7 +982,7 @@ class AxisNoneMin(Min):
             val = (
                 self.initial
                 if self.initial is not None
-                else self._identity_for(data.dtype)
+                else self._identity_for(self._dtype_for_kernel(data.dtype))
             )
             result_scalar = nplike.asarray(val, dtype=data.dtype)
         else:
@@ -1118,7 +1120,7 @@ class AxisNoneMax(Max):
             val = (
                 self.initial
                 if self.initial is not None
-                else self._identity_for(data.dtype)
+                else self._identity_for(self._dtype_for_kernel(data.dtype))
             )
             result_scalar = nplike.asarray(val, dtype=data.dtype)
         else:

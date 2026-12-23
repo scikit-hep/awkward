@@ -1515,9 +1515,35 @@ class ListArray(ListMeta[Content], Content):
                     self._content,
                     parameters=self._parameters,
                 )
-        return layout.to_ListOffsetArray64(False)._to_arrow(
-            pyarrow, mask_node, validbytes, length, options
-        )
+        next = layout.to_ListOffsetArray64(False)
+        # `to_ListOffsetArray64` always widens the starts/stops of this `ListArray`
+        # to 64-bit offsets, but `ListOffsetArray._to_arrow` picks the Arrow type
+        # from the offset width. Widening here would turn `list`, `string` and
+        # `binary` into their `large_` counterparts for a layout that only has
+        # 32-bit indices, so restore the original width when it still fits.
+        starts_dtype = layout._starts.dtype
+        if starts_dtype in (np.dtype(np.int32), np.dtype(np.uint32)):
+            # Only the first `length` lists are converted, and the contiguous path
+            # of `to_ListOffsetArray64` keeps a nonzero first offset, so measure
+            # the span that will be written, as `ListOffsetArray._to_arrow` does.
+            offsets = next._offsets.data[: length + 1]
+            start, stop = offsets[0], offsets[-1]
+            # int32 starts can still need more than 32 bits after compaction (lists
+            # may overlap), so only narrow when the offsets fit. uint32 follows
+            # `ListOffsetArray._to_arrow`, which narrows only below int32 max.
+            if starts_dtype == np.dtype(np.int32):
+                fits = stop - start <= np.iinfo(np.int32).max
+            else:
+                fits = stop - start < np.iinfo(np.int32).max
+            if fits:
+                next = ak.contents.ListOffsetArray(
+                    ak.index.Index(
+                        self._backend.nplike.astype(offsets - start, np.int32)
+                    ),
+                    next._content[start:stop],
+                    parameters=next._parameters,
+                )
+        return next._to_arrow(pyarrow, mask_node, validbytes, length, options)
 
     def _to_cudf(self, cudf: Any, mask: Content | None, length: int):
         return self.to_ListOffsetArray64(False)._to_cudf(cudf, mask, length)
