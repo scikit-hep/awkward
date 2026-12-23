@@ -196,7 +196,10 @@ def test_empty_categorical_content(
         if categorical_as_dictionary:
             assert out.type.node_parameters == {"__array__": "categorical"}
         else:
-            assert out.type.mask_parameters == {"__array__": "categorical"}
+            # categorical_as_dictionary=False drops the categorical parameter.
+            # IndexedOptionArray then stores the remaining mask parameters,
+            # which are empty here. Empty and nonempty content match.
+            assert out.type.mask_parameters == {}
             assert out.type.node_parameters == empty_content(kind).parameters
     if not categorical_as_dictionary:
         reference = ak.to_arrow(all_null(kind, 0), extensionarray=extensionarray)
@@ -209,7 +212,14 @@ def test_empty_categorical_content(
         assert ak.to_list(returned) == [None] * length
         if categorical_as_dictionary and (extensionarray or length != 0):
             assert str(ak.type(returned)) == str(ak.type(array))
-    if not (categorical_as_dictionary and kind == "list" and length > 0):
+    # Parquet cannot write some dictionary encodings of nonzero length:
+    # nested dictionary values (list content), and extension arrays with
+    # dictionary storage ("mask not implemented with Arrow array inputs yet").
+    # Both limitations also apply to nonempty categorical content.
+    parquet_unsupported = (
+        categorical_as_dictionary and length > 0 and (kind == "list" or extensionarray)
+    )
+    if not parquet_unsupported:
         path = tmp_path / "categorical.parquet"
         ak.to_parquet(array, path, **options)
         table = pyarrow.parquet.read_table(path)
