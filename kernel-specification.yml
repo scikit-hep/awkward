@@ -2239,37 +2239,6 @@ kernels:
               tocarry[i] = array[i]
     automatic-tests: false
 
-  - name: awkward_ListOffsetArray_reduce_local_nextparents_64
-    specializations:
-      - name: awkward_ListOffsetArray32_reduce_local_nextparents_64
-        args:
-          - {name: nextparents, type: "List[int32_t]", dir: out}
-          - {name: offsets, type: "Const[List[int32_t]]", dir: in, role: reducer-offsets}
-          - {name: length, type: "int64_t", dir: in, role: reducer-length}
-          - {name: nextparents_length, type: "int64_t", dir: in, role: default}
-      - name: awkward_ListOffsetArray64_reduce_local_nextparents_64
-        args:
-          - {name: nextparents, type: "List[int64_t]", dir: out}
-          - {name: offsets, type: "Const[List[int64_t]]", dir: in, role: reducer-offsets}
-          - {name: length, type: "int64_t", dir: in, role: reducer-length}
-          - {name: nextparents_length, type: "int64_t", dir: in, role: default}
-      - name: awkward_ListOffsetArrayU32_reduce_local_nextparents_64
-        args:
-          - {name: nextparents, type: "List[uint32_t]", dir: out}
-          - {name: offsets, type: "Const[List[uint32_t]]", dir: in, role: reducer-offsets}
-          - {name: length, type: "int64_t", dir: in, role: reducer-length}
-          - {name: nextparents_length, type: "int64_t", dir: in, role: default}
-    description: "DEPRECATED: offsets -> parents converter (local reduction path). The offsets-pipeline migration passes self._offsets as the next-layer offsets and does not need a parents-form. Kept for ABI compatibility."
-    definition: |
-      def awkward_ListOffsetArray_reduce_local_nextparents_64(nextparents, offsets, length, nextparents_length):
-          initialoffset = offsets[0]
-          for i in range(length):
-              j = offsets[i] - initialoffset
-              while j < (offsets[i + 1] - initialoffset) and j < nextparents_length:
-                  nextparents[j] = i
-                  j = j + 1
-    automatic-tests: false
-
   - name: awkward_ListOffsetArray_reduce_nonlocal_maxcount_offsetscopy_64
     specializations:
       - name: awkward_ListOffsetArray_reduce_nonlocal_maxcount_offsetscopy_64

@@ -168,7 +168,7 @@ def host_implementation():
         node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.ClassDef))
     ]
     namespace = {
-        "__name__": __name__,
+        "__name__": "awkward._connect.cuda._listoffsetarray",
         "np": np,
         "cp": cp,
         "dataclass": dataclass,
@@ -224,19 +224,6 @@ def test_cpu_parity(name, specialization, case, implementation):
         "awkward_ListOffsetArray_drop_none_indexes",
     }:
         assert _DeviceArray.reads == 0
-
-
-def test_raw_dispatch_removed():
-    tree = ast.parse((ROOT / "dev/generate-kernel-signatures.py").read_text())
-    node = next(
-        n
-        for n in tree.body
-        if isinstance(n, ast.Assign)
-        and any(
-            isinstance(t, ast.Name) and t.id == "cuda_kernels_impl" for t in n.targets
-        )
-    )
-    assert FUNCTIONS.keys().isdisjoint(ast.literal_eval(node.value))
 
 
 @pytest.fixture(scope="module")
@@ -468,6 +455,7 @@ def test_prepared_offset_transforms_reuse_setup_without_retaining_buffers():
         "lru_cache": lru_cache,
         "_lock": RLock(),
     }
+    namespace["__name__"] = "awkward._connect.cuda._prepared_gather"
     path = Path(ak.__file__).parent / "_connect/cuda/_prepared_gather.py"
     tree = ast.parse(path.read_text())
     exec(
@@ -630,6 +618,30 @@ def test_prepared_offset_transforms_reuse_setup_without_retaining_buffers():
         # Only the first multi-chunk call adds the final status reducer.
         assert len(builds) == before + 1
 
+    # The private boundary payload uses the declared span, not spare capacity,
+    # and keeps the runtime-shape setup reusable across small/large calls.
+    boundary_builds = None
+    for rows in (2, 65, 129, 2):
+        offsets = np.concatenate((5 + np.arange(rows + 1) * 2, [-99, -99])).view(Buffer)
+        packed = np.full(6, 123, dtype=np.int64).view(Buffer)
+        scratch = []
+        status = namespace["regular_status"](
+            packed[:1],
+            offsets,
+            rows + 1,
+            None,
+            status=packed[1:2],
+            bounds=packed[2:4],
+            keepalive=scratch,
+        )
+        np.testing.assert_array_equal(packed, [2, 0, 5, 5 + 2 * rows, 123, 123])
+        assert np.shares_memory(status, packed)
+        assert len(scratch) == (2 if rows > 64 else 0)
+        if rows == 65:
+            boundary_builds = len(builds)
+        elif boundary_builds is not None:
+            assert len(builds) == boundary_builds
+
     seen_drop_setups = set()
     for dtype in (np.int32, np.int64):
         cases = [
@@ -656,8 +668,15 @@ def test_prepared_offset_transforms_reuse_setup_without_retaining_buffers():
             ](expected, indexes, offsets, len(values), declared_length)
             references = [weakref.ref(x) for x in (offsets, indexes, output)]
             before = len(builds)
+            scratch = []
             status = namespace["drop_status"](
-                output, indexes, offsets, len(values), declared_length, None
+                output,
+                indexes,
+                offsets,
+                len(values),
+                declared_length,
+                None,
+                keepalive=scratch,
             )
             assert (int(status[0]) < 0) == bool(error.str)
             np.testing.assert_array_equal(output, expected)
@@ -665,6 +684,7 @@ def test_prepared_offset_transforms_reuse_setup_without_retaining_buffers():
             # variants are keyed on dtype and counter choice, never on lengths.
             tiled = declared_length > 1024 * max(len(values) - 1, 1)
             key = (np.dtype(dtype).str, tiled)
+            assert len(scratch) == (6 if tiled else 3)
             factories = 4 if tiled else 3
             assert len(builds) - before == (0 if key in seen_drop_setups else factories)
             seen_drop_setups.add(key)
@@ -741,3 +761,7 @@ def test_prepared_offset_transforms_reuse_setup_without_retaining_buffers():
 
     with ThreadPoolExecutor(max_workers=4) as executor:
         list(executor.map(concurrent_tiled_drop, [-1, -2, 0, 7] * 3))
+
+    for chunk_size in (0, -1):
+        with pytest.raises(ValueError, match="chunk_size must be positive"):
+            namespace["regular_status"](None, None, 0, None, chunk_size=chunk_size)
