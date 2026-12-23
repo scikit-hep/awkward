@@ -583,6 +583,9 @@ def _normalise_item_bool_to_int(item: Content, backend: Backend) -> Content:
         if item_backend.nplike.known_data:
             if isinstance(item_backend.nplike, Jax):
                 raise TypeError("This slice is not supported for JAX differentiation.")
+            # drop any content before the first list and after the last one
+            item = item.to_ListOffsetArray64(True)
+            item = ListOffsetArray(item.offsets, item.content[: item.offsets[-1]])
             # missing values as any integer other than -1 are extremely rare
             isnegative = item.content.index.data < 0
             if item_backend.nplike.any(item.content.index.data < -1):
