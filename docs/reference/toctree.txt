@@ -433,6 +433,7 @@
     :maxdepth: 1
 
     awkwardforth
+    typetracer
 
 .. toctree::
     :caption: Low-level kernels
