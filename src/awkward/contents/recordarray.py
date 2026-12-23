@@ -662,6 +662,12 @@ class RecordArray(RecordMeta[Content], Content):
         else:
             contents = []
             for content in self._contents:
+                if posaxis is None:
+                    content_posaxis = maybe_posaxis(content, axis, depth)
+                    if content_posaxis is not None and content_posaxis + 1 == depth + 1:
+                        raise ValueError(
+                            "arrays of records cannot be flattened (but their contents can be; try a different 'axis')"
+                        )
                 trimmed = content._getitem_range(0, self.length)
                 offsets, flattened = trimmed._offsets_and_flattened(axis, depth)
                 if self._backend.nplike.known_data and offsets.length != 0:
