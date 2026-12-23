@@ -16,6 +16,7 @@
     :caption: Converting rectangular arrays
 
     generated/ak.from_numpy
+    generated/ak.to_dense
     generated/ak.to_numpy
     generated/ak.from_cupy
     generated/ak.to_cupy
@@ -372,6 +373,7 @@
     generated/ak.types.UnionType
     generated/ak.types.UnknownType
     generated/ak.types.from_datashape
+    generated/ak.types.datashape_grammar
     generated/ak.types.is_primitive
     generated/ak.types.primitive_to_dtype
     generated/ak.types.dtype_to_primitive
