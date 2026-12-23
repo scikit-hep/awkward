@@ -4356,7 +4356,7 @@ def awkward_IndexedArray_flatten_nextcarry(
 
     def cond(j):
         if j >= bound[0]:
-            # Reported at the next synchronize_cuda(), like raw CUDA kernels.
+            # Reported at the next synchronize_cuda().
             # Out-of-range entries are not selected (as before), so tocarry is
             # never written past the number of in-range entries.
             _atomic_umin_u64(error_word, error_value[0])
