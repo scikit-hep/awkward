@@ -19,7 +19,7 @@ DTypeLike = AnyType
 # directly into `_connect/cuda/_compute.py`'s CCCL-based helpers, so no
 # subclass of `CudaComputeReducer` is registered. The scaffolding is kept
 # here as the recognised home for future CUDA-specific reducer overloads
-# (mirrors the populated framework in `_connect/jax/reducers.py`).
+# Reducers implement the shared Awkward reducer interface.
 _overloads: dict[type[Reducer], type[CudaComputeReducer]] = {}
 
 

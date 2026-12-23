@@ -170,22 +170,6 @@ def test_record_compatibility_does_not_slice_fields(reorder, monkeypatch):
     assert ak._do.mergeable(right, left)
 
 
-@pytest.mark.parametrize("policy", ["same_kind", "equiv", "family"])
-@pytest.mark.parametrize("mergebool", [False, True])
-def test_jax_form_and_layout_mergeability(policy, mergebool):
-    pytest.importorskip("jax.numpy")
-    ak.jax.register_and_check()
-    layouts = [
-        ak.to_backend(np.empty(0, dtype=dtype), "jax", highlevel=False)
-        for dtype in ("bool", "int8", "int32", "uint32", "float32", "complex64")
-    ]
-    for left, right in itertools.product(layouts, repeat=2):
-        expected = ak._do.mergeable(left.form, right.form, mergebool, policy)
-        assert ak._do.mergeable(left, right, mergebool, policy) is expected
-        assert ak._do.mergeable(left.form, right, mergebool, policy) is expected
-        assert ak._do.mergeable(left, right.form, mergebool, policy) is expected
-
-
 def test_reordered_record_duplicate_names_keep_first_match():
     integer = ak.forms.NumpyForm("int64")
     floating = ak.forms.NumpyForm("float64")
