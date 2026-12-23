@@ -276,8 +276,8 @@ from numpy import (
     float64,
 )
 
-# Signatures the CUDA backend accepts. CupyBackend maps each kernel name to its
-# cuda.compute implementation.
+# Every signature in the specification. CupyBackend rejects any other, and maps
+# the kernels supported on CUDA to their cuda.compute implementations.
 """
         )
 

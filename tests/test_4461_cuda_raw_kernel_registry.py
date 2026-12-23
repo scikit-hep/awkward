@@ -29,9 +29,8 @@ def test_no_raw_cuda_sources_remain():
     assert not list(CUDA.rglob("*.cu"))
 
 
-@pytest.mark.thread_unsafe
-def test_all_kernels_dispatch_to_cuda_compute(monkeypatch):
-    yaml = pytest.importorskip("yaml")
+@pytest.fixture
+def backend(monkeypatch):
     import awkward._connect.cuda
     from awkward._backends.cupy import CupyBackend
 
@@ -43,10 +42,22 @@ def test_all_kernels_dispatch_to_cuda_compute(monkeypatch):
     stub = StubCompute("awkward._connect.cuda._compute")
     monkeypatch.setitem(sys.modules, stub.__name__, stub)
     monkeypatch.setattr(awkward._connect.cuda, "_compute", stub, raising=False)
+    monkeypatch.setattr(awkward._connect.cuda, "import_cupy", lambda *args: None)
+    return object.__new__(CupyBackend)
+
+
+@pytest.mark.thread_unsafe
+def test_unknown_signature_is_rejected(backend):
+    with pytest.raises(KeyError, match=KERNEL):
+        backend._new_kernel((KERNEL, np.float16, np.int64, np.int64))
+
+
+@pytest.mark.thread_unsafe
+def test_all_kernels_dispatch_to_cuda_compute(backend):
+    yaml = pytest.importorskip("yaml")
 
     specification = yaml.safe_load((ROOT / "kernel-specification.yml").read_text())
     names = {kernel["name"] for kernel in specification["kernels"]}
-    backend = object.__new__(CupyBackend)
 
     uncovered = {
         name

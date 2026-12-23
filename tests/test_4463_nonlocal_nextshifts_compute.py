@@ -108,7 +108,9 @@ def host_kernel(builds):
         return launch
 
     def load(filename, names, namespace):
-        tree = ast.parse((CUDA / filename).read_text())
+        # Compile under the real path so that coverage sees the operator bodies.
+        path = CUDA / filename
+        tree = ast.parse(path.read_text())
         body = [
             node
             for node in tree.body
@@ -116,7 +118,8 @@ def host_kernel(builds):
             and (names is None or node.name in names)
         ]
         exec(
-            compile(ast.Module(body=body, type_ignores=[]), filename, "exec"), namespace
+            compile(ast.Module(body=body, type_ignores=[]), str(path), "exec"),
+            namespace,
         )
         return namespace
 
