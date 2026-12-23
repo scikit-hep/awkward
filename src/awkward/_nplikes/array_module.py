@@ -302,9 +302,10 @@ class ArrayModuleNumpyLike(NumpyLike[ArrayLikeT], metaclass=NominalMeta):
             return obj.dtype
         elif isinstance(obj, bool):
             return np.dtype(np.bool_)
-        else:
-            assert isinstance(obj, (int, complex, float))
+        elif isinstance(obj, (int, complex, float)):
             return type(obj)
+        else:
+            return np.dtype(type(obj))
 
     # Does NumPy support value-less ufunc resolution?
     def _apply_ufunc_nep_50(
