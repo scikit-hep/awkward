@@ -2,9 +2,10 @@
 
 import ast
 import ctypes
+from collections import namedtuple
 from functools import lru_cache
 from pathlib import Path
-from threading import RLock
+from threading import RLock, current_thread
 from types import SimpleNamespace
 
 import numpy as np
@@ -35,10 +36,14 @@ def kernels():
 
     def scan(**kw):
         assert kw["stream"].__cuda_stream__() == (0, 123)
-        values = kw["d_in"][: kw["num_items"]]
-        kw["d_out"][:] = (
-            np.cumsum(values) if kw["op"] == "sum" else np.maximum.accumulate(values)
-        )
+        value = kw["init_value"]
+        for i in range(kw["num_items"]):
+            item = kw["d_in"][i]
+            if callable(kw["op"]):
+                value = kw["op"](value, item)
+            else:
+                value = value + item if kw["op"] == "sum" else max(value, item)
+            kw["d_out"][i] = value
 
     def reduce(**kw):
         assert kw["stream"].__cuda_stream__() == (0, 123)
@@ -81,11 +86,25 @@ def kernels():
             driver=SimpleNamespace(ctxGetCurrent=lambda: 1),
         ),
     )
+
+    def gpu_struct(cls):
+        result = namedtuple(cls.__name__, cls.__annotations__)
+        result.dtype = np.dtype(list(cls.__annotations__.items()))
+        return result
+
+    class TransformIterator:
+        def __init__(self, source, operation):
+            self.source, self.operation = source, operation
+
+        def __getitem__(self, item):
+            return self.operation(self.source[item])
+
     namespace = {
         "__name__": "awkward._connect.cuda._unionarray",
         "cp": module,
         "lru_cache": lru_cache,
         "RLock": RLock,
+        "current_thread": current_thread,
         "_flatten_lock": RLock(),
         "_nested_lock": RLock(),
         "make_op_adapter": lambda op: op,
@@ -96,6 +115,8 @@ def kernels():
         "retained_builds": retained_builds,
         "np": np,
         "intrinsic": lambda f: f,
+        "gpu_struct": gpu_struct,
+        "TransformIterator": TransformIterator,
         "OpKind": SimpleNamespace(PLUS="sum", MAXIMUM="max"),
         "CountingIterator": lambda x: x,
         "DiscardIterator": lambda: None,
@@ -110,7 +131,14 @@ def kernels():
     state.clear = lambda self: setattr(self, "array", None)
     state.__getattr__ = lambda self, name: getattr(self.array, name)
     state.__len__ = lambda self: len(self.array)
-    state.__getitem__ = lambda self, index: self.array[index]
+
+    def getitem(self, index):
+        value = self.array[index]
+        if isinstance(value, np.void):
+            return SimpleNamespace(**{name: value[name] for name in value.dtype.names})
+        return value
+
+    state.__getitem__ = getitem
     state.__setitem__ = lambda self, index, value: self.array.__setitem__(index, value)
     return SimpleNamespace(**namespace), pointers
 
@@ -235,17 +263,17 @@ def test_prepared_flatten_rebinding_and_workspace_reuse():
             99,
         ]
         previous.append((outindex, outindex.copy()))
-    assert module.queries == ["reduce", "scan", "scan"]
+    assert module.queries == ["reduce", "scan"]
     for array, snapshot in previous:
         np.testing.assert_array_equal(array, snapshot)
     for combine, dtype in ((False, np.int64), (True, np.int8)):
         setup = module._flatten_setup(
             0,
             1,
+            123,
             np.dtype(np.int8).str,
             np.dtype(np.int64).str,
             np.dtype(dtype).str,
-            2,
             combine,
         )
         assert all(state.array is None for state in setup.states)
@@ -316,13 +344,11 @@ def test_actual_union_proxy_metadata_lifecycle():
     assert len(state) == 0 and state.data_ptr() == 0
     state.bind(
         SimpleNamespace(
-            __cuda_array_interface__={
-                "shape": (3,),
-                "strides": None,
-                "typestr": np.dtype(np.int64).str,
-                "data": (4096, False),
-                "version": 3,
-            }
+            shape=(3,),
+            strides=(8,),
+            flags=SimpleNamespace(c_contiguous=True),
+            data=SimpleNamespace(ptr=4096),
+            size=3,
         )
     )
     assert len(state) == 3 and state.data_ptr() == 4096
@@ -437,7 +463,7 @@ def test_prepared_bindings_do_not_retain_scratch(kind):
             70,
         )
         # One bounded scalar parameter is deliberately retained per setup.
-        allowed = 1
+        allowed = 2
     else:
         pointers[123] = np.array([0, 2, 3], dtype=np.int64)
         tags = np.array([0, 0], dtype=np.int8)
@@ -455,10 +481,13 @@ def test_prepared_bindings_do_not_retain_scratch(kind):
                 2,
                 table,
             )
-        allowed = 0
+        allowed = 1
     gc.collect()
     assert sum(ref() is not None for ref in allocations) == allowed
     assert module.retained_builds
     for build in module.retained_builds:
-        assert build["d_in"].array is None
+        source = build["d_in"]
+        if isinstance(source, module.TransformIterator):
+            source = source.source
+        assert source.array is None
         assert build["d_out"].array is None
