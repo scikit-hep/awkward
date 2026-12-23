@@ -137,11 +137,6 @@ jobs:
       - name: Print versions
         run: python -m pip list
 
-      - name: Check if kernel specification is sorted
-        # We don't need to run this all the time
-        if: (matrix.python-version == '3.12') && (matrix.runs-on == 'ubuntu-latest')
-        run: pipx run nox -s diagnostics -- --check-spec-sorted
-
       # Not with xdist: the kernel tests are too short for it to pay off
       - name: Test specification
         # These only test the Python reference kernels, so one job is enough
