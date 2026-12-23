@@ -64,6 +64,124 @@ def _kernel_unsupported_cast(dtype):
     return None
 
 
+def _resolve_cast_ties(original, casted, local, offsets, parents, ascending):
+    """Reorder runs of equal cast-down keys by their original values.
+
+    Rounding to a narrower float dtype is monotonic (x < y implies
+    cast(x) <= cast(y)), so after argsorting the cast-down keys every element
+    is already in its true position except inside a run of equal keys within
+    one list. Re-sorting just those runs by the original values gives the
+    order in the original dtype. ``local`` holds the per-list indices from
+    ``awkward_argsort`` for the ``parents.shape[0]`` positions the lists cover;
+    ``parents[p]`` is the list of position ``p``. NumPy only.
+    """
+    import numpy as _numpy  # noqa: TID251 (lexsort is not in the nplike API)
+
+    starts = offsets[:-1][parents]
+    index = local + starts
+    key = casted[index]
+    value = original[index]
+    tie = (key[1:] == key[:-1]) & (parents[1:] == parents[:-1])
+    if not (tie & (value[1:] != value[:-1])).any():
+        return local  # no collision hides distinct values
+    run = _numpy.cumsum(_numpy.concatenate([[True], ~tie])) - 1
+    order = _numpy.lexsort((value if ascending else -value, run))
+    return index[order] - starts
+
+
+def _reduce_extended(reducer, array, offsets, starts, shifts, outlength):
+    """Reduce float128/complex256 data (NumPy, known data) in its own precision.
+
+    Returns ``None`` for reducers handled by the float64/complex128 cast.
+    Order-based reducers run the existing kernels on dense ranks. Complex keys
+    rank each component separately, retaining component-wise NaNs so the complex
+    kernels' comparison, tie and position semantics carry over unchanged.
+    """
+    import numpy as _numpy  # noqa: TID251 (unique/ufunc.at are not in the nplike API)
+
+    from awkward import _reducers
+
+    backend = array.backend
+    (data,) = maybe_materialize(array.data)
+    name = reducer.name
+
+    if isinstance(
+        reducer, (_reducers.AxisNoneSum, _reducers.AxisNoneMin, _reducers.AxisNoneMax)
+    ):
+        return reducer.apply(array, offsets, starts, shifts, outlength)
+
+    if name in ("any", "all", "count_nonzero"):
+        # x != 0 is exact; a cast can underflow tiny values to 0.
+        nonzero = NumpyArray(data != 0, backend=backend)
+        return reducer.apply(nonzero, offsets, starts, shifts, outlength)
+
+    if name in ("sum", "prod") and type(reducer) in (_reducers.Sum, _reducers.Prod):
+        counts = offsets.data[1:] - offsets.data[:-1]
+        # NumPy repeat requires native-width counts on 32-bit platforms.
+        parents = _numpy.repeat(
+            _numpy.arange(outlength, dtype=np.int64), counts.astype(_numpy.intp)
+        )
+        values = data[offsets.data[0] : offsets.data[-1]]
+        if name == "sum":
+            result = _numpy.zeros(outlength, dtype=data.dtype)
+            _numpy.add.at(result, parents, values)
+        else:
+            result = _numpy.ones(outlength, dtype=data.dtype)
+            _numpy.multiply.at(result, parents, values)
+        return NumpyArray(result, backend=backend)
+
+    if name in ("argmin", "argmax", "min", "max"):
+        if data.dtype.kind == "c":
+            # A single real rank cannot represent complex comparisons with NaN:
+            # a NaN imaginary part still permits comparison of the real parts.
+            keys = _numpy.empty(data.shape, dtype=np.complex128)
+            for component, target in ((data.real, keys.real), (data.imag, keys.imag)):
+                _, inverse = _numpy.unique(component, return_inverse=True)
+                target[:] = inverse.reshape(-1)
+                target[_numpy.isnan(component)] = _numpy.nan
+            ranked = NumpyArray(keys, backend=backend)
+            if name in ("argmin", "argmax"):
+                return reducer.apply(ranked, offsets, starts, shifts, outlength)
+
+            # Complex min/max select the first value, then use exactly the
+            # argmin/argmax comparison. Zero starts and no shifts give absolute
+            # positions, allowing us to gather without narrowing the values.
+            positional = _reducers.ArgMin() if name == "min" else _reducers.ArgMax()
+            positions = positional.apply(
+                ranked,
+                offsets,
+                ak.index.Index64.zeros(outlength, backend.nplike),
+                None,
+                outlength,
+            ).data
+            identity = reducer.initial
+            if identity is None:
+                identity = _numpy.inf if name == "min" else -_numpy.inf
+            result = _numpy.full(outlength, identity, dtype=data.dtype)
+            found = positions >= 0
+            result[found] = data[positions[found]]
+            return NumpyArray(result, backend=backend)
+
+        uniq, inverse = _numpy.unique(data, return_inverse=True)
+        keys = inverse.reshape(-1).astype(np.float64)
+        keys[_numpy.isnan(data)] = _numpy.nan
+        ranked = NumpyArray(keys, backend=backend)
+        if name in ("argmin", "argmax"):
+            return reducer.apply(ranked, offsets, starts, shifts, outlength)
+        plain = type(reducer)(None)  # identity for empty lists; initial applied below
+        rank = plain.apply(ranked, offsets, starts, shifts, outlength).data
+        found = _numpy.isfinite(rank)
+        identity = _numpy.inf if name == "min" else -_numpy.inf
+        result = _numpy.full(outlength, identity, dtype=data.dtype)
+        result[found] = uniq[rank[found].astype(np.int64)]
+        if reducer.initial is not None:
+            combine = _numpy.minimum if name == "min" else _numpy.maximum
+            result = combine(result, _numpy.asarray(reducer.initial, dtype=data.dtype))
+        return NumpyArray(result, backend=backend)
+
+    return None
+
+
 @final
 class NumpyArray(NumpyMeta, Content):
     """
@@ -414,8 +532,12 @@ class NumpyArray(NumpyMeta, Content):
         if head is NO_HEAD:
             return self
 
-        elif is_integer_like(head):
-            where = (slice(None), head, *tail)
+        # Pass the raw buffers of any Index in the tail, not the Index itself:
+        # indexing with an Index goes through __array_interface__ (see #2749).
+        rawtail = tuple(x.data if isinstance(x, Index) else x for x in tail)
+
+        if is_integer_like(head):
+            where = (slice(None), head, *rawtail)
 
             try:
                 out = self._data[where]
@@ -428,7 +550,7 @@ class NumpyArray(NumpyMeta, Content):
                 return out
 
         elif isinstance(head, slice) or head is np.newaxis or head is Ellipsis:
-            where = (slice(None), head, *tail)
+            where = (slice(None), head, *rawtail)
             try:
                 out = self._data[where]
             except IndexError as err:
@@ -444,12 +566,12 @@ class NumpyArray(NumpyMeta, Content):
 
         elif isinstance(head, ak.index.Index64):
             if advanced is None:
-                where = (slice(None), head.data, *tail)
+                where = (slice(None), head.data, *rawtail)
             else:
                 where = (
                     self._backend.nplike.asarray(advanced.data),
                     head.data,
-                    *tail,
+                    *rawtail,
                 )
 
             try:
@@ -460,7 +582,7 @@ class NumpyArray(NumpyMeta, Content):
             return NumpyArray(out, parameters=self._parameters, backend=self._backend)
 
         elif isinstance(head, ak.contents.ListOffsetArray):
-            where = (slice(None), head, *tail)
+            where = (slice(None), head, *rawtail)
             try:
                 out = self._data[where]
             except IndexError as err:
@@ -751,6 +873,16 @@ class NumpyArray(NumpyMeta, Content):
                 return None
 
             return ak._do.recursively_apply(out, _restore, return_array=True)
+
+        elif negaxis is None and self._data.dtype.kind == "c":
+            # No awkward_sort kernel for complex64/complex128 (reached e.g. by
+            # ak.validity_error on categorical complex content); unique_values
+            # does not need sorted input.
+            return NumpyArray(
+                self._backend.nplike.unique_values(self.to_contiguous()._data),
+                parameters=None,
+                backend=self._backend,
+            )
 
         elif negaxis is None:
             contiguous_self = self.to_contiguous()
