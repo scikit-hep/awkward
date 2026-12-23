@@ -343,13 +343,11 @@ def test_actual_union_proxy_metadata_lifecycle():
     assert len(state) == 0 and state.data_ptr() == 0
     state.bind(
         SimpleNamespace(
-            __cuda_array_interface__={
-                "shape": (3,),
-                "strides": None,
-                "typestr": np.dtype(np.int64).str,
-                "data": (4096, False),
-                "version": 3,
-            }
+            shape=(3,),
+            strides=(8,),
+            flags=SimpleNamespace(c_contiguous=True),
+            data=SimpleNamespace(ptr=4096),
+            size=3,
         )
     )
     assert len(state) == 3 and state.data_ptr() == 4096

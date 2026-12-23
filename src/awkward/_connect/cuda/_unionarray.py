@@ -60,13 +60,15 @@ class _ArrayState:
         self.clear()
 
     def bind(self, array):
-        interface = array.__cuda_array_interface__
+        # All callers bind concrete CuPy arrays of this setup's dtype. Reading
+        # their CUDA array interface reconstructs dtype.descr for structured
+        # pairs; read only the changing launch metadata instead. These scalar
+        # and tuple values retain neither the array nor its allocation owner.
         bound = self._empty_interface.copy()
         bound.update(
-            shape=tuple(interface["shape"]),
-            strides=interface.get("strides"),
-            typestr=interface["typestr"],
-            data=(interface["data"][0], False),
+            shape=array.shape,
+            strides=None if array.flags.c_contiguous else array.strides,
+            data=(array.data.ptr if array.size else 0, False),
         )
         self.__cuda_array_interface__ = bound
 

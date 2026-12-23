@@ -152,25 +152,43 @@ def test_structured_proxy_reuses_descriptor_and_clears_pointer():
     state = namespace["_ArrayState"](dtype)
     descriptor = state.__cuda_array_interface__["descr"]
     assert descriptor == dtype.descr
-    for address, length in ((4096, 3), (8192, 65), (16384, 1)):
-        state.bind(
-            SimpleNamespace(
-                __cuda_array_interface__={
-                    "shape": (length,),
-                    "strides": None,
-                    "typestr": dtype.str,
-                    "data": (address, False),
-                    "version": 3,
-                }
-            )
-        )
+
+    class Array:
+        @property
+        def __cuda_array_interface__(self):
+            pytest.fail("binding must not reconstruct the array dtype description")
+
+    import gc
+    import weakref
+
+    for address, length, contiguous in (
+        (4096, 3, True),
+        (8192, 65, False),
+        (16384, 1, True),
+        (32768, 0, True),
+    ):
+        array = Array()
+        array.shape = (length,)
+        array.strides = (16 if contiguous else 32,)
+        array.flags = SimpleNamespace(c_contiguous=contiguous)
+        array.data = SimpleNamespace(ptr=address)
+        array.size = length
+        reference = weakref.ref(array)
+        state.bind(array)
         bound = state.__cuda_array_interface__
-        assert state.data_ptr() == address and len(state) == length
+        assert state.data_ptr() == (address if length else 0)
+        assert len(state) == length
+        assert bound["strides"] == (None if contiguous else (32,))
+        assert bound["typestr"] == dtype.str
         assert bound["descr"] is descriptor
+        # Even a live binding must hold only metadata, never its allocation.
+        del array
+        gc.collect()
+        assert reference() is None
         state.clear()
         assert state.data_ptr() == 0 and len(state) == 0
         assert state.__cuda_array_interface__["descr"] is descriptor
-        assert bound["data"] == (address, False)
+        assert bound["data"] == (address if length else 0, False)
 
 
 @pytest.mark.parametrize("padding", [0, 5])

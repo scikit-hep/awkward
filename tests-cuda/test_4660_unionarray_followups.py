@@ -7,6 +7,35 @@ cp = pytest.importorskip("cupy")
 pytest.importorskip("cuda.compute")
 
 
+@pytest.mark.parametrize("step", [1, 2])
+def test_structured_binding_avoids_dtype_description(step, monkeypatch):
+    try:
+        from numpy._core import _internal
+    except ImportError:
+        from numpy.core import _internal
+
+    from awkward._connect.cuda import _unionarray as module
+
+    state = module._ArrayState(module._Prefixes.dtype)
+    descriptor = state.__cuda_array_interface__["descr"]
+    arrays = [cp.empty(length, dtype=state.dtype)[::step] for length in (3, 65, 0)]
+    expected = [array.__cuda_array_interface__ for array in arrays]
+
+    def describe(*args, **kwargs):
+        pytest.fail("binding rebuilt the structured dtype description")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(_internal, "_array_descr", describe)
+        for array, interface in zip(arrays, expected, strict=True):
+            state.bind(array)
+            actual = state.__cuda_array_interface__
+            for key in ("shape", "strides", "typestr", "data"):
+                assert actual[key] == interface[key]
+            assert actual["descr"] is descriptor
+            state.clear()
+            assert state.data_ptr() == 0 and len(state) == 0
+
+
 @pytest.mark.parametrize("dtype", [np.int32, np.uint32, np.int64])
 def test_flatten_pair_scan_varying_lengths_and_streams(dtype, monkeypatch):
     from awkward._connect.cuda import _unionarray as module
