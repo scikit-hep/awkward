@@ -354,6 +354,7 @@ Pushes that modify `docs/switcher.json` on `main` will automatically be synchron
 #### Nightly wheels
 
 Nightly wheels of `awkward-cpp` and `awkward` are built and published to the [Scientific Python Nightly Wheels Anaconda Cloud organization](https://anaconda.org/scientific-python-nightly-wheels).
+The `awkward` wheel is built every day. The `awkward-cpp` wheels are built when their sources change, and at least once a week.
 As the `awkward-cpp` and `awkward` nightly wheels do not include version control system information, they will have the same version numbers as the last released versions on the public PyPI. To avoid resolution conflicts when installing the nightly wheels, it is recommended to first install `awkward-cpp` and `awkward` from PyPI to get all of their dependencies, then uninstall `awkward-cpp` and `awkward` and install the nightly wheels from the Scientific Python nightly index.
 
 ```
