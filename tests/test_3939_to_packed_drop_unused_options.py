@@ -140,7 +140,7 @@ def test_categorical_parameters_kept():
         ak.to_layout(["a", "b"]),
         parameters={"__array__": "categorical"},
     )
-    assert str(ak.Array(categorical).type) == "3 * ?categorical[type=string]"
+    assert str(ak.Array(categorical).type) == "3 * categorical[type=?string]"
 
     packed = ak.to_packed(categorical, drop_unused_options=True)
     assert str(packed.type) == "3 * categorical[type=string]"
