@@ -5,9 +5,11 @@ import awkward as ak
 from awkward._backends.backend import Backend, KernelKeyType
 from awkward._backends.dispatch import register_backend
 from awkward._kernels import CudaComputeKernel, CupyKernel, NumpyKernel
+from awkward._nplikes.array_like import ArrayLike
 from awkward._nplikes.cupy import Cupy
 from awkward._nplikes.numpy import Numpy
 from awkward._nplikes.numpy_like import NumpyMetadata
+from awkward._nplikes.shape import ShapeItem
 from awkward._typing import Final
 
 np = NumpyMetadata.instance()
@@ -27,6 +29,13 @@ class CupyBackend(Backend):
     def __init__(self):
         super().__init__()
         self._cupy = Cupy.instance()
+
+    def validate_carry(
+        self, where: ArrayLike, length: ShapeItem, copied: bool
+    ) -> tuple[ArrayLike, bool]:
+        from awkward._connect.cuda._regular_carry_validation import validate_carry
+
+        return validate_carry(where, length, copied)
 
     def _new_kernel(
         self, index: KernelKeyType
@@ -195,6 +204,11 @@ class CupyBackend(Backend):
             "awkward_IndexedArray_fill_count",
             "awkward_IndexedArray_index_of_nulls",
             "awkward_IndexedArray_local_preparenext_64",
+            "awkward_NumpyArray_prepare_utf8_to_utf32_padded",
+            "awkward_NumpyArray_utf8_to_utf32_padded",
+            "awkward_UnionArray_flatten_length",
+            "awkward_UnionArray_flatten_combine",
+            "awkward_UnionArray_nestedfill_tags_index",
             "awkward_UnionArray_fillindex",
             "awkward_UnionArray_fillindex_count",
             "awkward_UnionArray_fillna",
@@ -342,6 +356,11 @@ class CupyBackend(Backend):
             "awkward_IndexedArray_fill_count": cuda_compute.awkward_IndexedArray_fill_count,
             "awkward_IndexedArray_index_of_nulls": cuda_compute.awkward_IndexedArray_index_of_nulls,
             "awkward_IndexedArray_local_preparenext_64": cuda_compute.awkward_IndexedArray_local_preparenext_64,
+            "awkward_NumpyArray_prepare_utf8_to_utf32_padded": cuda_compute.awkward_NumpyArray_prepare_utf8_to_utf32_padded,
+            "awkward_NumpyArray_utf8_to_utf32_padded": cuda_compute.awkward_NumpyArray_utf8_to_utf32_padded,
+            "awkward_UnionArray_flatten_length": cuda_compute.awkward_UnionArray_flatten_length,
+            "awkward_UnionArray_flatten_combine": cuda_compute.awkward_UnionArray_flatten_combine,
+            "awkward_UnionArray_nestedfill_tags_index": cuda_compute.awkward_UnionArray_nestedfill_tags_index,
             "awkward_UnionArray_fillindex": cuda_compute.awkward_UnionArray_fillindex,
             "awkward_UnionArray_fillindex_count": cuda_compute.awkward_UnionArray_fillindex_count,
             "awkward_UnionArray_fillna": cuda_compute.awkward_UnionArray_fillna,

@@ -11,10 +11,13 @@ import pytest
 
 import awkward as ak
 
+pytestmark = pytest.mark.thread_unsafe
+
 
 def load_callbacks(monkeypatch):
     source = Path(ak.__file__).parent / "_connect/cuda/_compute.py"
     names = {
+        "_current_stream",
         "_string_order",
         "awkward_ListOffsetArray_argsort_strings",
         "awkward_NumpyArray_sort_asstrings_uint8",
@@ -30,7 +33,9 @@ def load_callbacks(monkeypatch):
         n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names
     ]
 
-    def merge_sort(*, d_in_keys, d_out_keys, num_items, op):
+    def merge_sort(*, d_in_keys, d_out_keys, num_items, op, stream):
+        assert stream.__cuda_stream__() == (0, 123)
+
         def compare(a, b):
             return -1 if op(a, b) else 1 if op(b, a) else 0
 
@@ -56,13 +61,31 @@ def load_callbacks(monkeypatch):
     namespace = {
         "__name__": "awkward._connect.cuda._compute",
         "np": np,
-        "cp": np,
+        "cp": SimpleNamespace(
+            **vars(np),
+            cuda=SimpleNamespace(get_current_stream=lambda: SimpleNamespace(ptr=123)),
+        ),
+        "SimpleNamespace": SimpleNamespace,
         "OpKind": SimpleNamespace(PLUS="sum", MAXIMUM="max"),
         "CountingIterator": lambda start: start,
         "DiscardIterator": lambda: None,
         "inclusive_scan": scan,
         "unary_transform": transform,
     }
+    if "_string_sort_prepared" in source.read_text():
+        from tests.test_4653_string_sort_prepared import load_prepared
+
+        prepared, buffer, _, _ = load_prepared(monkeypatch)
+        original = prepared.string_order
+
+        def order(data, starts, stops, runs, length, ascending):
+            return original(
+                *(array.view(buffer) for array in (data, starts, stops, runs)),
+                length,
+                ascending,
+            )
+
+        monkeypatch.setattr(prepared, "string_order", order)
     exec(compile(tree, str(source), "exec"), namespace)
     return SimpleNamespace(**namespace)
 
