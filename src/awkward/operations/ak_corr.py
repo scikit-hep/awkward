@@ -214,6 +214,8 @@ def _impl(x, y, weight, axis, keepdims, mask_identity, highlevel, behavior, attr
                     behavior=ctx.behavior,
                     attrs=ctx.attrs,
                 )
+            if sumwxx is None or sumwyy is None or sumwxy is None:
+                return None
             out = sumwxy / ufuncs.sqrt(sumwxx * sumwyy)
         else:
             if not keepdims:
@@ -257,6 +259,8 @@ def _impl(x, y, weight, axis, keepdims, mask_identity, highlevel, behavior, attr
                     behavior=ctx.behavior,
                     attrs=ctx.attrs,
                 )
+            if sumw is None or xmean is None or ymean is None:
+                return None
             xp = promote_integral_to_float64(x)
             yp = promote_integral_to_float64(y)
             wxx = xp * xp if weight is None else xp * xp * weight

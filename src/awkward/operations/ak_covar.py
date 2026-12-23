@@ -192,6 +192,8 @@ def _impl(x, y, weight, axis, keepdims, mask_identity, highlevel, behavior, attr
                 behavior=None,
                 attrs=None,
             )
+            if sumw is None or sumwxy is None:
+                return None
             out = sumwxy / sumw
         else:
             xp = promote_integral_to_float64(x)
@@ -237,6 +239,8 @@ def _impl(x, y, weight, axis, keepdims, mask_identity, highlevel, behavior, attr
                     ymean, highlevel=True, behavior=None, attrs=None
                 )
 
+            if sumw is None or sumwxy is None:
+                return None
             out = sumwxy / sumw - xmean * ymean
 
         wrapped = ctx.wrap(
