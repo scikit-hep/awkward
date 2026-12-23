@@ -136,9 +136,10 @@ One-dimensional Awkward Arrays of numbers, which are completely equivalent to Nu
 
 For flat numeric layouts, common NumPy functions perform this conversion
 implicitly: `np.sum`, `np.prod`, `np.min`, `np.max`, `np.mean`, `np.std`,
-`np.var`, `np.median`, `np.argmin`, `np.argmax`, `np.all`, `np.any`,
-`np.cumsum`, `np.cumprod`, `np.sort`, and `np.argsort`. This also applies to
-flat subarrays encountered while iterating through ragged data:
+`np.var`, `np.median`, `np.percentile`, `np.quantile`, `np.argmin`,
+`np.argmax`, `np.all`, `np.any`, `np.cumsum`, `np.cumprod`, `np.sort`, and
+`np.argsort`. This also applies to flat subarrays encountered while iterating
+through ragged data:
 
 ```{code-cell} ipython3
 @nb.njit
@@ -153,10 +154,12 @@ sum_each_row(ak.Array([[1, 2], [], [3]]))
 
 These overloads reuse the zero-copy `np.asarray` view and follow Numba's
 NumPy implementation, including its dtype rules and supported operations.
-`np.sum` accepts Numba-supported `axis` and `dtype` arguments; the other
-functions above currently support their default arguments. Array results are
-NumPy arrays. Ragged arrays, records, strings, and missing values are not
-implicitly converted.
+`np.sum` accepts Numba-supported `axis` and `dtype` arguments.
+`np.percentile(a, q)` and `np.quantile(a, q)` accept a scalar or a NumPy
+array of levels. For example, `np.percentile(a, 25)` and `np.quantile(a, 0.25)`
+both return the first quartile. The other functions above currently support
+their default arguments. Array results are NumPy arrays. Ragged arrays,
+records, strings, and missing values are not implicitly converted.
 
 
 NumPy ufuncs supported by Numba also accept flat numeric Awkward Arrays
