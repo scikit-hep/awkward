@@ -49,6 +49,25 @@ def with_field(array, what, where=None, *, highlevel=True, behavior=None, attrs=
     return _impl(array, what, where, highlevel, behavior, attrs)
 
 
+def _purelist_is_record(layout):
+    result = False
+
+    def action_is_record(input, **kwargs):
+        nonlocal result
+
+        if input.is_record:
+            result = True
+            return input
+        elif input.is_union:
+            result = all(_purelist_is_record(x) for x in input.contents)
+            return input
+        else:
+            return None
+
+    ak._do.recursively_apply(layout, action_is_record, return_array=False)
+    return result
+
+
 def _impl(base, what, where, highlevel, behavior, attrs):
     if not (
         where is None
@@ -95,25 +114,7 @@ def _impl(base, what, where, highlevel, behavior, attrs):
                 ),
             )
 
-        def purelist_is_record(layout):
-            result = False
-
-            def action_is_record(input, **kwargs):
-                nonlocal result
-
-                if input.is_record:
-                    result = True
-                    return input
-                elif input.is_union:
-                    result = all(purelist_is_record(x) for x in input.contents)
-                    return input
-                else:
-                    return None
-
-            ak._do.recursively_apply(layout, action_is_record, return_array=False)
-            return result
-
-        if not purelist_is_record(base):
+        if not _purelist_is_record(base):
             raise ValueError("no tuples or records in array; cannot add a new field")
 
         def action(inputs, **kwargs):
