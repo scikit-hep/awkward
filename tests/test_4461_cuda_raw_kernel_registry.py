@@ -13,8 +13,10 @@ CUDA = ROOT / "src/awkward/_connect/cuda"
 GENERATOR = ROOT / "dev/generate-kernel-signatures.py"
 KERNEL = "awkward_ListOffsetArray_reduce_nonlocal_outstartsstops_64"
 
-# Kernels in the specification that have no cuda.compute implementation. Shrink this set when one gains CUDA support.
-KNOWN_UNSUPPORTED_ON_CUDA = {
+# Kernels that are CPU-only by design, so the CUDA backend never requests them.
+# Jagged boolean slices use array operations on CuPy instead, which were faster
+# than a kernel (#4394).
+CPU_ONLY_BY_DESIGN = {
     "awkward_ListOffsetArray_getitem_boolmask",
 }
 
@@ -65,7 +67,7 @@ def test_all_kernels_dispatch_to_cuda_compute(backend):
         if not backend._supports_cuda_compute(name)
         or backend._get_cuda_compute_impl(name) is None
     }
-    assert uncovered == KNOWN_UNSUPPORTED_ON_CUDA
+    assert uncovered == CPU_ONLY_BY_DESIGN
 
 
 @pytest.mark.thread_unsafe
