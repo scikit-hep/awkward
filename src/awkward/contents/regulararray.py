@@ -1005,6 +1005,12 @@ class RegularArray(RegularMeta[Content], Content):
         keepdims,
         behavior,
     ):
+        if self.parameter("__array__") in ("string", "bytestring"):
+            raise TypeError(
+                "cannot reduce strings or bytestrings: the reduction would act on "
+                "their bytes, one character position at a time"
+            )
+
         nplike = self._backend.nplike
         branch, depth = self.branch_depth
         nextlen = self.length * self._size
