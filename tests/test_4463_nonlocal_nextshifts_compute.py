@@ -108,7 +108,7 @@ def host_kernel(builds):
         return launch
 
     def load(filename, names, namespace):
-        # Compile under the real path so that coverage sees the operator bodies.
+        # The real path and module name let coverage see the operator bodies.
         path = CUDA / filename
         tree = ast.parse(path.read_text())
         body = [
@@ -127,7 +127,7 @@ def host_kernel(builds):
         "_prepared_gather.py",
         None,
         {
-            "__name__": "host_prepared_gather",
+            "__name__": "awkward._connect.cuda._prepared_gather",
             "np": np,
             "cp": SimpleNamespace(
                 cuda=SimpleNamespace(
