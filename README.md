@@ -276,6 +276,7 @@ Thanks especially to the gracious help of Awkward Array contributors (including 
     <tr>
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/vera-rubin"><img src="https://avatars.githubusercontent.com/u/322284620?v=4&size=100" width="100px" height="100px" alt="Nathan Chandrasekar"/><br /><sub><b>Nathan Chandrasekar</b></sub></a><br /><a href="https://github.com/scikit-hep/awkward/commits?author=vera-rubin" title="Code">💻</a></td>
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/robinbishtt"><img src="https://avatars.githubusercontent.com/u/130886823?v=4&size=100" width="100px" height="100px" alt="Robin Bisht"/><br /><sub><b>Robin Bisht</b></sub></a><br /><a href="https://github.com/scikit-hep/awkward/commits?author=robinbishtt" title="Code">💻</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="http://mmporong.github.io/robotics-garden"><img src="https://avatars.githubusercontent.com/u/74720422?v=4&size=100" width="100px" height="100px" alt="Lim Jooyoung"/><br /><sub><b>Lim Jooyoung</b></sub></a><br /><a href="https://github.com/scikit-hep/awkward/commits?author=mmporong" title="Documentation">📖</a></td>
     </tr>
   </tbody>
 </table>
