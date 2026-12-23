@@ -40,7 +40,20 @@ def _register_axis_dtype(function):
             return impl
 
 
+def _register_quantile(function):
+    @numba.extending.overload(function)
+    def overload(a, q):
+        if _is_flat_numeric(a):
+
+            def impl(a, q):
+                return function(numpy.asarray(a), q)
+
+            return impl
+
+
 _register_axis_dtype(numpy.sum)
+_register_quantile(numpy.percentile)
+_register_quantile(numpy.quantile)
 
 for _function in (
     numpy.prod,
