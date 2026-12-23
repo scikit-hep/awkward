@@ -58,24 +58,9 @@ numpy = Numpy.instance()
 
 
 def _kernel_unsupported_cast(dtype):
-    """Map a dtype that has no compiled kernel onto the nearest supported one, or
-    return ``None`` if the dtype is already supported.
-
-    ``float16`` -> ``float32`` (lossless); extended ``float128``/``longdouble``
-    -> ``float64`` and ``complex256``/``clongdouble`` -> ``complex128`` (these
-    lose precision, so callers use original values for extended-precision
-    reductions and uniqueness, and correct sort-key collisions). Detected by kind and
-    itemsize so it is platform-independent (on systems where ``longdouble`` is
-    ``float64`` there is nothing wider than 8 bytes, so nothing is remapped).
-    """
-    if dtype.kind == "f":
-        if dtype.itemsize == 2:  # float16
-            return np.dtype(np.float32)
-        if dtype.itemsize > 8:  # float128 / longdouble
-            return np.dtype(np.float64)
-    elif dtype.kind == "c":
-        if dtype.itemsize > 16:  # complex256 / clongdouble
-            return np.dtype(np.complex128)
+    """Half precision uses exact float32 intermediates for compiled kernels."""
+    if dtype.kind == "f" and dtype.itemsize == 2:
+        return np.dtype(np.float32)
     return None
 
 
@@ -695,6 +680,12 @@ class NumpyArray(NumpyMeta, Content):
         if not self.is_contiguous:
             return self.to_contiguous()._subranges_equal(starts, stops, length, sorted)
 
+        cast = _kernel_unsupported_cast(self.dtype)
+        if cast is not None:
+            return self._numbers_to_type("float32", False)._subranges_equal(
+                starts, stops, length, sorted
+            )
+
         is_equal = self._backend.nplike.zeros(1, dtype=np.bool_)
 
         assert (
@@ -836,17 +827,22 @@ class NumpyArray(NumpyMeta, Content):
         if self.shape[0] is not unknown_length and self.shape[0] == 0:
             return self
 
+        elif self.dtype.kind in "cMm":
+            if negaxis is not None:
+                raise TypeError(
+                    f"unique along an axis is not supported for {self.dtype}"
+                )
+            return NumpyArray(
+                self._backend.nplike.unique_values(self.to_contiguous().data),
+                backend=self._backend,
+            )
+
         elif (cast := _kernel_unsupported_cast(self._data.dtype)) is not None:
-            # No sort/unique kernel for float16/float128/complex256 (reached e.g.
-            # by ak.validity_error on categorical float16 content). Compute the
-            # unique values through the nearest supported dtype, then cast the
-            # result back for float16 (float16 <-> float32 is exact). Extended
-            # precision stays in its own dtype so distinct values are not merged.
+            # Half precision uses float32 keys without changing stored values.
             nplike = self._backend.nplike
             if negaxis is None:
                 # Widen float16 exactly to avoid native half-precision unique
-                # failures on 32-bit Windows. Keep extended precision intact
-                # so that narrowing cannot merge distinct values.
+                # failures on 32-bit Windows.
                 data = self.to_contiguous()._data
                 is_float16 = data.dtype == np.dtype(np.float16)
                 if is_float16:
@@ -858,38 +854,6 @@ class NumpyArray(NumpyMeta, Content):
                     out,
                     parameters=None,
                     backend=self._backend,
-                )
-            if (
-                nplike.known_data
-                and isinstance(nplike, Numpy)
-                and len(self.shape) == 1
-                and self._data.dtype.itemsize > cast.itemsize
-            ):
-                # Lossy cast (float128 -> float64): merging values after the cast
-                # would drop values that are distinct in the original dtype. Sort
-                # in the original dtype and compare neighbours there instead.
-                import numpy as _numpy  # noqa: TID251 (NumPy-only branch)
-
-                sorted_ = self._sort_next(
-                    negaxis, starts, offsets, outlength, True, False
-                )._data
-                counts = offsets.data[1:] - offsets.data[:-1]
-                parents = _numpy.repeat(
-                    _numpy.arange(outlength, dtype=np.int64), counts.astype(np.intp)
-                )
-                covered = parents.shape[0]
-                values = sorted_[:covered]
-                keep = _numpy.ones(covered, dtype=np.bool_)
-                keep[1:] = (values[1:] != values[:-1]) | (parents[1:] != parents[:-1])
-                outoffsets = _numpy.zeros(outlength + 1, dtype=np.int64)
-                _numpy.cumsum(
-                    _numpy.bincount(parents[keep], minlength=outlength),
-                    out=outoffsets[1:],
-                )
-                return ak.contents.ListOffsetArray(
-                    ak.index.Index64(outoffsets, nplike=nplike),
-                    NumpyArray(values[keep], backend=self._backend),
-                    parameters=self._parameters,
                 )
             original = self._data.dtype
             casted = NumpyArray(
@@ -1074,12 +1038,8 @@ class NumpyArray(NumpyMeta, Content):
         wrote them) and ``parents`` covers the ``offsets[-1]`` positions that
         the lists span.
         """
-        import numpy as _numpy  # noqa: TID251 (NumPy-only branch)
-
         nplike = self._backend.nplike
-        # Overflow to inf is expected here; the run correction below resolves it.
-        with _numpy.errstate(over="ignore"):
-            casted_data = nplike.astype(self._data, cast)
+        casted_data = nplike.astype(self._data, cast)
         casted = NumpyArray(casted_data, parameters=None, backend=self._backend)
         local = casted._argsort_next(
             None, None, None, offsets, outlength, ascending, stable
@@ -1089,24 +1049,6 @@ class NumpyArray(NumpyMeta, Content):
             nplike.arange(nplike.shape_item_as_index(outlength), dtype=np.int64),
             nplike.astype(counts, np.intp),
         )
-        # float16 -> float32 is exact, so only the lossy casts can hide ties;
-        # there is nothing to compare without data (typetracer).
-        if (
-            nplike.known_data
-            and self._data.dtype.itemsize > cast.itemsize
-            and isinstance(nplike, Numpy)
-        ):
-            covered = parents.shape[0]
-            fixed = _resolve_cast_ties(
-                self._data,
-                casted_data,
-                local[:covered],
-                offsets.data,
-                parents,
-                ascending,
-            )
-            if fixed is not local[:covered]:
-                local = nplike.concat([fixed, local[covered:]])
         return local, parents
 
     def _argsort_next(
@@ -1126,9 +1068,7 @@ class NumpyArray(NumpyMeta, Content):
                     f"cannot argsort {self._data.dtype!r}: sorting complex numbers "
                     "is not supported"
                 )
-            # No argsort kernel for float16/float128: argsort through the nearest
-            # supported dtype, then re-sort runs that the cast collapsed so the
-            # order is the order in the original dtype (_cast_argsort_local).
+            # Half precision argsorts through exact float32 keys.
             cast = _kernel_unsupported_cast(self._data.dtype)
             if cast is not None:
                 local, _ = self._cast_argsort_local(
@@ -1229,14 +1169,7 @@ class NumpyArray(NumpyMeta, Content):
                     f"cannot sort {self._data.dtype!r}: sorting complex numbers "
                     "is not supported"
                 )
-            # No sort kernel for float16/float128. We must not sort the
-            # cast-down values and cast them back: that would round every element
-            # to the lower precision (e.g. float128 -> float64) and relabel it,
-            # changing the multiset the sort returns. Instead argsort the cast-down
-            # values to get the permutation, then gather the ORIGINAL values
-            # through it, so the exact input precision is preserved.
-            # _cast_argsort_local resolves values that are distinct in the
-            # original dtype but equal after the cast.
+            # Sort float16 through exact float32 keys and gather original values.
             cast = _kernel_unsupported_cast(self._data.dtype)
             if cast is not None:
                 nplike = self._backend.nplike
@@ -1341,22 +1274,10 @@ class NumpyArray(NumpyMeta, Content):
         assert self.is_contiguous
         assert self._data.ndim == 1
 
-        # Widen float16 to float32 for compiled reducers and restore value-result
-        # dtypes. For known NumPy data, handle extended precision first through
-        # _reduce_extended; typetracer uses the cast path to infer result forms.
+        # Half precision widens exactly before invoking compiled reducers.
         cast = _kernel_unsupported_cast(self._data.dtype)
         out = None
-        if (
-            cast is not None
-            and self._data.dtype.itemsize > cast.itemsize
-            and self._backend.nplike.known_data
-            and isinstance(self._backend.nplike, Numpy)
-        ):
-            # float128/complex256: a float64/complex128 cast would round,
-            # overflow or underflow the values (and merge ties), so reduce in
-            # the original precision where possible.
-            out = _reduce_extended(reducer, self, offsets, starts, shifts, outlength)
-        if out is None and cast is not None:
+        if cast is not None:
             original = self._data.dtype
             casted = NumpyArray(
                 self._backend.nplike.astype(self._data, cast),
@@ -1468,7 +1389,13 @@ class NumpyArray(NumpyMeta, Content):
             nparray = nparray.astype("timedelta64[D]").astype(np.int32)
             storage_type = pyarrow.date32()
         else:
-            storage_type = pyarrow.from_numpy_dtype(nparray.dtype)
+            try:
+                storage_type = pyarrow.from_numpy_dtype(nparray.dtype)
+            except pyarrow.ArrowNotImplementedError:
+                raise TypeError(
+                    f"Arrow has no type for {nparray.dtype.name}; convert values "
+                    "with ak.values_astype before exporting"
+                ) from None
 
         if issubclass(nparray.dtype.type, (bool, np.bool_)):
             nparray = numpy.packbits(nparray, bitorder="little")
@@ -1653,24 +1580,31 @@ class NumpyArray(NumpyMeta, Content):
                         backend=self._backend,
                     )._to_list(behavior, json_conversions)
 
-        out = self._data.tolist()
+        data = self._data
+        if json_conversions is not None and data.dtype.kind == "f":
+            # JSON uses binary64 numbers, including when complex values are
+            # exported as records of real and imaginary components.
+            (data,) = maybe_materialize(data)
+            with np.errstate(over="ignore", invalid="ignore"):
+                data = self._backend.nplike.astype(data, np.dtype(np.float64))
+        out = data.tolist()
 
         if json_conversions is not None:
             nan_string = json_conversions["nan_string"]
             if nan_string is not None:
-                for i in self._backend.nplike.nonzero(
-                    self._backend.nplike.isnan(self._data)
-                )[0]:
+                for i in self._backend.nplike.nonzero(self._backend.nplike.isnan(data))[
+                    0
+                ]:
                     out[i] = nan_string
 
             posinf_string = json_conversions["posinf_string"]
             if posinf_string is not None:
-                for i in self._backend.nplike.nonzero(self._data == np.inf)[0]:
+                for i in self._backend.nplike.nonzero(data == np.inf)[0]:
                     out[i] = posinf_string
 
             neginf_string = json_conversions["neginf_string"]
             if neginf_string is not None:
-                for i in self._backend.nplike.nonzero(self._data == -np.inf)[0]:
+                for i in self._backend.nplike.nonzero(data == -np.inf)[0]:
                     out[i] = neginf_string
 
         return out
