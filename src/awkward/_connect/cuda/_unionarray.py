@@ -4,7 +4,7 @@
 
 import ctypes
 from functools import lru_cache
-from threading import RLock
+from threading import RLock, current_thread
 
 from cuda.compute import (
     CountingIterator,
@@ -282,7 +282,14 @@ class _Flatten:
 
 @lru_cache(maxsize=32)
 def _flatten_setup(
-    device, context, stream, tag_dtype, index_dtype, output_tag_dtype, combine
+    device,
+    context,
+    stream,
+    tag_dtype,
+    index_dtype,
+    output_tag_dtype,
+    combine,
+    thread=None,
 ):
     return _Flatten(tag_dtype, index_dtype, output_tag_dtype, combine)
 
@@ -292,14 +299,23 @@ _flatten_lock = RLock()
 
 def _flatten(fromtags, fromindex, length, offsetsraws, outputs, combine):
     with _flatten_lock:
-        setup = _flatten_setup(
+        stream = cp.cuda.get_current_stream()
+        key = (
             cp.cuda.runtime.getDevice(),
             cp.cuda.driver.ctxGetCurrent(),
-            cp.cuda.get_current_stream().ptr,
+            stream.ptr,
             fromtags.dtype.str,
             fromindex.dtype.str,
             outputs[0].dtype.str,
             combine,
+        )
+        # CU_STREAM_PER_THREAD (2) resolves to a different GPU stream in each
+        # host thread. Retain its Thread object in the bounded cache key so
+        # workspace ownership cannot alias across threads or reused thread IDs.
+        setup = (
+            _flatten_setup(*key, thread=current_thread())
+            if stream.ptr == 2
+            else _flatten_setup(*key)
         )
         setup.run(fromtags, fromindex, offsetsraws, outputs, length)
 
@@ -513,7 +529,14 @@ class _NestedFill:
 
 @lru_cache(maxsize=32)
 def _nested_setup(
-    device, context, stream, tag_dtype, index_dtype, starts_dtype, counts_dtype
+    device,
+    context,
+    stream,
+    tag_dtype,
+    index_dtype,
+    starts_dtype,
+    counts_dtype,
+    thread=None,
 ):
     return _NestedFill(tag_dtype, index_dtype, starts_dtype, counts_dtype)
 
@@ -525,13 +548,21 @@ def nestedfill_tags_index(totags, toindex, tmpstarts, tag, fromcounts, length):
     if not length:
         return
     with _nested_lock:
-        setup = _nested_setup(
+        stream = cp.cuda.get_current_stream()
+        key = (
             cp.cuda.runtime.getDevice(),
             cp.cuda.driver.ctxGetCurrent(),
-            cp.cuda.get_current_stream().ptr,
+            stream.ptr,
             totags.dtype.str,
             toindex.dtype.str,
             tmpstarts.dtype.str,
             fromcounts.dtype.str,
+        )
+        # The reusable workspace and tag parameter must belong to one actual
+        # stream, including when every host thread reports the PTDS handle 2.
+        setup = (
+            _nested_setup(*key, thread=current_thread())
+            if stream.ptr == 2
+            else _nested_setup(*key)
         )
         setup.run(totags, toindex, tmpstarts, fromcounts, int(tag), length)

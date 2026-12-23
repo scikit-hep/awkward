@@ -291,3 +291,60 @@ def test_nested_empty_output_still_advances_starts():
         3,
     )
     np.testing.assert_array_equal(starts, [0, 5, 0])
+
+
+@pytest.mark.parametrize("stream", [0, 2, 123])
+@pytest.mark.parametrize("kind", ["length", "combine", "nested"])
+def test_thread_owned_ptds_cache(stream, kind):
+    from collections import defaultdict
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier, current_thread
+    from types import SimpleNamespace
+
+    module, _ = kernels()
+    namespace = module._Flatten.run.__globals__
+    module.cp.cuda.get_current_stream = lambda: SimpleNamespace(ptr=stream)
+    records = defaultdict(list)
+
+    class Setup:
+        def __init__(self, *args):
+            self.workspace = object()
+            self.parameter = object()
+
+        def run(self, *args):
+            records[current_thread()].append(self)
+
+    namespace["_Flatten"] = namespace["_NestedFill"] = Setup
+    barrier = Barrier(2, timeout=30)
+
+    def worker():
+        tags = np.zeros(1, dtype=np.int8)
+        index = np.zeros(1, dtype=np.int64)
+        barrier.wait()
+        for _ in range(2):
+            if kind == "length":
+                module.flatten_length(index, tags, index, 1, index)
+            elif kind == "combine":
+                module.flatten_combine(tags, index, index, tags, index, 1, index)
+            else:
+                module.nestedfill_tags_index(tags, index, index, 1, index, 1)
+        barrier.wait()
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        futures = [executor.submit(worker) for _ in range(2)]
+        for future in futures:
+            future.result()
+    assert len(records) == 2  # genuinely distinct, simultaneously live threads
+    setups = []
+    for calls in records.values():
+        assert len(calls) == 2 and calls[0] is calls[1]
+        setups.append(calls[0])
+    cache = module._nested_setup if kind == "nested" else module._flatten_setup
+    if stream == 2:
+        assert setups[0] is not setups[1]
+        assert setups[0].workspace is not setups[1].workspace
+        assert setups[0].parameter is not setups[1].parameter
+        assert cache.cache_info().misses == 2
+    else:
+        assert setups[0] is setups[1]
+        assert cache.cache_info().misses == 1

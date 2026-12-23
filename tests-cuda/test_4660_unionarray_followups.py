@@ -146,3 +146,134 @@ def test_nested_random_last_writer_wins(length):
     np.testing.assert_array_equal(index.get(), expected)
     np.testing.assert_array_equal(tags.get(), expected_tags)
     np.testing.assert_array_equal(scratch.get(), np.r_[starts + counts, 999])
+
+
+@pytest.mark.parametrize("kind", ["length", "combine", "nested"])
+def test_multithreaded_ptds_workspace_ownership(kind, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier, current_thread
+
+    from awkward._connect.cuda import _unionarray as module
+
+    device = cp.cuda.runtime.getDevice()
+    cache = module._nested_setup if kind == "nested" else module._flatten_setup
+    setup_type = module._NestedFill if kind == "nested" else module._Flatten
+    original = setup_type.run
+    records = {}
+    contexts = {}
+
+    def run(self, *args, **kwargs):
+        # Observe the actual setup selected by the public wrapper, rather than
+        # constructing a separate test cache key that could hide a routing bug.
+        records.setdefault(current_thread(), []).append(self)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(setup_type, "run", run)
+    cache.cache_clear()
+    barrier = Barrier(2, timeout=180)
+
+    def worker(owner):
+        with cp.cuda.Device(device), cp.cuda.Stream.ptds as stream:
+            assert cp.cuda.get_current_stream().ptr == 2
+            fixtures = []
+            for iteration, length in enumerate((64, 4096, 16384, 129, 8192)):
+                if kind == "nested":
+                    starts = np.arange(length, dtype=np.int64) * 3
+                    counts = np.full(length, owner + 1, dtype=np.int64)
+                    counts[::7] = 0
+                    expected_index = np.full(3 * length + 3, 99, dtype=np.int64)
+                    expected_tags = np.full(3 * length + 3, 99, dtype=np.int8)
+                    tag = owner * 10 + iteration + 1
+                    rank = 0
+                    for start, count in zip(starts, counts, strict=True):
+                        expected_index[start : start + count] = np.arange(
+                            rank, rank + count
+                        )
+                        expected_tags[start : start + count] = tag
+                        rank += count
+                    output = cp.full(expected_index.size, 99, dtype=cp.int64)
+                    tags = cp.full(expected_tags.size, 99, dtype=cp.int8)
+                    scratch = cp.asarray(np.r_[starts, 999, 999])
+                    device_counts = cp.asarray(np.r_[counts, 9, 9])
+                    args = (tags, output, scratch, tag, device_counts, length)
+                    expected = (
+                        (tags, expected_tags),
+                        (output, expected_index),
+                        (scratch, np.r_[starts + counts, 999, 999]),
+                    )
+                    keepalive = ()
+                else:
+                    host_offsets = np.array([4, 1, 1, 5]) + 100 * owner + iteration
+                    offsets = cp.asarray(host_offsets, dtype=cp.int64)
+                    table = cp.asarray([offsets.data.ptr], dtype=cp.int64)
+                    rows = np.arange(length, dtype=np.int64) % 3
+                    index = cp.asarray(np.r_[rows, 0, 0])
+                    tags = cp.zeros(length + 2, dtype=cp.int8)
+                    signed = np.r_[0, np.diff(host_offsets)[rows].cumsum()]
+                    if kind == "length":
+                        output = cp.full(3, 99, dtype=cp.int64)
+                        args = (output, tags, index, length, table)
+                        expected = ((output, [signed[-1], 99, 99]),)
+                    else:
+                        carry = np.concatenate(
+                            [np.arange(*host_offsets[row : row + 2]) for row in rows]
+                        )
+                        output = cp.full(carry.size + 3, 99, dtype=cp.int64)
+                        outtags = cp.full(carry.size + 3, 99, dtype=cp.int8)
+                        outoffsets = cp.full(length + 3, 99, dtype=cp.int64)
+                        args = (outtags, output, outoffsets, tags, index, length, table)
+                        expected = (
+                            (output, np.r_[carry, 99, 99, 99]),
+                            (outtags, np.r_[np.zeros(carry.size), 99, 99, 99]),
+                            (outoffsets, np.r_[signed, 99, 99]),
+                        )
+                    # The pointer table does not own its pointee. Retain every
+                    # invocation's inputs and outputs until this PTDS completes.
+                    keepalive = (offsets,)
+                fixtures.append((args, expected, keepalive))
+            function = {
+                "length": module.flatten_length,
+                "combine": module.flatten_combine,
+                "nested": module.nestedfill_tags_index,
+            }[kind]
+            contexts[current_thread()] = cp.cuda.driver.ctxGetCurrent()
+            try:
+                # Allocate/upload all fixtures and warm each thread's setup
+                # before concurrent submissions. No result get fences the loop.
+                function(*fixtures[0][0])
+                stream.synchronize()
+                barrier.wait()
+                for args, _, _ in fixtures[1:]:
+                    function(*args)
+                    barrier.wait()
+                stream.synchronize()
+                for _, expected, _ in fixtures:
+                    for actual, reference in expected:
+                        np.testing.assert_array_equal(actual.get(), reference)
+            except BaseException:
+                barrier.abort()  # do not leave the peer waiting after a failure
+                raise
+            finally:
+                stream.synchronize()
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            futures = [executor.submit(worker, owner) for owner in range(2)]
+            for future in futures:
+                future.result()
+        assert len(records) == 2
+        # Context separation must not accidentally make the old stream-only
+        # key pass: both workers use the same device's primary CUDA context.
+        assert len(set(contexts.values())) == 1
+        setups = []
+        for calls in records.values():
+            assert len(calls) == 5 and all(setup is calls[0] for setup in calls)
+            setups.append(calls[0])
+        assert setups[0] is not setups[1]
+        assert setups[0].workspace is not None and setups[1].workspace is not None
+        assert setups[0].workspace.data.ptr != setups[1].workspace.data.ptr
+        if kind == "nested":
+            assert setups[0].parameter.data.ptr != setups[1].parameter.data.ptr
+        assert cache.cache_info().misses == 2
+    finally:
+        cache.cache_clear()

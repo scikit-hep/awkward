@@ -5,7 +5,7 @@ import ctypes
 from collections import namedtuple
 from functools import lru_cache
 from pathlib import Path
-from threading import RLock
+from threading import RLock, current_thread
 from types import SimpleNamespace
 
 import numpy as np
@@ -104,6 +104,7 @@ def kernels():
         "cp": module,
         "lru_cache": lru_cache,
         "RLock": RLock,
+        "current_thread": current_thread,
         "_flatten_lock": RLock(),
         "_nested_lock": RLock(),
         "make_op_adapter": lambda op: op,
