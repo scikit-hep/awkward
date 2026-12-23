@@ -286,7 +286,7 @@ def _impl(array, counts, axis, highlevel, behavior, attrs):
                     - 1
                 )
                 if backend.nplike.known_data and not backend.nplike.array_equal(
-                    inneroffsets.data[positions], outeroffsets
+                    inneroffsets.data[positions], outeroffsets.data
                 ):
                     raise ValueError(
                         "structure imposed by 'counts' does not fit in the array or partition "
@@ -298,7 +298,12 @@ def _impl(array, counts, axis, highlevel, behavior, attrs):
             else:
                 return recursively_apply_to_content(apply, layout, depth, **kwargs)
 
-        out = ak._do.recursively_apply(layout, apply)
+        try:
+            out = ak._do.recursively_apply(layout, apply)
+        finally:
+            # `apply` refers to itself through its closure: drop it so that this
+            # function and its closure are freed now, not by the cyclic GC
+            del apply
 
     if (
         current_offsets is not None
