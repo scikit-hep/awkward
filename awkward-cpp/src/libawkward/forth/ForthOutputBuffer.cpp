@@ -127,10 +127,24 @@ namespace awkward {
 
   ////////// specialized
 
+  namespace {
+    template <typename OUT>
+    std::shared_ptr<OUT>
+    allocate_output(std::int64_t reserved) {
+      // malloc(0) may return nullptr; always ask for at least one item.
+      std::size_t items = reserved > 0 ? (std::size_t)reserved : 1;
+      OUT* raw = reinterpret_cast<OUT*>(std::malloc(sizeof(OUT) * items));
+      if (raw == nullptr) {
+        throw std::bad_alloc();
+      }
+      return std::shared_ptr<OUT>(raw, ForthOutputBufferDeleter());
+    }
+  }
+
   template <typename OUT>
   ForthOutputBufferOf<OUT>::ForthOutputBufferOf(std::int64_t initial, double resize)
     : ForthOutputBuffer(initial, resize)
-    , ptr_(new OUT[(std::size_t)initial], util::array_deleter<OUT>()) { }
+    , ptr_(allocate_output<OUT>(initial)) { }
 
   template <typename OUT>
   const std::shared_ptr<void>
@@ -524,7 +538,7 @@ namespace awkward {
                                         bool /* byteswap */) noexcept {
     std::int64_t next = length_ + num_items;
     maybe_resize(next);
-    std::memcpy(&ptr_.get()[length_], values, sizeof(bool) * (size_t)num_items);
+    std::memcpy(&ptr_.get()[length_], values, sizeof(bool) * (std::size_t)num_items);
     length_ = next;
   }
 
@@ -726,10 +740,34 @@ namespace awkward {
         }
         reservation = grown;
       }
-      std::shared_ptr<OUT> new_buffer = std::shared_ptr<OUT>(new OUT[(std::size_t)reservation],
-                                                             util::array_deleter<OUT>());
-      std::memcpy(new_buffer.get(), ptr_.get(), sizeof(OUT) * (std::size_t)reserved_);
-      ptr_ = new_buffer;
+      static_assert(std::is_trivially_copyable<OUT>::value,
+                    "ForthOutputBuffer storage must be trivially copyable");
+      ForthOutputBufferDeleter* deleter =
+        std::get_deleter<ForthOutputBufferDeleter>(ptr_);
+      if (ptr_.use_count() == 1  &&  deleter != nullptr) {
+        // Nobody else (e.g. a NumPy array from a previous output() call)
+        // holds this storage, so grow it in place: realloc can often extend
+        // the block or remap its pages instead of copying them.
+        OUT* old_raw = ptr_.get();
+        OUT* new_raw = reinterpret_cast<OUT*>(
+          std::realloc(old_raw, sizeof(OUT) * (std::size_t)reservation));
+        if (new_raw == nullptr) {
+          // old_raw is still valid and still owned by ptr_
+          throw std::bad_alloc();
+        }
+        deleter->released = true;   // realloc now owns old_raw
+        ptr_.reset();
+        ptr_ = std::shared_ptr<OUT>(new_raw, ForthOutputBufferDeleter());
+      }
+      else {
+        // Someone else shares the storage: leave it intact for them and
+        // copy only the items that have been written. (write_one and
+        // write_add bump length_ before resizing, so cap it at reserved_.)
+        std::int64_t filled = length_ < reserved_ ? length_ : reserved_;
+        std::shared_ptr<OUT> new_buffer = allocate_output<OUT>(reservation);
+        std::memcpy(new_buffer.get(), ptr_.get(), sizeof(OUT) * (std::size_t)filled);
+        ptr_ = new_buffer;
+      }
       reserved_ = reservation;
     }
   }
