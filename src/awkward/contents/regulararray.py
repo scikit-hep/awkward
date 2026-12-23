@@ -16,7 +16,6 @@ from awkward._nplikes.shape import ShapeItem, unknown_length
 from awkward._parameters import (
     parameters_intersect,
     parameters_union,
-    type_parameters_equal,
 )
 from awkward._regularize import is_integer, is_integer_like
 from awkward._slicing import NO_HEAD
@@ -25,7 +24,6 @@ from awkward._typing import (
     Any,
     Callable,
     Final,
-    Literal,
     Self,
     SupportsIndex,
     final,
@@ -374,6 +372,7 @@ class RegularArray(RegularMeta[Content], Content):
             self._touch_shape(recursive=False)
             return self
 
+        stop = max(start, stop)
         zeros_length = nplike.index_as_shape_item(stop - start)
         substart, substop = (
             start * nplike.shape_item_as_index(self._size),
@@ -418,16 +417,9 @@ class RegularArray(RegularMeta[Content], Content):
             where = self._backend.nplike.astype(where, dtype=np.int64)
             copied = True
 
-        negative = where < 0
-        if self._backend.nplike.known_data:
-            if self._backend.nplike.any(negative):
-                if not copied:
-                    where = where.copy()
-                    copied = True
-                where[negative] += self.length
-
-            if self._backend.nplike.any(where >= self.length):
-                raise ak._errors.index_error(self, where)
+        where, invalid = self._backend.validate_carry(where, self.length, copied)
+        if invalid:
+            raise ak._errors.index_error(self, where)
 
         if where.shape[0] is unknown_length or self._size is unknown_length:
             nextcarry = ak.index.Index64.empty(unknown_length, self._backend.nplike)
@@ -782,39 +774,6 @@ class RegularArray(RegularMeta[Content], Content):
     def _offsets_and_flattened(self, axis: int, depth: int) -> tuple[Index, Content]:
         return self.to_ListOffsetArray64(True)._offsets_and_flattened(axis, depth)
 
-    def _mergeable_next(
-        self,
-        other: Content,
-        mergebool: bool,
-        mergecastable: Literal["same_kind", "equiv", "family"],
-    ) -> bool:
-        # Is the other content is an identity, or a union?
-        if other.is_identity_like or other.is_union:
-            return True
-        # Is the other array indexed or optional?
-        elif other.is_indexed or other.is_option:
-            return self._mergeable_next(other.content, mergebool, mergecastable)
-        # Otherwise, do the parameters match? If not, we can't merge.
-        elif not type_parameters_equal(self._parameters, other._parameters):
-            return False
-        elif isinstance(
-            other,
-            (
-                ak.contents.RegularArray,
-                ak.contents.ListArray,
-                ak.contents.ListOffsetArray,
-            ),
-        ):
-            return self._content._mergeable_next(
-                other.content, mergebool, mergecastable
-            )
-        elif isinstance(other, ak.contents.NumpyArray) and len(other.shape) > 1:
-            return self._mergeable_next(
-                other._to_regular_primitive(), mergebool, mergecastable
-            )
-        else:
-            return False
-
     def _mergemany(self, others: Sequence[Content]) -> Content:
         if len(others) == 0:
             return self
@@ -1081,9 +1040,19 @@ class RegularArray(RegularMeta[Content], Content):
             nextstarts = nextoffsets[:-1]
 
             if reducer.needs_position:
-                # Regular arrays have the same length rows, so there can be no "missing" values
-                # unlike ragged list types
+                # Regular rows introduce no shifts, but option parents may do so.
                 nextshifts = ak.index.Index64.zeros(nextcarry.length, nplike=nplike)
+                if shifts is not None and self._size != 0:
+                    nextrows = nextcarry.data // self._size
+                    nextparents = (
+                        nplike.searchsorted(offsets.data, nextrows, side="right") - 1
+                    )
+                    nextshifts = ak.index.Index64(
+                        shifts.data[nextrows]
+                        + offsets.data[nextparents]
+                        - starts.data[nextparents],
+                        nplike=nplike,
+                    )
             else:
                 nextshifts = None
 
@@ -1114,17 +1083,40 @@ class RegularArray(RegularMeta[Content], Content):
             nextoffsets = self._compact_offsets64(True)
             nextstarts = nextoffsets[:-1]
 
-            outcontent = self._content._reduce_next(
-                reducer,
-                negaxis,
-                nextstarts,
-                shifts,
-                nextoffsets,
-                self.length,
-                mask,
-                keepdims,
-                behavior,
-            )
+            if (
+                self._backend.name == "cuda"
+                and self._content.is_numpy
+                and self._content.purelist_depth == 1
+            ):
+                from awkward._connect.cuda._segment_hint import regular_segment_size
+
+                hint_context = regular_segment_size(
+                    nextoffsets.data, self.length, self._size
+                )
+                with hint_context:
+                    outcontent = self._content._reduce_next(
+                        reducer,
+                        negaxis,
+                        nextstarts,
+                        shifts,
+                        nextoffsets,
+                        self.length,
+                        mask,
+                        keepdims,
+                        behavior,
+                    )
+            else:
+                outcontent = self._content._reduce_next(
+                    reducer,
+                    negaxis,
+                    nextstarts,
+                    shifts,
+                    nextoffsets,
+                    self.length,
+                    mask,
+                    keepdims,
+                    behavior,
+                )
 
             # Same "is the reduction immediately below us?" handling as before,
             # unchanged because it doesn't touch parents/offsets.
@@ -1135,7 +1127,7 @@ class RegularArray(RegularMeta[Content], Content):
                     outcontent = outcontent.to_ListOffsetArray64(False)
                     start, stop = (
                         outcontent.offsets[0],
-                        outcontent.offsets[outcontent.offsets.length - 1],
+                        outcontent.offsets[-1],
                     )
                     trimmed = outcontent.content._getitem_range(start, stop)
                     assert (
@@ -1356,7 +1348,12 @@ class RegularArray(RegularMeta[Content], Content):
             contents = content._remove_structure(backend, options)
             if options["keepdims"]:
                 return [
-                    RegularArray(c, size=c.length, parameters=self._parameters)
+                    RegularArray(
+                        c,
+                        size=c.length,
+                        zeros_length=1,
+                        parameters=self._parameters,
+                    )
                     for c in contents
                 ]
             else:

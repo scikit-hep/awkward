@@ -17,9 +17,6 @@ from awkward._nplikes.placeholder import PlaceholderArray
 from awkward._nplikes.shape import ShapeItem, unknown_length
 from awkward._nplikes.typetracer import TypeTracer, is_unknown_scalar
 from awkward._nplikes.virtual import VirtualNDArray
-from awkward._parameters import (
-    type_parameters_equal,
-)
 from awkward._regularize import is_integer_like
 from awkward._slicing import NO_HEAD
 from awkward._typing import (
@@ -27,7 +24,6 @@ from awkward._typing import (
     Any,
     Callable,
     Final,
-    Literal,
     Self,
     SupportsIndex,
     final,
@@ -281,6 +277,14 @@ class ListOffsetArray(ListOffsetMeta[Content], Content):
             )
 
     def to_RegularArray(self):
+        if self._backend.name == "cuda":
+            from awkward._connect.cuda._listoffset_boundary import regular_shape
+
+            size, start, stop = regular_shape(self._backend, self._offsets)
+            content = self._content._getitem_range(start, stop)
+            return ak.contents.RegularArray(
+                content, size, self._offsets.length - 1, parameters=self._parameters
+            )
         start, stop = (
             self._offsets[0],
             self._offsets[
@@ -607,39 +611,6 @@ class ListOffsetArray(ListOffsetMeta[Content], Content):
                     ListOffsetArray(tooffsets, flattened, parameters=self._parameters),
                 )
 
-    def _mergeable_next(
-        self,
-        other: Content,
-        mergebool: bool,
-        mergecastable: Literal["same_kind", "equiv", "family"],
-    ) -> bool:
-        # Is the other content is an identity, or a union?
-        if other.is_identity_like or other.is_union:
-            return True
-        # Is the other array indexed or optional?
-        elif other.is_indexed or other.is_option:
-            return self._mergeable_next(other.content, mergebool, mergecastable)
-        # Otherwise, do the parameters match? If not, we can't merge.
-        elif not type_parameters_equal(self._parameters, other._parameters):
-            return False
-        elif isinstance(
-            other,
-            (
-                ak.contents.RegularArray,
-                ak.contents.ListArray,
-                ak.contents.ListOffsetArray,
-            ),
-        ):
-            return self._content._mergeable_next(
-                other.content, mergebool, mergecastable
-            )
-        elif isinstance(other, ak.contents.NumpyArray) and len(other.shape) > 1:
-            return self._mergeable_next(
-                other._to_regular_primitive(), mergebool, mergecastable
-            )
-        else:
-            return False
-
     def _mergemany(self, others: Sequence[Content]) -> Content:
         if len(others) == 0:
             return self
@@ -864,22 +835,9 @@ class ListOffsetArray(ListOffsetMeta[Content], Content):
 
                 self_starts, self_stops = self._offsets[:-1], self._offsets[1:]
 
-                # `awkward_ListOffsetArray_argsort_strings` is still parents-based,
-                # so reconstruct parents on the fly from offsets+outlength.
-                # Cast counts to np.intp; see numpyarray._argsort_next for the
-                # cross-platform 'safe' cast rationale.
-                counts = offsets.data[1:] - offsets.data[:-1]
-                parents_data = nplike.repeat(
-                    nplike.arange(
-                        nplike.shape_item_as_index(outlength), dtype=np.int64
-                    ),
-                    nplike.astype(counts, np.intp),
-                )
-                parents = Index64(parents_data, nplike=nplike)
-
                 assert (
                     nextcarry.nplike is self._backend.nplike
-                    and parents.nplike is self._backend.nplike
+                    and offsets.nplike is self._backend.nplike
                     and self._content.backend is self._backend
                     and self_starts.nplike is self._backend.nplike
                     and self_stops.nplike is self._backend.nplike
@@ -888,14 +846,14 @@ class ListOffsetArray(ListOffsetMeta[Content], Content):
                     self._backend[
                         "awkward_ListOffsetArray_argsort_strings",
                         nextcarry.dtype.type,
-                        parents.dtype.type,
+                        offsets.dtype.type,
                         self._content.dtype.type,
                         self_starts.dtype.type,
                         self_stops.dtype.type,
                     ](
                         nextcarry.data,
-                        parents.data,
-                        parents.length,
+                        offsets.data,
+                        outlength,
                         self._content._data,
                         self_starts.data,
                         self_stops.data,
@@ -925,7 +883,9 @@ class ListOffsetArray(ListOffsetMeta[Content], Content):
             ) = self._rearrange_prepare_next(outlength, offsets)
 
             nummissing = Index64.empty(maxcount, self._backend.nplike)
-            missing = Index64.empty(self._offsets[-1], self._backend.nplike)
+            missing = Index64.empty(
+                nplike.index_as_shape_item(self._offsets[-1]), nplike
+            )
             nextshifts = Index64.empty(nextcarry.length, self._backend.nplike)
             assert (
                 nummissing.nplike is self._backend.nplike
@@ -1034,27 +994,11 @@ class ListOffsetArray(ListOffsetMeta[Content], Content):
             if isinstance(self._content, ak.contents.NumpyArray):
                 nextcarry = Index64.empty(self._offsets.length - 1, nplike)
 
-                # `awkward_ListOffsetArray_argsort_strings` is still parents-based,
-                # so reconstruct parents on the fly from offsets+outlength. The
-                # `offsets` parameter here is the outer-bin offsets (length
-                # outlength + 1), NOT self._offsets (which is the per-string
-                # byte offsets and has a different shape).
-                # Cast counts to np.intp; see numpyarray._argsort_next for the
-                # cross-platform 'safe' cast rationale.
-                counts = offsets.data[1:] - offsets.data[:-1]
-                parents_data = nplike.repeat(
-                    nplike.arange(
-                        nplike.shape_item_as_index(outlength), dtype=np.int64
-                    ),
-                    nplike.astype(counts, np.intp),
-                )
-                parents = Index64(parents_data, nplike=nplike)
-
                 self_starts, self_stops = self._offsets[:-1], self._offsets[1:]
 
                 assert (
                     nextcarry.nplike is nplike
-                    and parents.nplike is nplike
+                    and offsets.nplike is nplike
                     and self._content.backend is self._backend
                     and self_starts.nplike is nplike
                     and self_stops.nplike is nplike
@@ -1063,14 +1007,14 @@ class ListOffsetArray(ListOffsetMeta[Content], Content):
                     self._backend[
                         "awkward_ListOffsetArray_argsort_strings",
                         nextcarry.dtype.type,
-                        parents.dtype.type,
+                        offsets.dtype.type,
                         self._content.dtype.type,
                         self_starts.dtype.type,
                         self_stops.dtype.type,
                     ](
                         nextcarry.data,
-                        parents.data,
-                        parents.length,
+                        offsets.data,
+                        outlength,
                         self._content._data,
                         self_starts.data,
                         self_stops.data,
@@ -1366,6 +1310,24 @@ class ListOffsetArray(ListOffsetMeta[Content], Content):
                         nextcarry.data,
                     )
                 )
+                if shifts is not None:
+                    # Carry missing-list shifts relative to each original group.
+                    nextrows = (
+                        nplike.searchsorted(
+                            self._offsets.data, nextcarry.data, side="right"
+                        )
+                        - 1
+                    )
+                    nextparents = (
+                        nplike.searchsorted(offsets.data, nextrows, side="right") - 1
+                    )
+                    nextshifts = Index64(
+                        nextshifts.data
+                        + shifts.data[nextrows]
+                        + offsets.data[nextparents]
+                        - starts.data[nextparents],
+                        nplike=nplike,
+                    )
             else:
                 nextshifts = None
 
@@ -1563,22 +1525,30 @@ class ListOffsetArray(ListOffsetMeta[Content], Content):
             return self._pad_none_axis0(target, clip)
         if posaxis is not None and posaxis + 1 == depth + 1:
             if not clip:
+                # The canonical length kernel requires matching input/output
+                # offset types. Padding produces int64 offsets, so widen the
+                # input on-device before selecting its signature.
+                fromoffsets = (
+                    self._offsets
+                    if self._offsets.dtype == np.dtype(np.int64)
+                    else self._offsets.to64()
+                )
                 _tolength = Index64.empty(1, nplike)
                 offsets_ = Index64.empty(self._offsets.length, nplike)
                 assert (
                     offsets_.nplike is nplike
-                    and self._offsets.nplike is nplike
+                    and fromoffsets.nplike is nplike
                     and _tolength.nplike is nplike
                 )
                 self._backend.maybe_kernel_error(
                     self._backend[
                         "awkward_ListOffsetArray_rpad_length_axis1",
                         offsets_.dtype.type,
-                        self._offsets.dtype.type,
+                        fromoffsets.dtype.type,
                         _tolength.dtype.type,
                     ](
                         offsets_.data,
-                        self._offsets.data,
+                        fromoffsets.data,
                         self._offsets.length - 1,
                         target,
                         _tolength.data,
@@ -1700,9 +1670,7 @@ class ListOffsetArray(ListOffsetMeta[Content], Content):
                     akcontent,
                     parameters=self._parameters,
                 )
-                return next.to_ListOffsetArray64(True)._to_arrow(
-                    pyarrow, mask_node, validbytes, length, options
-                )
+                return next._to_arrow(pyarrow, mask_node, validbytes, length, options)
 
         if issubclass(npoffsets.dtype.type, np.int64):
             if downsize and npoffsets[-1] < np.iinfo(np.int32).max:
@@ -1979,20 +1947,29 @@ class ListOffsetArray(ListOffsetMeta[Content], Content):
             and none_indexes.nplike is self._backend.nplike
         )
 
-        self._backend.maybe_kernel_error(
-            self._backend[
-                "awkward_ListOffsetArray_drop_none_indexes",
-                new_offsets.dtype.type,
-                none_indexes.dtype.type,
-                self._offsets.dtype.type,
-            ](
-                new_offsets.data,
-                none_indexes.data,
-                self._offsets.data,
-                self._offsets.length,
-                none_indexes.length,
+        offsets = self._offsets.to64()
+
+        if self._backend.name == "cuda":
+            from awkward._connect.cuda._listoffset_boundary import drop_none_offsets
+
+            new_offsets = drop_none_offsets(
+                self._backend, new_offsets, offsets, none_indexes
             )
-        )
+        else:
+            self._backend.maybe_kernel_error(
+                self._backend[
+                    "awkward_ListOffsetArray_drop_none_indexes",
+                    new_offsets.dtype.type,
+                    none_indexes.dtype.type,
+                    offsets.dtype.type,
+                ](
+                    new_offsets.data,
+                    none_indexes.data,
+                    offsets.data,
+                    offsets.length,
+                    none_indexes.length,
+                )
+            )
         return ak.contents.ListOffsetArray(new_offsets, new_content)
 
     def _recursively_apply(
@@ -2123,6 +2100,9 @@ class ListOffsetArray(ListOffsetMeta[Content], Content):
             return out
 
     def _to_backend(self, backend: Backend) -> Self:
+        validate = getattr(self._offsets, "_validate_before_transfer", None)
+        if validate is not None:
+            validate(backend.nplike)
         content = self._content.to_backend(backend)
         offsets = self._offsets.to_nplike(backend.nplike)
         return ListOffsetArray(offsets, content, parameters=self._parameters)

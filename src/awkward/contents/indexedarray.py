@@ -27,7 +27,6 @@ from awkward._typing import (
     Any,
     Callable,
     Final,
-    Literal,
     Self,
     SupportsIndex,
     final,
@@ -177,20 +176,25 @@ class IndexedArray(IndexedMeta[Content], Content):
                 inner = content.to_IndexedOptionArray64().index
             result = ak.index.Index64.empty(index.length, nplike=backend.nplike)
 
-            backend.maybe_kernel_error(
-                backend[
-                    "awkward_IndexedArray_simplify",
-                    result.dtype.type,
-                    index.dtype.type,
-                    inner.dtype.type,
-                ](
-                    result.data,
-                    index.data,
-                    index.length,
-                    inner.data,
-                    inner.length,
+            if backend.name == "cuda":
+                from awkward._connect.cuda._index_guard import simplify_index
+
+                result = simplify_index(backend, result, index, inner)
+            else:
+                backend.maybe_kernel_error(
+                    backend[
+                        "awkward_IndexedArray_simplify",
+                        result.dtype.type,
+                        index.dtype.type,
+                        inner.dtype.type,
+                    ](
+                        result.data,
+                        index.data,
+                        index.length,
+                        inner.data,
+                        inner.length,
+                    )
                 )
-            )
             if isinstance(content, ak.contents.IndexedArray):
                 return ak.contents.IndexedArray(
                     result,
@@ -277,8 +281,11 @@ class IndexedArray(IndexedMeta[Content], Content):
         return "".join(out)
 
     def to_IndexedOptionArray64(self) -> IndexedOptionArray:
+        index = self._index
+        if index.dtype != np.dtype(np.int64):
+            index = index.to64()
         return ak.contents.IndexedOptionArray(
-            self._index, self._content, parameters=self._parameters
+            index, self._content, parameters=self._parameters
         )
 
     def mask_as_bool(self, valid_when: bool = True) -> ArrayLike:
@@ -514,23 +521,6 @@ class IndexedArray(IndexedMeta[Content], Content):
 
         else:
             return self.project()._offsets_and_flattened(axis, depth)
-
-    def _mergeable_next(
-        self,
-        other: Content,
-        mergebool: bool,
-        mergecastable: Literal["same_kind", "equiv", "family"],
-    ) -> bool:
-        # Is the other content is an identity, or a union?
-        if other.is_identity_like or other.is_union:
-            return True
-        # Is the other array indexed or optional?
-        elif other.is_option or other.is_indexed:
-            return self._content._mergeable_next(
-                other.content, mergebool, mergecastable
-            )
-        else:
-            return self._content._mergeable_next(other, mergebool, mergecastable)
 
     def _merging_strategy(self, others):
         if len(others) == 0:
@@ -876,9 +866,17 @@ class IndexedArray(IndexedMeta[Content], Content):
             # every masked value is self._content[0], unless self._content.length == 0.
             # In that case, don't call self._content[index]; it's empty anyway.
             next = self._content
-            next2 = next.copy(
-                parameters=parameters_union(next._parameters, self._parameters)
-            )
+            if next.is_unknown:
+                # EmptyArray cannot contain parameters.
+                next2 = next
+            else:
+                next2 = next.copy(
+                    parameters=parameters_union(
+                        next._parameters,
+                        self._parameters,
+                        exclude=[("__array__", "categorical")],
+                    )
+                )
             return next2._to_arrow(pyarrow, mask_node, validbytes, length, options)
 
         if (
@@ -1034,6 +1032,9 @@ class IndexedArray(IndexedMeta[Content], Content):
         return nextcontent._to_list(behavior, json_conversions)
 
     def _to_backend(self, backend: Backend) -> Self:
+        validate = getattr(self._index, "_validate_before_transfer", None)
+        if validate is not None:
+            validate(backend.nplike)
         content = self._content.to_backend(backend)
         index = self._index.to_nplike(backend.nplike)
         return IndexedArray(index, content, parameters=self._parameters)

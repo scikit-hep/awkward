@@ -18,7 +18,6 @@ from awkward._nplikes.typetracer import TypeTracer
 from awkward._nplikes.virtual import VirtualNDArray
 from awkward._parameters import (
     parameters_intersect,
-    type_parameters_equal,
 )
 from awkward._regularize import is_integer_like
 from awkward._slicing import NO_HEAD
@@ -27,7 +26,6 @@ from awkward._typing import (
     Any,
     Callable,
     Final,
-    Literal,
     Self,
     SupportsIndex,
     final,
@@ -1095,39 +1093,6 @@ class ListArray(ListMeta[Content], Content):
     def _offsets_and_flattened(self, axis: int, depth: int) -> tuple[Index, Content]:
         return self.to_ListOffsetArray64(True)._offsets_and_flattened(axis, depth)
 
-    def _mergeable_next(
-        self,
-        other: Content,
-        mergebool: bool,
-        mergecastable: Literal["same_kind", "equiv", "family"],
-    ) -> bool:
-        # Is the other content is an identity, or a union?
-        if other.is_identity_like or other.is_union:
-            return True
-        # Is the other array indexed or optional?
-        elif other.is_indexed or other.is_option:
-            return self._mergeable_next(other.content, mergebool, mergecastable)
-        # Otherwise, do the parameters match? If not, we can't merge.
-        elif not type_parameters_equal(self._parameters, other._parameters):
-            return False
-        elif isinstance(
-            other,
-            (
-                ak.contents.RegularArray,
-                ak.contents.ListArray,
-                ak.contents.ListOffsetArray,
-            ),
-        ):
-            return self._content._mergeable_next(
-                other.content, mergebool, mergecastable
-            )
-        elif isinstance(other, ak.contents.NumpyArray) and len(other.shape) > 1:
-            return self._mergeable_next(
-                other._to_regular_primitive(), mergebool, mergecastable
-            )
-        else:
-            return False
-
     def _mergemany(self, others: Sequence[Content]) -> Content:
         if len(others) == 0:
             return self
@@ -1558,9 +1523,35 @@ class ListArray(ListMeta[Content], Content):
                     self._content,
                     parameters=self._parameters,
                 )
-        return layout.to_ListOffsetArray64(False)._to_arrow(
-            pyarrow, mask_node, validbytes, length, options
-        )
+        next = layout.to_ListOffsetArray64(False)
+        # `to_ListOffsetArray64` always widens the starts/stops of this `ListArray`
+        # to 64-bit offsets, but `ListOffsetArray._to_arrow` picks the Arrow type
+        # from the offset width. Widening here would turn `list`, `string` and
+        # `binary` into their `large_` counterparts for a layout that only has
+        # 32-bit indices, so restore the original width when it still fits.
+        starts_dtype = layout._starts.dtype
+        if starts_dtype in (np.dtype(np.int32), np.dtype(np.uint32)):
+            # Only the first `length` lists are converted, and the contiguous path
+            # of `to_ListOffsetArray64` keeps a nonzero first offset, so measure
+            # the span that will be written, as `ListOffsetArray._to_arrow` does.
+            offsets = next._offsets.data[: length + 1]
+            start, stop = offsets[0], offsets[-1]
+            # int32 starts can still need more than 32 bits after compaction (lists
+            # may overlap), so only narrow when the offsets fit. uint32 follows
+            # `ListOffsetArray._to_arrow`, which narrows only below int32 max.
+            if starts_dtype == np.dtype(np.int32):
+                fits = stop - start <= np.iinfo(np.int32).max
+            else:
+                fits = stop - start < np.iinfo(np.int32).max
+            if fits:
+                next = ak.contents.ListOffsetArray(
+                    ak.index.Index(
+                        self._backend.nplike.astype(offsets - start, np.int32)
+                    ),
+                    next._content[start:stop],
+                    parameters=next._parameters,
+                )
+        return next._to_arrow(pyarrow, mask_node, validbytes, length, options)
 
     def _to_cudf(self, cudf: Any, mask: Content | None, length: int):
         return self.to_ListOffsetArray64(False)._to_cudf(cudf, mask, length)

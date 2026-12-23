@@ -204,7 +204,7 @@ class Content(Meta):
         return self.form_with_key(None)
 
     def form_with_key(
-        self, form_key: str | None | Callable = "node{id}", id_start: int = 0
+        self, form_key: str | Callable | None = "node{id}", id_start: int = 0
     ) -> Form:
         hold_id = [id_start]
 
@@ -847,14 +847,6 @@ class Content(Meta):
         return ak.contents.NumpyArray(
             localindex.data, parameters=None, backend=self._backend
         )
-
-    def _mergeable_next(
-        self,
-        other: Content,
-        mergebool: bool,
-        mergecastable: Literal["same_kind", "equiv", "family"],
-    ) -> bool:
-        raise NotImplementedError
 
     def _mergemany(self, others: Sequence[Content]) -> Content:
         raise NotImplementedError

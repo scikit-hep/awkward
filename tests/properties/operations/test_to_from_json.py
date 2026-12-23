@@ -7,9 +7,9 @@ import hypothesis_awkward.strategies as st_ak
 import numpy as np
 from hypothesis import given
 from hypothesis import strategies as st
-from hypothesis_awkward.util.dtype import SUPPORTED_DTYPES
 
 import awkward as ak
+from tests.properties.operations import known_issues, util
 
 
 def json_dtype(dtype: np.dtype) -> bool:
@@ -28,12 +28,9 @@ def json_dtype(dtype: np.dtype) -> bool:
     return True
 
 
-SUPPORTED_JSON_DTYPES = tuple(d for d in SUPPORTED_DTYPES if json_dtype(d))
-
-
 def json_dtypes() -> st.SearchStrategy[np.dtype]:
     """Strategy for dtypes that `to_json` can serialize."""
-    return st.sampled_from(SUPPORTED_JSON_DTYPES)
+    return st_ak.numpy.supported_dtypes().filter(json_dtype)
 
 
 def inferred_dtype(dtype: np.dtype) -> bool:
@@ -42,12 +39,9 @@ def inferred_dtype(dtype: np.dtype) -> bool:
     return dtype in (np.dtype(np.bool_), np.dtype(np.int64), np.dtype(np.float64))
 
 
-SUPPORTED_INFERRED_DTYPES = tuple(d for d in SUPPORTED_JSON_DTYPES if inferred_dtype(d))
-
-
 def inferred_json_dtypes() -> st.SearchStrategy[np.dtype]:
     """Strategy for dtypes that survive the JSON roundtrip."""
-    return st.sampled_from(SUPPORTED_INFERRED_DTYPES)
+    return json_dtypes().filter(inferred_dtype)
 
 
 def json_writable(a: ak.Array) -> bool:
@@ -138,101 +132,9 @@ def has_issues(a: ak.Array) -> bool:
     released fix deletes it; with all of them gone the test filters
     reduce to `json_compatible` and `json_writable`.
     """
-    if _has_issue_4241(a.layout):
-        return True
-    if _has_issue_4242(a.layout):
+    if known_issues.has_issue_4241(a):
         return True
     return False
-
-
-def _has_issue_4241(layout: ak.contents.Content) -> bool:
-    """`from_json` parses numbers with rapidjson's approximate default
-    algorithm, not `kParseFullPrecisionFlag`: a shortest-repr double can
-    read back off by one ULP, and re-parsing its new repr can drift
-    further, so affected values neither roundtrip nor reach a fixed
-    point (silent corruption, #4241).
-
-    Only values the writer visits count, as in `_has_infinity`. Whether
-    a value is affected depends on its digit string, so each float leaf
-    is checked directly against a `from_json` readback.
-    """
-    if layout.is_numpy:
-        if layout.dtype.kind != "f":
-            return False
-        # `to_json` serializes the repr of the exact widened double
-        data = np.asarray(layout.data, dtype=np.float64)
-        data = data[np.isfinite(data)]
-        if data.size == 0:
-            return False
-        returned = np.asarray(ak.from_json(json.dumps(data.tolist())))
-        return not np.array_equal(returned, data)
-    if layout.is_union:
-        contents = range(len(layout.contents))
-        return any(_has_issue_4241(layout.project(i)) for i in contents)
-    if layout.is_record:
-        return any(_has_issue_4241(c[: layout.length]) for c in layout.contents)
-    if layout.is_option or layout.is_indexed:
-        return _has_issue_4241(layout.project())
-    if layout.is_regular:
-        return _has_issue_4241(layout.content[: layout.length * layout.size])
-    if layout.is_list:
-        layout = layout.to_ListOffsetArray64(False)
-        return _has_issue_4241(layout.content[layout.offsets[0] : layout.offsets[-1]])
-    return False
-
-
-def _has_issue_4242(layout: ak.contents.Content) -> bool:
-    """`from_json` crashes on a null alongside heterogeneous values: the
-    builder emits an option-of-union form that `from_buffers` rebuilds
-    with the `IndexedOptionArray` constructor, which refuses a union
-    content, instead of with `IndexedOptionArray.simplified` (TypeError,
-    #4242).
-
-    A union whose elements mix a visible null with two or more builder
-    kinds (bool, number, string, list, record) is affected; with one
-    kind the builder merges instead (numbers of any dtype are one kind,
-    and records merge across field names).
-    """
-    if layout.is_union:
-        kinds = set()
-        has_null = False
-        for i in range(len(layout.contents)):
-            child = layout.project(i)
-            while child.is_option or child.is_indexed:
-                if child.is_option:
-                    has_null = has_null or child.project().length < child.length
-                child = child.project()
-            if child.length == 0 or child.is_unknown:
-                continue
-            if _has_issue_4242(child):
-                return True
-            kinds.add(_builder_kind(child))
-        return has_null and len(kinds) >= 2
-    if layout.is_record:
-        return any(_has_issue_4242(c[: layout.length]) for c in layout.contents)
-    if layout.is_option or layout.is_indexed:
-        return _has_issue_4242(layout.project())
-    if layout.is_regular:
-        return _has_issue_4242(layout.content[: layout.length * layout.size])
-    if layout.parameter("__array__") == "string":
-        return False
-    if layout.is_list:
-        layout = layout.to_ListOffsetArray64(False)
-        return _has_issue_4242(layout.content[layout.offsets[0] : layout.offsets[-1]])
-    return False
-
-
-def _builder_kind(layout: ak.contents.Content) -> str:
-    """The builder slot a value of this (non-option) layout lands in."""
-    if layout.parameter("__array__") == "string":
-        return "string"
-    if layout.is_record:
-        return "record"
-    if layout.is_list or layout.is_regular:
-        return "list"
-    if layout.dtype == np.dtype(np.bool_):
-        return "bool"
-    return "number"
 
 
 def _children(layout: ak.contents.Content) -> list[ak.contents.Content]:
@@ -267,7 +169,7 @@ def _children(layout: ak.contents.Content) -> list[ak.contents.Content]:
 def test_roundtrip(a: ak.Array) -> None:
     """`to_json` followed by `from_json` reconstructs the array."""
     returned = ak.from_json(ak.to_json(a))
-    assert ak.array_equal(a, returned)
+    assert ak.array_equal(util.without_categorical(a), returned)
 
 
 @given(
@@ -289,7 +191,9 @@ def test_roundtrip_masked(a: ak.Array) -> None:
     so content classes are not compared.
     """
     returned = ak.from_json(ak.to_json(a))
-    assert ak.array_equal(a, returned, same_content_types=False)
+    assert ak.array_equal(
+        util.without_categorical(a), returned, same_content_types=False
+    )
 
 
 def tolist_comparable(a: ak.Array) -> bool:

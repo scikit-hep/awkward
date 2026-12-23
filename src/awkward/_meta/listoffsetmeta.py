@@ -1,6 +1,7 @@
 # BSD 3-Clause License; see https://github.com/scikit-hep/awkward/blob/main/LICENSE
 
 
+from awkward._meta.mergeable import mergeable_list
 from awkward._meta.meta import Meta
 from awkward._typing import Generic, JSONSerializable, TypeVar
 
@@ -8,6 +9,8 @@ T = TypeVar("T", bound=Meta)
 
 
 class ListOffsetMeta(Meta, Generic[T]):
+    _mergeable_next = mergeable_list
+
     is_list = True
 
     _content: T
@@ -29,7 +32,8 @@ class ListOffsetMeta(Meta, Generic[T]):
         if self.parameter("__array__") in ("string", "bytestring"):
             return 1
         else:
-            return self._content.purelist_depth + 1
+            depth = self._content.purelist_depth
+            return -1 if depth == -1 else depth + 1
 
     @property
     def is_identity_like(self) -> bool:

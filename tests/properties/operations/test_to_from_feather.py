@@ -9,11 +9,18 @@ import numpy as np
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
-from hypothesis_awkward.util.dtype import SUPPORTED_DTYPES
+from packaging.version import parse as parse_version
 
 import awkward as ak
+from tests.properties.operations import known_issues
 
+pyarrow = pytest.importorskip("pyarrow")
 pytest.importorskip("pyarrow.feather")
+
+# pyarrow < 26 drops the buffers of a union wrapped in an extension type
+# when writing the IPC file format, so `from_feather` crashes reading the
+# invalid file that `to_feather` writes (apache/arrow#50623, #4238)
+ALLOW_UNION = parse_version(pyarrow.__version__) >= parse_version("26.0.0")
 
 # The first example pays one-time lazy initialization inside the first
 # `to_feather` call (~320 ms: pyarrow conversion setup and the zstd
@@ -65,12 +72,9 @@ def feather_dtype(dtype: np.dtype) -> bool:
     return True
 
 
-SUPPORTED_FEATHER_DTYPES = tuple(d for d in SUPPORTED_DTYPES if feather_dtype(d))
-
-
 def feather_dtypes() -> st.SearchStrategy[np.dtype]:
     """Strategy for dtypes that survive the feather roundtrip."""
-    return st.sampled_from(SUPPORTED_FEATHER_DTYPES)
+    return st_ak.numpy.supported_dtypes().filter(feather_dtype)
 
 
 def feather_compatible(a: ak.Array) -> bool:
@@ -92,7 +96,22 @@ def feather_compatible(a: ak.Array) -> bool:
             # a valid row whose fields are all null reads back as a null
             # row (outermost struct validity is not stored)
             return False
+    if _has_mergeable_union(a.layout):
+        # `from_arrow` builds unions with `UnionArray.simplified`, which
+        # merges mergeable contents (e.g. `union[int32, int64]` reads back
+        # as `int64`); the values are kept but not the layout
+        return False
     return True
+
+
+def _has_mergeable_union(layout: ak.contents.Content) -> bool:
+    if layout.is_union:
+        contents = layout.contents
+        for i, x in enumerate(contents):
+            for y in contents[i + 1 :]:
+                if x._mergeable_next(y, False, "same_kind"):
+                    return True
+    return any(_has_mergeable_union(x) for x in _children(layout))
 
 
 def has_issues(a: ak.Array) -> bool:
@@ -102,48 +121,13 @@ def has_issues(a: ak.Array) -> bool:
     released fix deletes it; with all of them gone the test filters
     reduce to `feather_compatible` and `feather_stable`.
     """
-    if _has_issue_4221(a.layout):
+    if known_issues.has_issue_4221(a):
         return True
-    if _has_issue_4229(a.layout):
+    if known_issues.has_issue_4228(a):
         return True
-    if _has_issue_4274(a.layout):
+    if known_issues.has_issue_4229(a):
         return True
     return False
-
-
-def _has_issue_4221(layout: ak.contents.Content) -> bool:
-    """`to_arrow` crashes projecting nulls over a zero-length content
-    (IndexError in `ListOffsetArray._to_arrow`, #4221)."""
-    if (
-        isinstance(layout, ak.contents.IndexedOptionArray)
-        and layout.length > 0
-        and layout.content.length == 0
-    ):
-        return True
-    return any(_has_issue_4221(x) for x in _children(layout))
-
-
-def _has_issue_4229(layout: ak.contents.Content) -> bool:
-    """`from_feather` loses the length of a size-0 fixed-size list (a
-    `3 * 0 * float64` array reads back with length 0, #4229)."""
-    if layout.is_regular and layout.size == 0:
-        return True
-    return any(_has_issue_4229(x) for x in _children(layout))
-
-
-def _has_issue_4274(layout: ak.contents.Content) -> bool:
-    """`to_arrow_table` projects each record field through a root
-    `UnmaskedArray` with `to_IndexedOptionArray64`, which passes an
-    `IndexedArray`'s uint32 index into `IndexedOptionArray` unconverted
-    (TypeError, #4274). Only the root takes this path: nested layouts
-    convert through `_to_arrow`, which projects the indexed node away.
-    """
-    if not (isinstance(layout, ak.contents.UnmaskedArray) and layout.content.is_record):
-        return False
-    return any(
-        isinstance(x, ak.contents.IndexedArray) and x.index.dtype == np.dtype(np.uint32)
-        for x in layout.content.contents
-    )
 
 
 def _children(layout: ak.contents.Content) -> list[ak.contents.Content]:
@@ -170,15 +154,13 @@ def _strip_options(
 @no_deadline
 @given(
     a=st_ak.constructors.arrays(
+        allow_categorical=False,
         dtypes=feather_dtypes(),
         # a bare unknown type crashes `from_feather` (AttributeError in
         # `form_remove_optiontype`, #4230), and one nested in a record
         # reads back as an option
         allow_empty=False,
-        # pyarrow's IPC file format drops the buffers of a union wrapped
-        # in an extension type, so `from_feather` crashes reading the
-        # invalid file that `to_feather` writes (#4238)
-        allow_union=False,
+        allow_union=ALLOW_UNION,
         allow_indexed_option=False,
         allow_byte_masked=False,
         allow_bit_masked=False,
@@ -196,9 +178,10 @@ def test_roundtrip(feather_dir, a: ak.Array) -> None:
 @no_deadline
 @given(
     a=st_ak.constructors.arrays(
+        allow_categorical=False,
         dtypes=feather_dtypes(),
         allow_empty=False,
-        allow_union=False,
+        allow_union=ALLOW_UNION,
     ).filter(lambda a: feather_compatible(a) and not has_issues(a))
 )
 def test_roundtrip_masked(feather_dir, a: ak.Array) -> None:
@@ -220,6 +203,10 @@ def feather_stable(a: ak.Array) -> bool:
     table representation itself and stays even when every cited issue is
     fixed.
     """
+    if _has_mergeable_union(a.layout):
+        # merging the contents of a union can change the list offsets'
+        # width, which only settles on the second roundtrip
+        return False
     layout, _ = _strip_options(a.layout)
     if layout.is_record and layout.fields == [""]:
         inner, _ = _strip_options(layout.contents[0])
@@ -238,13 +225,14 @@ def feather_stable(a: ak.Array) -> bool:
 @no_deadline
 @given(
     a=st_ak.constructors.arrays(
+        allow_categorical=False,
         dtypes=feather_dtypes(),
         # pyarrow table equality counts NaN as unequal to itself and has
         # no `equal_nan` option; NaN coverage lives in the tests above
         allow_nan=False,
         # `?{x: unknown}` crashes on the first read at the #4230 site
         allow_empty=False,
-        allow_union=False,
+        allow_union=ALLOW_UNION,
     ).filter(lambda a: feather_stable(a) and not has_issues(a))
 )
 def test_roundtrip_stable(feather_dir, a: ak.Array) -> None:

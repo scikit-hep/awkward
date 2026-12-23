@@ -29,6 +29,7 @@ from awkward._typing import (
     EllipsisType,
     Final,
     Literal,
+    NominalMeta,
     Self,
     SupportsIndex,
     TypeGuard,
@@ -236,7 +237,7 @@ class TypeTracerReport:
         return list(out)
 
 
-class TypeTracerArray(NDArrayOperatorsMixin, ArrayLike):
+class TypeTracerArray(NDArrayOperatorsMixin, ArrayLike, metaclass=NominalMeta):
     _dtype: numpy.dtype
     _shape: tuple[ShapeItem, ...]
 
@@ -602,7 +603,7 @@ def try_touch_shape(array: Any):
 
 
 @register_nplike
-class TypeTracer(NumpyLike[TypeTracerArray]):
+class TypeTracer(NumpyLike[TypeTracerArray], metaclass=NominalMeta):
     known_data: Final = False
     is_eager: Final = True
     supports_structured_dtypes: Final = True
@@ -630,9 +631,10 @@ class TypeTracer(NumpyLike[TypeTracerArray]):
             return obj.dtype
         elif isinstance(obj, bool):
             return np.dtype(np.bool_)
-        else:
-            assert isinstance(obj, (int, complex, float))
+        elif isinstance(obj, (int, complex, float)):
             return type(obj)
+        else:
+            return np.dtype(type(obj))
 
     def _apply_ufunc_nep_50(
         self,
@@ -838,7 +840,8 @@ class TypeTracer(NumpyLike[TypeTracerArray]):
                     dtype = numpy.result_type(*flat_items)
                 return TypeTracerArray._new(dtype, shape=tuple(shape))
             else:
-                raise TypeError
+                as_array = numpy.asarray(obj)
+                return TypeTracerArray._new(as_array.dtype, ())
 
     def ascontiguousarray(
         self, x: TypeTracerArray | PlaceholderArray
@@ -1300,7 +1303,7 @@ class TypeTracer(NumpyLike[TypeTracerArray]):
             try_touch_data(x)
 
         inner_shape = None
-        # TODO: switch to np.result_type when we pin numpy >= 1.23
+        # not np.result_type, which promotes datetime64 with timedelta64 where concatenate raises
         emptyarrays = []
         for x in arrays:
             assert isinstance(x, TypeTracerArray)

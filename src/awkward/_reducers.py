@@ -66,9 +66,7 @@ class KernelReducer(Reducer):
         else:
             return dtype
 
-    _use32 = ((ak._util.win or ak._util.bits32) and not ak._util.numpy2) or (
-        ak._util.numpy2 and np.intp is np.int32
-    )
+    _use32 = np.intp is np.int32
 
     @classmethod
     def _promote_integer_rank(cls, given_dtype: DTypeLike) -> DTypeLike:
@@ -396,7 +394,7 @@ class Sum(KernelReducer):
             # bool sums can't overflow; if a float accumulator was requested,
             # cast the small (outlength) result.
             if self._dtype is not None:
-                result = result.astype(self._dtype)
+                result = array.backend.nplike.astype(result, self._dtype)
             return ak.contents.NumpyArray(result, backend=array.backend)
         else:
             is_complex = array.dtype.type in (np.complex128, np.complex64)
@@ -558,7 +556,9 @@ class AxisNoneSumOfSquares(SumOfSquares):
         nplike = array.backend.nplike
         data = array.data
         widened = (
-            data if data.dtype == np.dtype(np.float64) else data.astype(np.float64)
+            data
+            if data.dtype == np.dtype(np.float64)
+            else nplike.astype(data, np.float64)
         )
         result_scalar = nplike.sum(widened * widened, axis=None, dtype=np.float64)
         result_array = nplike.reshape(nplike.asarray(result_scalar), (1,))
@@ -982,7 +982,7 @@ class AxisNoneMin(Min):
             val = (
                 self.initial
                 if self.initial is not None
-                else self._identity_for(data.dtype)
+                else self._identity_for(self._dtype_for_kernel(data.dtype))
             )
             result_scalar = nplike.asarray(val, dtype=data.dtype)
         else:
@@ -1120,7 +1120,7 @@ class AxisNoneMax(Max):
             val = (
                 self.initial
                 if self.initial is not None
-                else self._identity_for(data.dtype)
+                else self._identity_for(self._dtype_for_kernel(data.dtype))
             )
             result_scalar = nplike.asarray(val, dtype=data.dtype)
         else:

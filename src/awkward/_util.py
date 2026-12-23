@@ -4,22 +4,13 @@ from __future__ import annotations
 
 import base64
 import numbers
-import os
 import re
 import struct
 import sys
-from collections.abc import Collection
-
-import numpy as np  # noqa: TID251
-import packaging.version
+from collections.abc import Collection, Iterable
 
 import awkward as ak
 from awkward._typing import TypeVar
-
-win = os.name == "nt"
-bits32 = struct.calcsize("P") * 8 == 32
-numpy2 = packaging.version.parse(np.__version__) >= packaging.version.Version("2.0.0b1")
-
 
 # matches include/awkward/common.h
 kMaxInt8 = 127  # 2**7  - 1
@@ -151,6 +142,22 @@ def unique_list(items: Collection[T]) -> list[T]:
         seen.add(item)
         result.append(item)
     return result
+
+
+def contents_by_field(
+    fields: Iterable[str], contents: Iterable[T]
+) -> dict[str, list[T]]:
+    """
+    Collect a record's children under their names, keeping their order per name.
+
+    A record may have several fields with the same name. Two records are equal
+    when each name has the same contents in the same order, because a field name
+    selects its first occurrence.
+    """
+    out: dict[str, list[T]] = {}
+    for field, content in zip(fields, contents, strict=True):
+        out.setdefault(field, []).append(content)
+    return out
 
 
 def copy_behaviors(from_name: str, to_name: str, behavior: dict):

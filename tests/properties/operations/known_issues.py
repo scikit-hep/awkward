@@ -7,8 +7,9 @@ the issue it detects, with the description and link in its docstring;
 an issue not yet reported takes a placeholder number (`NNN1`, `NNN2`,
 ...). A predicate takes only the array — nothing else decides whether
 an array is affected — so any operation's test module can use it. A
-test module calls the predicates it needs from its private
-`_would_raise_from_known_issue` function and applies any option
+test module calls the predicates it needs from one function of its
+own (`_would_raise_from_known_issue` in the operation modules,
+`has_issues` in the roundtrip modules) and applies any option
 conditions there (a negative `axis` for `ak.flatten`, for example). A
 predicate may over-match — an extra skipped draw is harmless, and a
 missed one fails the tests — so widen a trigger rather than narrow
@@ -18,11 +19,223 @@ intended behavior instead, the exclusion moves into the design
 predicate (`_should_not_raise`) of each affected operation.
 """
 
+import json
 import re
 
 import numpy as np
 
 import awkward as ak
+
+
+def has_issue_2853(a: ak.Array) -> bool:
+    """Return `True` if a record or union of two or more contents holds categorical data.
+
+    Merging a categorical array only with other categorical arrays
+    raises `NotImplementedError` ("merging categorical arrays is
+    currently not implemented") in `IndexedArray._mergemany`, and an
+    `EmptyArray` partner is skipped before that check, so a categorical
+    array next to unknown-type contents raises too. `ak.ravel` merges
+    the leaves of all record fields and union contents; the
+    `to_buffers`/`from_buffers` roundtrip and `ak.array_equal` raise
+    on a union of categorical and unknown-type contents. The trigger is
+    any record or union of two or more contents with a categorical node
+    below it. Reported:
+    https://github.com/scikit-hep/awkward/issues/2853
+    """
+    stack = [a.layout.form]
+    while stack:
+        node = stack.pop()
+        if node.is_record or node.is_union:
+            if len(node.contents) >= 2 and any(
+                _contains_categorical(x) for x in node.contents
+            ):
+                return True
+            stack.extend(node.contents)
+        elif not (node.is_numpy or node.is_unknown):
+            stack.append(node.content)
+    return False
+
+
+def has_issue_4221(a: ak.Array) -> bool:
+    """Return `True` if a non-empty `IndexedOptionArray` has empty content.
+
+    `to_arrow` crashes projecting nulls over a zero-length content
+    (`IndexError` in `ListOffsetArray._to_arrow`). Reported:
+    https://github.com/scikit-hep/awkward/issues/4221
+    """
+    stack = [a.layout]
+    while stack:
+        node = stack.pop()
+        if (
+            isinstance(node, ak.contents.IndexedOptionArray)
+            and node.length > 0
+            and node.content.length == 0
+        ):
+            return True
+        stack.extend(_children(node))
+    return False
+
+
+def has_issue_4228(a: ak.Array) -> bool:
+    """Return `True` if a union's option-type children or incoming validity break `to_arrow`.
+
+    `UnionArray._to_arrow` converts each child whole but sizes it by
+    the tag's highest index plus one, so an option-type child holding
+    more nulls than that length fails in `pyarrow.Array.from_buffers`
+    (`ArrowInvalid`, "Null count exceeds array length"), a masked child
+    longer than that length fails in `ListOffsetArray._to_arrow` when a
+    list or string lies below the option (`IndexError` or `ValueError`,
+    with or without nulls; an `UnmaskedArray` passes no validity bytes
+    and is exempt), and it scatters incoming validity bytes with a
+    per-child index that it misapplies when the index skips values
+    (`IndexError`). Any operation that drops union elements without
+    trimming the children creates the first two conditions from a valid
+    union.
+
+    Each node on the stack carries two flags. `nullable` tracks whether
+    enclosing option validity reaches the node. `sliced` tracks whether
+    `to_arrow` reaches the node through a transformation that can drop
+    union elements. A list or regular node counts only when it does not
+    span its whole content, and a record field only when it is longer
+    than the record. Under such a node any null in a masked child of a
+    union, or any masked child with a list below, triggers; at an
+    unsliced union the counts and lengths are compared. Reported:
+    https://github.com/scikit-hep/awkward/issues/4228
+    """
+    stack = [(a.layout, False, False)]
+    while stack:
+        node, nullable, sliced = stack.pop()
+        if node.is_union:
+            if nullable:
+                return True
+            tags = node.tags.data
+            index = node.index.data[: len(tags)]
+            for tag, x in enumerate(node.contents):
+                if not x.is_option or isinstance(x, ak.contents.UnmaskedArray):
+                    continue
+                masked_list = _contains_list(x.content)
+                if _null_count(x) == 0 and not masked_list:
+                    continue
+                if sliced:
+                    return True
+                used = index[tags == tag]
+                length = int(used.max()) + 1 if len(used) else 0
+                if _null_count(x) > length or (masked_list and x.length > length):
+                    return True
+            stack.extend((x, False, True) for x in node.contents)
+        elif node.is_record:
+            stack.extend(
+                (x, nullable, sliced or x.length > node.length) for x in node.contents
+            )
+        elif node.is_regular:
+            spans = node.length * node.size == node.content.length
+            stack.append((node.content, False, sliced or not spans))
+        elif node.is_option:
+            indexed = isinstance(node, ak.contents.IndexedOptionArray)
+            stack.append((node.content, True, sliced or indexed))
+        elif node.is_indexed:
+            stack.append((node.content, nullable, True))
+        elif node.is_list:
+            if isinstance(node, ak.contents.ListOffsetArray):
+                spans = bool(
+                    node.offsets[0] == 0 and node.offsets[-1] == node.content.length
+                )
+                child_sliced = sliced or not spans
+            else:
+                child_sliced = True
+            stack.append((node.content, False, child_sliced))
+    return False
+
+
+def has_issue_4229(a: ak.Array) -> bool:
+    """Return `True` if a regular list of size 0 is in the array.
+
+    `from_arrow` (and `from_feather`) loses the length of a size-0
+    fixed-size list: a `3 * 0 * float64` array reads back with length 0.
+    Reported: https://github.com/scikit-hep/awkward/issues/4229
+    """
+    stack = [a.layout]
+    while stack:
+        node = stack.pop()
+        if node.is_regular and node.size == 0:
+            return True
+        stack.extend(_children(node))
+    return False
+
+
+def has_issue_4241(a: ak.Array) -> bool:
+    """Return `True` if a written float value reads back changed from JSON.
+
+    `from_json` parses numbers with rapidjson's approximate default
+    algorithm, not `kParseFullPrecisionFlag`: a shortest-repr double can
+    read back off by one ULP, and re-parsing its new repr can drift
+    further, so affected values neither roundtrip nor reach a fixed
+    point (silent corruption).
+
+    Only values the writer visits count, as in `_has_infinity` in
+    `test_to_from_json`: the walk descends into projected options and
+    indexed nodes, union children by projection, and the spanned part
+    of record fields and list contents. Whether a value is affected
+    depends on its digit string, so each float leaf is checked directly
+    against a `from_json` readback. Reported:
+    https://github.com/scikit-hep/awkward/issues/4241
+    """
+    stack = [a.layout]
+    while stack:
+        node = stack.pop()
+        if node.is_numpy:
+            if node.dtype.kind != "f":
+                continue
+            # `to_json` serializes the repr of the exact widened double
+            data = np.asarray(node.data, dtype=np.float64)
+            data = data[np.isfinite(data)]
+            if data.size == 0:
+                continue
+            returned = np.asarray(ak.from_json(json.dumps(data.tolist())))
+            if not np.array_equal(returned, data):
+                return True
+        elif node.is_union:
+            stack.extend(node.project(i) for i in range(len(node.contents)))
+        elif node.is_record:
+            stack.extend(c[: node.length] for c in node.contents)
+        elif node.is_option or node.is_indexed:
+            stack.append(node.project())
+        elif node.is_regular:
+            stack.append(node.content[: node.length * node.size])
+        elif node.is_list:
+            node = node.to_ListOffsetArray64(False)
+            stack.append(node.content[node.offsets[0] : node.offsets[-1]])
+    return False
+
+
+def has_issue_4255(a: ak.Array) -> bool:
+    """Return `True` if an indexed node over unknown type receives option validity.
+
+    `to_arrow` writes an indexed node over unknown-type content below
+    an enclosing option as a nullable Arrow null type without the
+    revertable stamp, so `from_arrow` cannot strip the option the field
+    metadata says it must (`AttributeError` in `remove_optiontype`).
+    Each node on the stack carries `nullable`, which tracks whether
+    enclosing option validity reaches the node. Reported:
+    https://github.com/scikit-hep/awkward/issues/4255
+    """
+    stack = [(a.layout, False)]
+    while stack:
+        node, nullable = stack.pop()
+        if node.is_union:
+            stack.extend((x, False) for x in node.contents)
+        elif node.is_record:
+            stack.extend((x, nullable) for x in node.contents)
+        elif node.is_regular:
+            stack.append((node.content, False))
+        elif node.is_option:
+            stack.append((node.content, True))
+        elif node.is_indexed:
+            if nullable and node.content.is_unknown:
+                return True
+            stack.append((node.content, nullable))
+        elif node.is_list:
+            stack.append((node.content, False))
 
 
 def has_issue_4260(a: ak.Array) -> bool:
@@ -306,6 +519,35 @@ def has_issue_4283(a: ak.Array) -> bool:
     return False
 
 
+def has_issue_4316(a: ak.Array) -> bool:
+    """Return `True` if a union's list child holds records or lists.
+
+    `ak.array_equal`, the roundtrip tests' oracle, returns `False` for
+    two equal unions when one side's index into a list child is a
+    permutation of the other's and the list's content is a record or a
+    list: the visitor in `ak_almost_equal` carries the used child
+    lazily, the list branch then compacts the permuted side with another
+    lazy carry, which wraps a record in an `IndexedArray` and turns a
+    list into a `ListArray`, and the `same_content_types` class check
+    fails before the projection that would undo it. The roundtrip pairs
+    such sides whenever `to_packed` renumbers the original's index (an
+    over-long child, or a union that was sliced) while the
+    reconstruction keeps the drawn permutation. A regular list child
+    compares equal through the roundtrip but not in general
+    (`1 * var * {}`), so it is excluded too. Reported:
+    https://github.com/scikit-hep/awkward/issues/4316
+    """
+    stack = [a.layout]
+    while stack:
+        node = stack.pop()
+        if node.is_union and any(
+            x.is_list and _carried_lazily(x.content) for x in node.contents
+        ):
+            return True
+        stack.extend(_children(node))
+    return False
+
+
 def _is_variable_length_list(form: ak.forms.Form) -> bool:
     """Return `True` if the node has `var` type.
 
@@ -318,6 +560,20 @@ def _is_variable_length_list(form: ak.forms.Form) -> bool:
     if node.parameter("__array__") in ("string", "bytestring"):
         return False
     return node.is_list and not node.is_regular
+
+
+def _contains_categorical(form: ak.forms.Form) -> bool:
+    """Return `True` if a node labeled `"categorical"` is in the tree."""
+    stack = [form]
+    while stack:
+        node = stack.pop()
+        if node.parameter("__array__") == "categorical":
+            return True
+        if node.is_record or node.is_union:
+            stack.extend(node.contents)
+        elif not (node.is_numpy or node.is_unknown):
+            stack.append(node.content)
+    return False
 
 
 def _contains_record_or_union(form: ak.forms.Form) -> bool:
@@ -369,6 +625,38 @@ def _leaf_families(form: ak.forms.Form) -> set[str]:
         elif not node.is_unknown:
             stack.append(node.content)
     return families
+
+
+def _children(layout: ak.contents.Content) -> list[ak.contents.Content]:
+    """Return the direct child layouts of a node."""
+    if layout.is_record or layout.is_union:
+        return list(layout.contents)
+    if layout.is_option or layout.is_indexed or layout.is_list:
+        return [layout.content]
+    return []
+
+
+def _null_count(layout: ak.contents.Content) -> int:
+    """Return the number of missing values in an option node."""
+    return int(np.count_nonzero(layout.mask_as_bool(valid_when=False)))
+
+
+def _contains_list(layout: ak.contents.Content) -> bool:
+    """Return `True` if a list node (a string or regular list included)
+    is the node or lies below it."""
+    if layout.is_list:
+        return True
+    return any(_contains_list(x) for x in _children(layout))
+
+
+def _carried_lazily(layout: ak.contents.Content) -> bool:
+    """Return `True` if a lazy carry changes the node's class: a record
+    becomes an `IndexedArray` and a list a `ListArray`. Indexed and
+    option wrappers are looked through because `to_packed` projects
+    them."""
+    while layout.is_indexed or layout.is_option:
+        layout = layout.content
+    return layout.is_list or layout.is_record
 
 
 # The linear datetime units, as exact attosecond multiples; the
@@ -447,4 +735,412 @@ def _overflowing_unit_span(form: ak.forms.Form) -> bool:
         max(units) // min(units) >= _UNIT_FACTOR_BOUND
         for units in spans.values()
         if units
+    )
+
+
+def has_issue_4690(a: ak.Array) -> bool:
+    """Return `True` if the array contains a `complex256` leaf.
+
+    `_reduce_extended` in `NumpyArray` reads `.real` and `.imag` of the
+    data without materializing it, so on a virtual (not yet loaded)
+    buffer `ak.argmin` and `ak.argmax` fail at every axis, and
+    `ak.min`, `ak.max`, and `ak.ptp` at the innermost axis of a ragged
+    array, with `AttributeError` ("'VirtualNDArray' object has no
+    attribute 'real'"). The trigger does not check whether the buffer
+    is virtual, so it also matches loaded `complex256` data. Reported:
+    https://github.com/scikit-hep/awkward/issues/4690
+    """
+    stack = [a.layout.form]
+    while stack:
+        node = stack.pop()
+        if node.is_numpy:
+            if node.primitive == "complex256":
+                return True
+        elif node.is_record or node.is_union:
+            stack.extend(node.contents)
+        elif not node.is_unknown:
+            stack.append(node.content)
+    return False
+
+
+def has_issue_4691(a: ak.Array) -> bool:
+    """Return `True` if an `UnmaskedArray` holds a leaf other than `float64` or `float16`.
+
+    The caller applies the option conditions (for `ak.var` and
+    `ak.std`, `axis=None`; for `ak.moment`, `n=2`). At `axis=None`,
+    `remove_structure` returns an `UnmaskedArray` over a 1-dimensional
+    `NumpyArray` unchanged, so on a virtual buffer the data reaches
+    `AxisNoneSumOfSquares.apply` as a `VirtualNDArray`, which has no
+    `astype` method for the cast to `float64`: the call fails with
+    `AttributeError` ("'VirtualNDArray' object has no attribute
+    'astype'"). `float64` data needs no cast, and `float16` data is
+    cast to `float32` earlier. `ak.moment` with `n=2` fails on any such
+    array, at every axis when the array is flat; `ak.var` and `ak.std`
+    fail only when the array has no values. The trigger checks neither
+    the length nor whether the buffer is virtual, so it also matches
+    non-empty and loaded data. Reported:
+    https://github.com/scikit-hep/awkward/issues/4691
+    """
+    stack = [a.layout.form]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ak.forms.UnmaskedForm):
+            content = node.content
+            if content.is_numpy and content.primitive not in ("float64", "float16"):
+                return True
+            stack.append(content)
+        elif node.is_record or node.is_union:
+            stack.extend(node.contents)
+        elif not (node.is_numpy or node.is_unknown):
+            stack.append(node.content)
+    return False
+
+
+def has_issue_4694(a: ak.Array) -> bool:
+    """Return `True` if strings that can be reduced together have no characters.
+
+    The caller applies the option conditions (for `ak.mean` and
+    `ak.ptp`, `keepdims=False`). A string array reduced as a whole
+    gives one value per character position, and `ak.mean`, `ak.ptp`,
+    `ak.var`, and `ak.std` select index 0 of that dimension; when the
+    strings reduced together have no characters, the dimension is
+    empty and the call fails with `IndexError` ("cannot slice
+    ListArray (of length 1) with array(0): index out of range"). The
+    trigger is a string or bytestring array in which the whole array,
+    or one innermost list of strings, has no characters (an empty
+    array or list, or only empty or missing strings). A record or a
+    union with a string matches without the check. Reported:
+    https://github.com/scikit-hep/awkward/issues/4694
+    """
+    has_string = False
+    stack = [a.layout.form]
+    while stack:
+        node = stack.pop()
+        if node.parameter("__array__") in ("string", "bytestring"):
+            has_string = True
+        elif node.is_record or node.is_union:
+            if _contains_string(node):
+                return True
+        elif not (node.is_numpy or node.is_unknown):
+            stack.append(node.content)
+    if not has_string:
+        return False
+    chars = ak.num(ak.without_parameters(a), axis=-1)
+    if ak.sum(chars, axis=None) == 0:
+        return True
+    most = ak.max(chars, axis=-1, mask_identity=True)
+    if not isinstance(most, ak.Array):
+        return most is None or most == 0
+    return not ak.all(ak.fill_none(most, 0) > 0, axis=None)
+
+
+def _contains_string(form: ak.forms.Form) -> bool:
+    """Return `True` if a string or bytestring is reachable in the form."""
+    stack = [form]
+    while stack:
+        node = stack.pop()
+        if node.parameter("__array__") in ("string", "bytestring"):
+            return True
+        if node.is_record or node.is_union:
+            stack.extend(node.contents)
+        elif not (node.is_numpy or node.is_unknown):
+            stack.append(node.content)
+    return False
+
+
+def has_issue_4695(a: ak.Array) -> bool:
+    """Return `True` if the array contains a string or a bytestring.
+
+    The caller applies the option conditions (for `ak.var` and
+    `ak.std`, `axis=None`). At `axis=None`, `ak.var` subtracts the
+    mean as a scalar from the data, and a ufunc whose array arguments
+    are all strings fails with `TypeError` ("numpy.subtract is not
+    implemented for string types"). The trigger is any string or
+    bytestring, so it also matches arrays whose strings have no
+    characters, which fail from #4694 first. Reported:
+    https://github.com/scikit-hep/awkward/issues/4695
+    """
+    return _contains_string(a.layout.form)
+
+
+def has_issue_4696(a: ak.Array) -> bool:
+    """Return `True` if the innermost list is regular, or a flat array has no values.
+
+    The caller applies the option conditions (for `ak.softmax`,
+    `keepdims=False`). `ak.softmax` divides the exponentials by their
+    sums, and with `keepdims=False` the sums lose the reduced
+    dimension. With a regular innermost list, the division broadcasts
+    the sums against the innermost dimension and fails with
+    `ValueError` ("cannot broadcast RegularArray of size 2 with
+    RegularArray of size 3 in divide") unless the sizes agree. On a
+    flat array without values (empty, or only missing values) with
+    `mask_identity=True`, the sum is `None`, and the division fails
+    with `TypeError`
+    ("Encountered a None value, but None conversion/promotion is disabled").
+    The trigger is a regular innermost list, whatever lists are above
+    it (over-matching when one is variable-length), or a flat array
+    without values, whatever `mask_identity` (over-matching when it is
+    `False`); a record or a union matches without the check.
+    Reported: https://github.com/scikit-hep/awkward/issues/4696
+    """
+    form = a.layout.form
+    innermost_list = None
+    node = form
+    while not (node.is_numpy or node.is_unknown):
+        if node.is_record or node.is_union:
+            return True
+        if node.is_list:
+            innermost_list = node
+        node = node.content
+    if innermost_list is None:
+        return not ak.any(~ak.is_none(a, axis=0))
+    return isinstance(innermost_list, ak.forms.RegularForm)
+
+
+def has_issue_4697(a: ak.Array) -> bool:
+    """Return `True` if a categorical node is an option.
+
+    A NumPy ufunc on a categorical array applies to the projected
+    array (`project()`), which drops the missing values: on a flat
+    array the result is empty, and in lists the values move into the
+    wrong lists. `ak.softmax` then fails with `ValueError`
+    ("cannot broadcast NumpyArray of length 2 with NumpyArray of length 3 in divide").
+    The trigger is any categorical node of option type, with or
+    without missing values (over-matching without them). Reported:
+    https://github.com/scikit-hep/awkward/issues/4697
+    """
+    stack = [a.layout.form]
+    while stack:
+        node = stack.pop()
+        if node.parameter("__array__") == "categorical" and node.is_option:
+            return True
+        if node.is_record or node.is_union:
+            stack.extend(node.contents)
+        elif not (node.is_numpy or node.is_unknown):
+            stack.append(node.content)
+    return False
+
+
+def has_issue_4701(a: ak.Array) -> bool:
+    """Return `True` if a categorical node is an `IndexedOptionArray`.
+
+    `IndexedOptionArray._argsort_next` merges the option node's
+    parameters into its result, an integer `NumpyArray` of positions,
+    and a `NumpyArray` rejects the `categorical` parameter, so
+    `ak.argsort` fails with `TypeError` ("NumpyArray is not allowed to
+    have parameters["__array__"] = "categorical"") at every axis. The
+    trigger is any categorical `IndexedOptionArray`, over-matching one
+    over lists (on which the call succeeds with positions labeled
+    categorical). Reported:
+    https://github.com/scikit-hep/awkward/issues/4701
+    """
+    return any(
+        isinstance(node, ak.forms.IndexedOptionForm)
+        and node.parameter("__array__") == "categorical"
+        for node in _forms(a.layout.form)
+    )
+
+
+def _forms(form: ak.forms.Form) -> list[ak.forms.Form]:
+    """Return every node of the form."""
+    out = []
+    stack = [form]
+    while stack:
+        node = stack.pop()
+        out.append(node)
+        if node.is_record or node.is_union:
+            stack.extend(node.contents)
+        elif not (node.is_numpy or node.is_unknown):
+            stack.append(node.content)
+    return out
+
+
+def has_issue_2919(a: ak.Array) -> bool:
+    """Return `True` if a list is stored as a `ListArray`.
+
+    The caller applies the option conditions (for `ak.drop_none`, an
+    integer `axis` other than 0). `ak.drop_none` shortens the content
+    of a list before it rebuilds the list's offsets, and
+    `ListArray._rebuild_without_nones` converts the list with its old
+    starts and stops against the shortened content, so a `ListArray`
+    whose starts and stops are not compact fails with `ValueError`
+    ("stops[i] > len(content)"). The trigger is any `ListArray`,
+    compact or not. Reported:
+    https://github.com/scikit-hep/awkward/issues/2919
+    """
+    return any(isinstance(node, ak.forms.ListForm) for node in _forms(a.layout.form))
+
+
+def has_issue_4700(a: ak.Array) -> bool:
+    """Return `True` if a list holds an `IndexedOptionArray` with a 32-bit index.
+
+    The caller applies the option conditions (for `ak.drop_none`, an
+    `axis` other than 0, `None` included).
+    `ListOffsetArray._rebuild_without_nones` looks up the kernel
+    `awkward_ListOffsetArray_drop_none_indexes` by the dtypes of its
+    new offsets (always `int64`), of the indexes of the missing
+    values, and of its own offsets, and the kernel exists only with
+    all three `int32` or all three `int64`. An `IndexedOptionArray`
+    returns the indexes with the dtype of its own index, so with an
+    `Index32` the call fails with `KeyError`. The trigger is any list
+    whose content is such an `IndexedOptionArray`. Reported:
+    https://github.com/scikit-hep/awkward/issues/4700
+    """
+    return any(
+        node.is_list
+        and isinstance(node.content, ak.forms.IndexedOptionForm)
+        and node.content.index == "i32"
+        for node in _forms(a.layout.form)
+    )
+
+
+def has_issue_4699(a: ak.Array) -> bool:
+    """Return `True` if a regular list is in the array.
+
+    The caller applies the option conditions (for `ak.drop_none`, an
+    integer `axis` other than 0). At such an axis, `ak.drop_none`
+    rebuilds each list at the axis with `_rebuild_without_nones`,
+    which `RegularArray` does not define, so the call fails with
+    `AttributeError`. The trigger is any regular list, at any depth
+    (over-matching one away from the axis).
+    Reported: https://github.com/scikit-hep/awkward/issues/4699
+    """
+    return any(isinstance(node, ak.forms.RegularForm) for node in _forms(a.layout.form))
+
+
+def has_issue_4723(a: ak.Array) -> bool:
+    """Return `True` if a categorical node is an `IndexedOptionArray`.
+
+    `IndexedOptionArray._fill_none` and `_fill_none_numeric` give the
+    filled result the option node's own parameters, and the result,
+    a `NumpyArray`, a `UnionArray`, or the list type of a string,
+    rejects the `categorical` parameter, so `ak.fill_none` fails with
+    `TypeError` (e.g., "NumpyArray is not allowed to have
+    parameters["__array__"] = "categorical"") for any value. The
+    trigger is any categorical `IndexedOptionArray`, over-matching
+    one at a level the axis does not fill. Reported:
+    https://github.com/scikit-hep/awkward/issues/4723
+    """
+    return any(
+        isinstance(node, ak.forms.IndexedOptionForm)
+        and node.parameter("__array__") == "categorical"
+        for node in _forms(a.layout.form)
+    )
+
+
+def has_issue_4726(a: ak.Array) -> bool:
+    """Return `True` if the array has a list.
+
+    `ak.argcombinations` replaces the array with its local index at
+    `axis` and computes combinations at the same `axis` of that
+    result, which is shallower, so a negative `axis` other than -1
+    resolves to another level: the call returns combinations at the
+    wrong level, or fails with `AxisError` ("axis=-2 exceeds the depth
+    of this array (1)"). The caller applies the option condition (a
+    negative `axis` other than -1); only an array with a list has such
+    an axis. Reported:
+    https://github.com/scikit-hep/awkward/issues/4726
+    """
+    return a.layout.minmax_depth[1] > 1
+
+
+def has_issue_4725(a: ak.Array) -> bool:
+    """Return `True` if the layout hides a variable-length list.
+
+    `ak.to_regular` checks the lengths of every list in a node's
+    content, including lists the array does not reach: behind a
+    missing value, skipped by an index, or outside the offsets or
+    the starts and stops. It fails with `ValueError` ("cannot convert
+    to RegularArray because subarray lengths are not regular") when
+    such a list's length differs from the others. The trigger is a
+    node that can hide part of its content, over a content with a
+    variable-length list, over-matching hidden lists of the common
+    length and nodes that hide nothing. Reported:
+    https://github.com/scikit-hep/awkward/issues/4725
+    """
+    stack = [a.layout]
+    while stack:
+        node = stack.pop()
+        if node.is_record or node.is_union:
+            stack.extend(node.contents)
+            continue
+        if node.is_numpy or node.is_unknown:
+            continue
+        hides = (
+            node.is_indexed
+            or node.is_list
+            or (node.is_option and not isinstance(node, ak.contents.UnmaskedArray))
+        )
+        if hides and _has_var_list(node.content.form):
+            return True
+        stack.append(node.content)
+    return False
+
+
+def _has_var_list(form: ak.forms.Form) -> bool:
+    """Return `True` if the form has a variable-length list."""
+    return any(
+        isinstance(node, ak.forms.ListForm | ak.forms.ListOffsetForm)
+        for node in _forms(form)
+    )
+
+
+def has_issue_4727(a: ak.Array) -> bool:
+    """Return `True` if an `UnmaskedArray` has an option node under it.
+
+    `UnmaskedArray._fill_none` passes the call to its content instead
+    of returning the content, so `ak.fill_none` at the axis of an
+    `UnmaskedArray` fills the missing values of the option nodes one
+    level deeper, without raising. `ak.top_k` fills missing lists
+    before it selects at an outer axis, and the filled values change
+    the array's type, so `ak.top_k` fails with `ValueError` ("cannot
+    use non-negative axis on a nested list structure of variable
+    depth"). The trigger is an `UnmaskedArray` with an option node
+    anywhere under it, over-matching one at an axis that is not
+    filled. Reported:
+    https://github.com/scikit-hep/awkward/issues/4727
+    """
+    return any(
+        isinstance(node, ak.forms.UnmaskedForm)
+        and any(sub.is_option for sub in _forms(node.content))
+        for node in _forms(a.layout.form)
+    )
+
+
+def has_issue_4738(a: ak.Array) -> bool:
+    """Return `True` if the array has a string or a bytestring.
+
+    `ak.strings_astype` takes the length of the longest string to pad
+    to, which `ak.max` returns as `None` for an empty string array, so
+    `ak.strings_astype` fails with `ctypes.ArgumentError` ("argument
+    4: TypeError: wrong type"), and `ak.zeros_like`, `ak.ones_like`,
+    and `ak.full_like` with a `dtype`, which call it, fail with
+    `TypeError` ("'<' not supported between instances of 'NoneType'
+    and 'int'"). The trigger is any string or bytestring,
+    over-matching one with a string in it. Reported:
+    https://github.com/scikit-hep/awkward/issues/4738
+    """
+    return any(
+        node.parameter("__array__") in ("string", "bytestring")
+        for node in _forms(a.layout.form)
+    )
+
+
+def has_issue_4509(a: ak.Array) -> bool:
+    """Return `True` if the array has a categorical node with complex values.
+
+    `ak.is_valid` and `ak.validity_error` check that a categorical's
+    content is unique, and the check looks up the `awkward_sort`
+    kernel, which has no complex variant, so it fails with `KeyError`.
+    The trigger is a complex leaf anywhere under a categorical node,
+    over-matching complex values nested in records or lists. Reported:
+    https://github.com/scikit-hep/awkward/issues/4509
+    """
+    return any(
+        node.parameter("__array__") == "categorical"
+        and any(
+            sub.is_numpy and sub.primitive.startswith("complex")
+            for sub in _forms(node.content)
+        )
+        for node in _forms(a.layout.form)
     )
