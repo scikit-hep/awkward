@@ -880,7 +880,9 @@ class Min(KernelReducer):
             "datetime64/timedelta64 should be converted to int64 before reduction"
         )
         if self._initial is None:
-            if dtype in (
+            if dtype == np.bool_:
+                return True
+            elif dtype in (
                 np.int8,
                 np.int16,
                 np.int32,
@@ -1018,7 +1020,9 @@ class Max(KernelReducer):
             "datetime64/timedelta64 should be converted to int64 before reduction"
         )
         if self._initial is None:
-            if dtype in (
+            if dtype == np.bool_:
+                return False
+            elif dtype in (
                 np.int8,
                 np.int16,
                 np.int32,
