@@ -703,7 +703,9 @@ class Min(JAXReducer):
     @staticmethod
     def _min_initial(initial, type):
         if initial is None:
-            if type in (
+            if type == np.bool_:
+                return True
+            elif type in (
                 np.int8,
                 np.int16,
                 np.int32,
@@ -807,7 +809,9 @@ class Max(JAXReducer):
     @staticmethod
     def _max_initial(initial, type):
         if initial is None:
-            if type in (
+            if type == np.bool_:
+                return False
+            elif type in (
                 np.int8,
                 np.int16,
                 np.int32,
