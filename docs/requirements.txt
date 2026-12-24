@@ -8,8 +8,8 @@ sphinx-design==0.8.0
 sphinx-sitemap==2.9.1
 sphinx-external-toc==1.1.0
 myst-nb==1.4.0
-myst-parser==5.2.0
-sphinx-llm==1.1.0
+myst-parser==5.2.1
+sphinx-llm==1.2.0
 sphinx-markdown-builder==0.6.11
 PyYAML
 black
