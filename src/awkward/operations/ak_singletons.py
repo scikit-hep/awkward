@@ -106,7 +106,7 @@ def _impl(array, axis, highlevel, behavior, attrs):
             else:
                 return ak.contents.RegularArray(layout, 1).to_ListOffsetArray64(True)
 
-        elif layout.is_leaf:
+        elif layout.is_leaf or ak._broadcasting.is_string_like(layout):
             raise AxisError(f"axis={axis} exceeds the depth of this array ({depth})")
 
     out = ak._do.recursively_apply(layout, action, numpy_to_regular=True)
