@@ -10,47 +10,21 @@ empty_inputs = [
     ak.Array([b""]),
 ]
 
+string_inputs = [
+    *empty_inputs,
+    ak.Array(["abc", "d"]),
+    ak.Array([["abc", "d"], ["e"], []]),
+    ak.Array([["abc", "d"], [""]]),
+]
+
 
 @pytest.mark.parametrize("function", [ak.mean, ak.ptp, ak.var, ak.std])
 @pytest.mark.parametrize("keepdims", [False, True])
 @pytest.mark.parametrize("axis", [None, -1])
-@pytest.mark.parametrize("array", empty_inputs)
-def test_no_characters(array, axis, keepdims, function):
-    result = function(array, axis=axis, keepdims=keepdims)
-    assert result.to_list() == ([[]] if keepdims else [])
-
-
-@pytest.mark.parametrize("function", [ak.mean, ak.ptp, ak.var, ak.std])
-def test_list_with_no_characters(function):
-    array = ak.Array([["abc", "d"], []])
-    result = function(array, axis=-1)
-    assert result.to_list()[1] == []
-    assert len(result.to_list()[0]) == 3
-
-    result = function(array, axis=-1, keepdims=True)
-    assert result.to_list()[1] == [[]]
-
-    array = ak.Array([["abc", "d"], [""]])
-    assert function(array, axis=-1).to_list()[1] == []
-
-
-def test_values():
-    array = ak.Array(["abc", "d"])
-    for axis in [None, -1]:
-        assert ak.mean(array, axis=axis).to_list() == [98.5, 98.0, 99.0]
-        assert ak.ptp(array, axis=axis).to_list() == [3, 0, 0]
-        assert ak.var(array, axis=axis).to_list() == [2.25, 0.0, 0.0]
-        assert ak.std(array, axis=axis).to_list() == [1.5, 0.0, 0.0]
-
-    array = ak.Array([["abc", "d"], ["e"], []])
-    assert ak.mean(array, axis=-1).to_list() == [[98.5, 98.0, 99.0], [101.0], []]
-    assert ak.ptp(array, axis=-1).to_list() == [[3, 0, 0], [0], []]
-    assert ak.var(array, axis=-1).to_list() == [[2.25, 0.0, 0.0], [0.0], []]
-    assert ak.std(array, axis=-1).to_list() == [[1.5, 0.0, 0.0], [0.0], []]
-    assert ak.mean(array, axis=None).to_list() == pytest.approx([298 / 3, 98.0, 99.0])
-    assert ak.var(array, axis=None).to_list() == pytest.approx(
-        [ak.var(ak.Array([97, 100, 101])), 0.0, 0.0]
-    )
+@pytest.mark.parametrize("array", string_inputs)
+def test_strings_raise(array, axis, keepdims, function):
+    with pytest.raises(TypeError, match="cannot reduce strings"):
+        function(array, axis=axis, keepdims=keepdims)
 
 
 def test_weight_with_more_dimensions():

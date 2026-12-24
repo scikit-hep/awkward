@@ -159,9 +159,7 @@ def _should_not_raise(a: ak.Array, kwargs: Kwargs) -> bool:
       `True`, whatever the axis.
     - On an accepted form: `axis=None` (reduce everything) always
       succeeds, and an integer axis is `True` when it resolves to
-      `0 <= axis < depth`. No level type is excluded: a string is a
-      reducible leaf — `ak.mean` runs over its characters, and
-      `minmax_depth` counts it as one level.
+      `0 <= axis < depth`.
     - `timedelta64` values whose sum can leave int64 (see
       `util.temporal_sums_fit_int64`): never `True`, whatever the
       axis.
@@ -229,10 +227,15 @@ def _reducible(form: ak.forms.Form) -> bool:
     to a leaf. A `datetime64` leaf also makes `ak.mean` raise at every
     axis (`ak.mean` sums the values, and a sum of points in time is
     undefined); `timedelta64` leaves are averaged.
+
+    A string or bytestring makes `ak.mean` raise at every axis
+    (#4803).
     """
     node = form
     while True:
         if node.is_record or node.is_union:
+            return False
+        if node.parameter("__array__") in ("string", "bytestring"):
             return False
         if node.is_numpy:
             return not node.primitive.startswith("datetime64")
