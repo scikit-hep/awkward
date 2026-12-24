@@ -42,6 +42,19 @@ def where(
     for all `i`. The structure of `x` and `y` do not need to be the same; if
     they are incompatible types, the output will have #ak.type.UnionType.
 
+    `condition`, `x`, and `y` are broadcast against each other as in
+    #ak.broadcast_arrays before elements are selected. At the level where
+    elements are selected, a missing value (None) in `condition` gives None,
+    and a missing value in `x` or `y` gives None only where it is selected. A
+    missing list in any of the three that has to be broadcast against deeper
+    lists in the others gives a missing list in the output, whichever elements
+    the condition would have selected inside it. For example,
+
+        >>> ak.where([True, False], [[1, 2], None], [[10, 11], [12, 13]])
+        <Array [[1, 2], [12, 13]] type='2 * option[var * int64]'>
+        >>> ak.where([[True, True], [False, False]], [[1, 2], None], [[10, 11], [12, 13]])
+        <Array [[1, 2], None] type='2 * option[var * int64]'>
+
     Args:
         condition: Array-like data (anything #ak.to_layout recognizes) of booleans.
         x: Optional array-like data (anything #ak.to_layout recognizes) with the same
