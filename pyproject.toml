@@ -87,6 +87,7 @@ include = [
     "/README.md",
     "/juliapkg.json",
     "/kernel-specification.yml",
+    "/kernel-test-data.json",
     "/requirements-test-full.txt",
     "/requirements-test-minimal.txt"
 ]
