@@ -106,10 +106,10 @@ In Awkward Array, strings are UTF-8 encoded, meaning that a single code-point ma
 large_code_point.layout
 ```
 
-This is reflected in the {func}`ak.num` function
+This is reflected in the {func}`ak.num` function, once the string parameters are removed so that the array is treated as a plain list of code-units ({func}`ak.num` raises an error for strings themselves)
 
 ```{code-cell} ipython3
-ak.num(large_code_point)
+ak.num(ak.without_parameters(large_code_point), axis=1)
 ```
 
 The {mod}`ak.str` module provides a function for computing the length of a string
