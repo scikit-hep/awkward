@@ -11,6 +11,8 @@ import pytest
 
 import awkward as ak
 
+pytestmark = pytest.mark.thread_unsafe
+
 
 def load_callbacks(monkeypatch):
     source = Path(ak.__file__).parent / "_connect/cuda/_compute.py"
@@ -70,6 +72,20 @@ def load_callbacks(monkeypatch):
         "inclusive_scan": scan,
         "unary_transform": transform,
     }
+    if "_string_sort_prepared" in source.read_text():
+        from tests.test_4653_string_sort_prepared import load_prepared
+
+        prepared, buffer, _, _ = load_prepared(monkeypatch)
+        original = prepared.string_order
+
+        def order(data, starts, stops, runs, length, ascending):
+            return original(
+                *(array.view(buffer) for array in (data, starts, stops, runs)),
+                length,
+                ascending,
+            )
+
+        monkeypatch.setattr(prepared, "string_order", order)
     exec(compile(tree, str(source), "exec"), namespace)
     return SimpleNamespace(**namespace)
 

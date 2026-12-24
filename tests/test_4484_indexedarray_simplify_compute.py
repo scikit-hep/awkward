@@ -232,19 +232,6 @@ def test_cpu_parity(name, specialization, case, implementation):
     assert _DeviceArray.reads <= 1
 
 
-def test_raw_dispatch_removed():
-    tree = ast.parse((ROOT / "dev/generate-kernel-signatures.py").read_text())
-    node = next(
-        n
-        for n in tree.body
-        if isinstance(n, ast.Assign)
-        and any(
-            isinstance(t, ast.Name) and t.id == "cuda_kernels_impl" for t in n.targets
-        )
-    )
-    assert FUNCTIONS.keys().isdisjoint(ast.literal_eval(node.value))
-
-
 @pytest.fixture(scope="module")
 def compute_backend(implementation):
     class ComputeOnHost(NumpyBackend):

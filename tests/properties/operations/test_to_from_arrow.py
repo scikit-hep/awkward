@@ -10,7 +10,7 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 import awkward as ak
-from tests.properties.operations import known_issues
+from tests.properties.operations import known_issues, util
 
 pytest.importorskip("pyarrow")
 
@@ -28,6 +28,10 @@ def arrow_dtype(dtype: np.dtype) -> bool:
     if dtype.kind == "f" and dtype.itemsize == 16:
         # pyarrow has no extended-precision floats, which exist on some
         # platforms (e.g. float128 on Linux)
+        return False
+    if dtype.kind in "mM" and np.datetime_data(dtype)[1] != 1:
+        # Arrow units have no multiplier: `to_arrow` converts e.g. "2us"
+        # to "us", which keeps the values but not the type
         return False
     if dtype.kind == "M":
         # units coarser than "s" are unsupported, except "D", whose values
@@ -100,6 +104,10 @@ def has_issues(a: ak.Array) -> bool:
         return True
     if known_issues.has_issue_4255(a):
         return True
+    if known_issues.has_issue_4554(a):
+        return True
+    if known_issues.has_issue_4555(a):
+        return True
     return False
 
 
@@ -118,7 +126,6 @@ def _strip_options(
 @suppress_too_slow
 @given(
     a=st_ak.constructors.arrays(
-        allow_categorical=False,
         dtypes=arrow_dtypes(),
         allow_indexed_option=False,
         allow_byte_masked=False,
@@ -139,13 +146,12 @@ def test_roundtrip(a: ak.Array) -> None:
     """`to_arrow` followed by `from_arrow` reconstructs the array."""
     arr = ak.to_arrow(a)
     returned = ak.from_arrow(arr)
-    assert ak.array_equal(a, returned, equal_nan=True)
+    assert ak.array_equal(util.without_categorical(a), returned, equal_nan=True)
 
 
 @suppress_too_slow
 @given(
     a=st_ak.constructors.arrays(
-        allow_categorical=False,
         dtypes=arrow_dtypes(),
         # a union with an option-type child that is longer than its last
         # index reference crashes `to_arrow` (IndexError in
@@ -161,7 +167,9 @@ def test_roundtrip_masked(a: ak.Array) -> None:
     """
     arr = ak.to_arrow(a)
     returned = ak.from_arrow(arr)
-    assert ak.array_equal(a, returned, equal_nan=True, same_content_types=False)
+    assert ak.array_equal(
+        util.without_categorical(a), returned, equal_nan=True, same_content_types=False
+    )
 
 
 def table_compatible(a: ak.Array) -> bool:
@@ -191,7 +199,6 @@ def table_compatible(a: ak.Array) -> bool:
 @suppress_too_slow
 @given(
     a=st_ak.constructors.arrays(
-        allow_categorical=False,
         dtypes=arrow_dtypes(),
         # a bare unknown type crashes `from_arrow` (AttributeError in
         # `form_remove_optiontype`, #4230), and a nested one breaks the
@@ -211,14 +218,15 @@ def test_roundtrip_table(a: ak.Array) -> None:
     """
     table = ak.to_arrow_table(a)
     returned = ak.from_arrow(table, generate_bitmasks=True)
-    assert ak.array_equal(a, returned, equal_nan=True, same_content_types=False)
+    assert ak.array_equal(
+        util.without_categorical(a), returned, equal_nan=True, same_content_types=False
+    )
     assert ak.from_arrow_schema(table.schema) == returned.layout.form
 
 
 @suppress_too_slow
 @given(
     a=st_ak.constructors.arrays(
-        allow_categorical=False,
         dtypes=arrow_dtypes(),
         # pyarrow's `Array.equals` counts NaN as unequal to itself and has
         # no `equal_nan` option; NaN coverage lives in the tests above
