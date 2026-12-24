@@ -1295,6 +1295,24 @@ class IndexedOptionArray(IndexedOptionMeta[Content], Content):
             stable,
         )
 
+        inject_nones = (
+            True
+            if (
+                (numnull is not unknown_length and numnull > 0)
+                and not branch
+                and negaxis != depth
+            )
+            else False
+        )
+
+        if inject_nones:
+            # The argsort happens below this option type, so `out` keeps the
+            # order of the non-missing entries; put the missing ones back at
+            # their original positions.
+            return ak.contents.IndexedOptionArray.simplified(
+                outindex, out, parameters=self._parameters
+            )
+
         # Locate the nulls within their sublists. The migrated kernel takes
         # offsets/outlength to derive the bin for each null position internally.
         nulls_merged = False
@@ -1362,22 +1380,7 @@ class IndexedOptionArray(IndexedOptionMeta[Content], Content):
                 nextoutindex, out, parameters=self._parameters
             )
 
-        inject_nones = (
-            True
-            if (
-                (numnull is not unknown_length and numnull > 0)
-                and not branch
-                and negaxis != depth
-            )
-            else False
-        )
-
-        if inject_nones:
-            return ak.contents.IndexedOptionArray.simplified(
-                outindex, out, parameters=self._parameters
-            )
-        else:
-            return out
+        return out
 
     def _sort_next(self, negaxis, starts, offsets, outlength, ascending, stable):
         assert (
@@ -1394,6 +1397,16 @@ class IndexedOptionArray(IndexedOptionMeta[Content], Content):
         out = next._sort_next(
             negaxis, starts, nextoffsets, outlength, ascending, stable
         )
+
+        inject_nones = True if not branch and negaxis != depth else False
+
+        if inject_nones:
+            # The sort happens below this option type, so `out` keeps the
+            # order of the non-missing entries; put the missing ones back at
+            # their original positions.
+            return ak.contents.IndexedOptionArray.simplified(
+                outindex, out, parameters=self._parameters
+            )
 
         nextoutindex = ak.index.Index64.empty(index_length, self._backend.nplike)
         assert nextoutindex.nplike is self._backend.nplike
@@ -1413,18 +1426,9 @@ class IndexedOptionArray(IndexedOptionMeta[Content], Content):
                 outlength,
             )
         )
-        out = ak.contents.IndexedOptionArray.simplified(
+        return ak.contents.IndexedOptionArray.simplified(
             nextoutindex, out, parameters=self._parameters
         )
-
-        inject_nones = True if not branch and negaxis != depth else False
-
-        if inject_nones:
-            return ak.contents.IndexedOptionArray.simplified(
-                outindex, out, parameters=self._parameters
-            )
-        else:
-            return out
 
     def _reduce_next(
         self,
