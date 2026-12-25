@@ -120,6 +120,19 @@ def _impl(base, what, where, highlevel, behavior, attrs):
         def action(inputs, **kwargs):
             base, what = inputs
             backend = base.backend
+            mask = None
+
+            if (
+                base.is_option
+                and not isinstance(base, ak.contents.UnmaskedArray)
+                and base.content.is_record
+            ):
+                # Broadcasting moves an option outward, which would merge the
+                # missing values of `what` into the record's own mask and make
+                # every other field read as None there. Set the field behind the
+                # mask instead, so that the option stays on `what`.
+                masked = base.to_ByteMaskedArray(True)
+                mask, base = masked.mask, masked.content
 
             if isinstance(base, ak.contents.RecordArray):
                 if what is None:
@@ -172,6 +185,10 @@ def _impl(base, what, where, highlevel, behavior, attrs):
                     fields,
                     parameters=base.parameters,
                 )
+                if mask is not None:
+                    out = ak.contents.ByteMaskedArray.simplified(
+                        mask, out, valid_when=True
+                    )
                 return (out,)
             else:
                 return None
