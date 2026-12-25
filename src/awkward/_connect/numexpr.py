@@ -138,6 +138,7 @@ def evaluate(
         depth_context=depth_context,
         lateral_context=lateral_context,
         allow_records=False,
+        skip_shared_lists=True,
     )
     assert isinstance(out, tuple) and len(out) == 1
     wrapped = wrap_layout(out[0], behavior)
@@ -201,6 +202,7 @@ def re_evaluate(local_dict=None):
         depth_context=depth_context,
         lateral_context=lateral_context,
         allow_records=False,
+        skip_shared_lists=True,
     )
     assert isinstance(out, tuple) and len(out) == 1
     wrapped = wrap_layout(out[0], behavior)

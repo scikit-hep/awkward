@@ -1232,6 +1232,49 @@ def apply_step(
         raise AssertionError(result)
 
 
+def _skip_shared_lists(inputs: Sequence) -> tuple[list, list] | None:
+    """
+    Returns the inputs below the lists that they all share, and the offsets
+    and parameters of those lists (outermost first), or None if there are none
+    to skip. Broadcasting changes nothing in such lists: they are
+    ListOffsetArrays with the same offsets, starting at zero and ending at the
+    length of their contents, and no `__list__` or `__array__` parameter.
+    One-dimensional NumpyArrays of the same length share no lists, but need
+    no broadcasting either.
+    """
+    if any(isinstance(x, Record) for x in inputs):
+        return None
+    contents = [x for x in inputs if isinstance(x, Content)]
+    lists = []
+    while all(isinstance(x, ListOffsetArray) for x in contents):
+        nplike = contents[0].backend.nplike
+        offsets = contents[0].offsets
+        stop = offsets[-1]
+        if offsets[0] != 0 or not all(
+            x.parameter("__list__") is None
+            and x.parameter("__array__") is None
+            and x.content.length == stop
+            and (
+                x.offsets is offsets or nplike.array_equal(x.offsets.data, offsets.data)
+            )
+            for x in contents
+        ):
+            break
+        lists.append((offsets, [parameters_of(x) for x in inputs]))
+        inputs = [x.content if isinstance(x, Content) else x for x in inputs]
+        contents = [x for x in inputs if isinstance(x, Content)]
+
+    if lists or all(
+        isinstance(x, NumpyArray)
+        and not x.inner_shape
+        and x.length == contents[0].length
+        for x in contents
+    ):
+        return inputs, lists
+    else:
+        return None
+
+
 def broadcast_and_apply(
     inputs,
     action,
@@ -1245,9 +1288,51 @@ def broadcast_and_apply(
     regular_to_jagged: bool = False,
     function_name: str | None = None,
     broadcast_parameters_rule=BroadcastParameterRule.INTERSECT,
+    skip_shared_lists: bool = False,
 ):
     # Expect arrays to already have common backend
     backend = backend_of(*inputs, coerce_to_common=False)
+    options = {
+        "allow_records": allow_records,
+        "left_broadcast": left_broadcast,
+        "right_broadcast": right_broadcast,
+        "numpy_to_regular": numpy_to_regular,
+        "regular_to_jagged": regular_to_jagged,
+        "function_name": function_name,
+        "broadcast_parameters_rule": broadcast_parameters_rule,
+    }
+
+    # Broadcasting starts below the lists that all inputs share, if the action
+    # does nothing with them (`skip_shared_lists`).
+    if (
+        skip_shared_lists
+        and backend.nplike.known_data
+        and any(isinstance(x, Content) for x in inputs)
+    ):
+        skipped = _skip_shared_lists(inputs)
+        if skipped is not None:
+            nextinputs, lists = skipped
+            out = apply_step(
+                backend,
+                nextinputs,
+                action,
+                len(lists) + 1,
+                depth_context,
+                lateral_context,
+                options,
+            )
+            parameters_factory = BROADCAST_RULE_TO_FACTORY_IMPL[
+                broadcast_parameters_rule
+            ]
+            for offsets, parameters in reversed(lists):
+                out = tuple(
+                    ListOffsetArray(offsets, x, parameters=p)
+                    for x, p in zip(
+                        out, parameters_factory(parameters, len(out)), strict=True
+                    )
+                )
+            return out
+
     isscalar = []
     out = apply_step(
         backend,
@@ -1256,15 +1341,7 @@ def broadcast_and_apply(
         0,
         depth_context,
         lateral_context,
-        {
-            "allow_records": allow_records,
-            "left_broadcast": left_broadcast,
-            "right_broadcast": right_broadcast,
-            "numpy_to_regular": numpy_to_regular,
-            "regular_to_jagged": regular_to_jagged,
-            "function_name": function_name,
-            "broadcast_parameters_rule": broadcast_parameters_rule,
-        },
+        options,
     )
     assert isinstance(out, tuple)
     return tuple(broadcast_unpack(x, isscalar) for x in out)
