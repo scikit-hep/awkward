@@ -89,12 +89,25 @@ class UnionForm(UnionMeta[Form], Form):
         parameters=None,
         form_key=None,
     ):
-        return ak.contents.UnionArray.simplified(
+        contents = list(contents)
+        out = ak.contents.UnionArray.simplified(
             ak.index._form_to_zero_length(tags),
             ak.index._form_to_zero_length(index),
             [x.length_zero_array() for x in contents],
             parameters=parameters,
         ).form
+
+        if not out.is_union:
+            return out
+
+        # arrays don't carry form keys, so restore the ones that still apply
+        if len(out.contents) == len(contents) and all(
+            new.is_equal_to(old, all_parameters=True)
+            for new, old in zip(out.contents, contents, strict=True)
+        ):
+            return out.copy(contents=contents, form_key=form_key)
+        else:
+            return out.copy(form_key=form_key)
 
     def _union_of_optionarrays(self, index, parameters):
         return (
