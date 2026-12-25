@@ -118,11 +118,13 @@ def _impl(
             ctx.unwrap(array, allow_record=False, primitive_policy="error"),
             axis,
         )
+    # The local index ends at the level of a negative axis, which is its
+    # innermost level
     out = ak._do.combinations(
         layout,
         n,
         replacement=replacement,
-        axis=axis,
+        axis=axis if axis >= 0 else -1,
         fields=fields,
         parameters=parameters,
     )
