@@ -163,8 +163,7 @@ def test_multidimensional_content():
 
 
 def test_categorical_content_is_unchanged():
-    # a categorical cannot be flattened into a bare leaf, so ``fill_none`` has always
-    # rejected it; this pins that the fast path does not change that
+    # the fast path drops the categorical label, which a bare leaf cannot have (#4723)
     array = ak.Array(
         ak.contents.IndexedOptionArray(
             ak.index.Index64(np.array([0, 1, -1, 0], dtype=np.int64)),
@@ -172,8 +171,9 @@ def test_categorical_content_is_unchanged():
             parameters={"__array__": "categorical"},
         )
     )
-    with pytest.raises(TypeError, match="categorical"):
-        ak.fill_none(array, 0, axis=-1)
+    result = ak.fill_none(array, 0, axis=-1)
+    assert result.to_list() == [1, 2, 0, 1]
+    assert str(result.type) == "4 * int64"
 
 
 @pytest.mark.parametrize(
