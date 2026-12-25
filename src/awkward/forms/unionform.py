@@ -89,12 +89,46 @@ class UnionForm(UnionMeta[Form], Form):
         parameters=None,
         form_key=None,
     ):
-        return ak.contents.UnionArray.simplified(
+        contents = list(contents)
+        out = ak.contents.UnionArray.simplified(
             ak.index._form_to_zero_length(tags),
             ak.index._form_to_zero_length(index),
             [x.length_zero_array() for x in contents],
             parameters=parameters,
         ).form
+
+        if not out.is_union:
+            return out
+
+        # arrays don't carry form keys, so give them back to the contents that
+        # simplification did not merge with another one
+        flat = [
+            x
+            for content in contents
+            for x in (content.contents if content.is_union else [content])
+        ]
+        arrays = [x.length_zero_array() for x in flat]
+        unmerged = [
+            form
+            for i, form in enumerate(flat)
+            if not any(
+                i != j and arrays[i]._mergeable_next(other, False, "same_kind")
+                for j, other in enumerate(arrays)
+            )
+        ]
+
+        def restore(new):
+            for old in unmerged:
+                if new.is_equal_to(old, all_parameters=True):
+                    return old
+                # options make every other content an UnmaskedForm
+                if isinstance(new, ak.forms.UnmaskedForm) and new.content.is_equal_to(
+                    old, all_parameters=True
+                ):
+                    return new.copy(content=old)
+            return new
+
+        return out.copy(contents=[restore(x) for x in out.contents], form_key=form_key)
 
     def _union_of_optionarrays(self, index, parameters):
         return (
