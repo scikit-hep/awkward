@@ -466,10 +466,7 @@ class BitMaskedArray(BitMaskedMeta[Content], Content):
                 parameters=self._parameters,
             )
 
-    def mask_as_bool(self, valid_when=None):
-        if valid_when is None:
-            valid_when = self._valid_when
-
+    def mask_as_bool(self, valid_when: bool = True) -> ArrayLike:
         bytemask = ak.index.Index8.empty(self._mask.length * 8, self._backend.nplike)
         assert (
             bytemask.nplike is self._backend.nplike
