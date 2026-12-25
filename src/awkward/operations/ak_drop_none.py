@@ -116,6 +116,16 @@ def _impl(array, axis, highlevel, behavior, attrs):
                 return out
 
         def action(layout, depth, **kwargs):
+            if layout.is_regular and layout.content.is_option:
+                if maybe_posaxis(layout, axis, depth) == depth:
+                    # a RegularArray cannot hold lists of different lengths
+                    return layout.to_ListOffsetArray64(False)._recursively_apply(
+                        action,
+                        depth,
+                        kwargs["depth_context"],
+                        kwargs["lateral_context"],
+                        kwargs["options"],
+                    )
             if layout.is_record:
                 posaxises = {maybe_posaxis(x, axis, depth) for x in layout.contents}
                 if len(posaxises) > 1 and any(x < depth for x in posaxises):
