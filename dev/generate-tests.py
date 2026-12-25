@@ -956,6 +956,8 @@ def gencpuunittests(specdict):
 
 
 cuda_kernels_tests = [
+    "awkward_NumpyArray_prepare_utf8_to_utf32_padded",
+    "awkward_NumpyArray_utf8_to_utf32_padded",
     "awkward_IndexedArray_simplify",
     "awkward_sort",
     "awkward_argsort",
@@ -1063,7 +1065,6 @@ cuda_kernels_tests = [
     "awkward_MaskedArray_getitem_next_jagged_project",
     "awkward_UnionArray_project",
     "awkward_ListOffsetArray_drop_none_indexes",
-    "awkward_ListOffsetArray_reduce_local_nextparents_64",
     "awkward_ListOffsetArray_reduce_nonlocal_maxcount_offsetscopy_64",
     "awkward_ListOffsetArray_reduce_nonlocal_outstartsstops_64",
     "awkward_UnionArray_flatten_length",

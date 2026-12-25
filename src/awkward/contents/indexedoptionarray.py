@@ -170,20 +170,25 @@ class IndexedOptionArray(IndexedOptionMeta[Content], Content):
                 inner = content.to_IndexedOptionArray64().index
             result = ak.index.Index64.empty(index.length, nplike=backend.nplike)
 
-            backend.maybe_kernel_error(
-                backend[
-                    "awkward_IndexedArray_simplify",
-                    result.dtype.type,
-                    index.dtype.type,
-                    inner.dtype.type,
-                ](
-                    result.data,
-                    index.data,
-                    index.length,
-                    inner.data,
-                    inner.length,
+            if backend.name == "cuda":
+                from awkward._connect.cuda._index_guard import simplify_index
+
+                result = simplify_index(backend, result, index, inner)
+            else:
+                backend.maybe_kernel_error(
+                    backend[
+                        "awkward_IndexedArray_simplify",
+                        result.dtype.type,
+                        index.dtype.type,
+                        inner.dtype.type,
+                    ](
+                        result.data,
+                        index.data,
+                        index.length,
+                        inner.data,
+                        inner.length,
+                    )
                 )
-            )
             return IndexedOptionArray(
                 result,
                 content.content,
@@ -1270,6 +1275,12 @@ class IndexedOptionArray(IndexedOptionMeta[Content], Content):
         branch, depth = self.branch_depth
         index_length = self._index.length
 
+        # The result holds positions, not values: it does not take the
+        # "__array__" parameter (e.g. "categorical") that describes the values.
+        parameters = {
+            k: v for k, v in (self._parameters or {}).items() if k != "__array__"
+        } or None
+
         next, nextoffsets, numnull, outindex = self._rearrange_prepare_next(
             offsets, outlength
         )
@@ -1350,11 +1361,11 @@ class IndexedOptionArray(IndexedOptionMeta[Content], Content):
                 )
             )
             out = out._carry(nextoutindex, False).copy(
-                parameters=parameters_union(out._parameters, self._parameters)
+                parameters=parameters_union(out._parameters, parameters)
             )
         else:
             out = ak.contents.IndexedOptionArray.simplified(
-                nextoutindex, out, parameters=self._parameters
+                nextoutindex, out, parameters=parameters
             )
 
         inject_nones = (
@@ -1369,7 +1380,7 @@ class IndexedOptionArray(IndexedOptionMeta[Content], Content):
 
         if inject_nones:
             return ak.contents.IndexedOptionArray.simplified(
-                outindex, out, parameters=self._parameters
+                outindex, out, parameters=parameters
             )
         else:
             return out
@@ -1597,15 +1608,19 @@ class IndexedOptionArray(IndexedOptionMeta[Content], Content):
             # The new IndexedArray will have this parameter, but the rest
             # will be in the AwkwardArrowType.mask_parameters.
             next_parameters = {"__array__": "categorical"}
+            mask_parameters = dict(self._parameters)
+            del mask_parameters["__array__"]
+            mask_node = self.copy(parameters=mask_parameters)
         else:
             next_parameters = None
+            mask_node = self
 
         next = ak.contents.IndexedArray(
             ak.index.Index(index), self._content, parameters=next_parameters
         )
         return next._to_arrow(
             pyarrow,
-            self,
+            mask_node,
             ak._connect.pyarrow.and_validbytes(validbytes, this_validbytes),
             length,
             options,
@@ -1794,6 +1809,9 @@ class IndexedOptionArray(IndexedOptionMeta[Content], Content):
         return out
 
     def _to_backend(self, backend: Backend) -> Self:
+        validate = getattr(self._index, "_validate_before_transfer", None)
+        if validate is not None:
+            validate(backend.nplike)
         content = self._content.to_backend(backend)
         index = self._index.to_nplike(backend.nplike)
         return IndexedOptionArray(index, content, parameters=self._parameters)
