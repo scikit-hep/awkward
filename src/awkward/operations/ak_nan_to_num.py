@@ -115,7 +115,12 @@ def _impl(
     if len(broadcasting) == 1:
 
         def action(layout, backend, **kwargs):
-            if isinstance(layout, ak.contents.NumpyArray):
+            if layout.is_list and layout.parameter("__array__") in (
+                "string",
+                "bytestring",
+            ):
+                raise TypeError("ak.nan_to_num is not implemented for string types")
+            elif isinstance(layout, ak.contents.NumpyArray):
                 return ak.contents.NumpyArray(
                     backend.nplike.nan_to_num(
                         layout.data,
@@ -132,7 +137,9 @@ def _impl(
     else:
 
         def action(inputs, backend, **kwargs):
-            if all(isinstance(x, ak.contents.NumpyArray) for x in inputs):
+            if any(ak._broadcasting.is_string_like(x) for x in inputs):
+                raise TypeError("ak.nan_to_num is not implemented for string types")
+            elif all(isinstance(x, ak.contents.NumpyArray) for x in inputs):
                 tmp_layout = inputs[0].data
                 if id(nan) in broadcasting_ids:
                     tmp_nan = inputs[broadcasting_ids[id(nan)]].to_backend_array()
