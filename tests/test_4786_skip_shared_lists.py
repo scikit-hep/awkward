@@ -107,3 +107,35 @@ def test_typetracer_and_named_axes():
     assert (named + x).named_axis == {"events": 0, "jets": 1}
     with pytest.raises(ValueError, match="incompatible"):
         named + ak.with_named_axis(x, ("evts", "jets"))
+
+
+def test_functions_that_skip_shared_lists():
+    x = ak.Array([[1.0, -2.0, 3.0], [], [4.0, float("nan")]])
+    y = ak.Array(ak.contents.ListOffsetArray(x.layout.offsets, ak.to_layout([1.0] * 5)))
+    mask = x > 0
+
+    zipped = ak.zip({"x": x, "y": y})
+    assert str(zipped.type) == "3 * var * {x: float64, y: float64}"
+    assert zipped[:2].to_list() == [
+        [{"x": 1, "y": 1}, {"x": -2, "y": 1}, {"x": 3, "y": 1}],
+        [],
+    ]
+    assert ak.where(mask, x, y).to_list()[:2] == [[1, 1, 3], []]
+    assert ak.mask(y, mask).to_list() == [[1, None, 1], [], [1, None]]
+    assert ak.isclose(x, x).to_list()[:2] == [[True, True, True], []]
+    assert ak.with_field(ak.zip({"x": x}), y, "y").fields == ["x", "y"]
+    assert [a.to_list() for a in ak.broadcast_arrays(y, y)] == [y.to_list()] * 2
+    assert ak.nan_to_num(x, nan=y).to_list() == [[1, -2, 3], [], [4, 1]]
+
+
+@pytest.mark.parametrize(
+    ("depth_limit", "expected"),
+    [
+        (1, "3 * {x: var * float64, y: var * float64}"),
+        (2, "3 * var * {x: float64, y: float64}"),
+        (None, "3 * var * {x: float64, y: float64}"),
+    ],
+)
+def test_zip_depth_limit(depth_limit, expected):
+    x = ak.Array([[1.0, 2.0, 3.0], [], [4.0, 5.0]])
+    assert str(ak.zip({"x": x, "y": x}, depth_limit=depth_limit).type) == expected

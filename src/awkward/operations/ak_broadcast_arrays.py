@@ -265,6 +265,7 @@ def _impl(
         right_broadcast=right_broadcast,
         broadcast_parameters_rule=broadcast_parameters_rule,
         numpy_to_regular=True,
+        skip_shared_lists=True,
     )
     assert isinstance(out, tuple)
 

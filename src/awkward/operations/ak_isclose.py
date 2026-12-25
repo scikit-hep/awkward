@@ -83,6 +83,7 @@ def _impl(a, b, rtol, atol, equal_nan, highlevel, behavior, attrs):
         action,
         depth_context=depth_context,
         lateral_context=lateral_context,
+        skip_shared_lists=True,
     )
     assert isinstance(out, tuple) and len(out) == 1
 
