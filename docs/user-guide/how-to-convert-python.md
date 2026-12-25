@@ -159,6 +159,16 @@ Conversion of numbers and booleans
 
 Python `float`, `int`, and `bool` (so-called "primitive" types) are converted to `float64`, `int64`, and `bool` types in Awkward Arrays.
 
+NumPy integer and floating-point scalars, such as `np.int32` or `np.float32`, keep their dtype. When numbers of different types are mixed, they are promoted the way `np.result_type` would promote their dtypes, with Python `int` and `float` counting as `int64` and `float64`.
+
+```{code-cell} ipython3
+ak.Array([np.int8(1), np.uint8(2)])
+```
+
+```{code-cell} ipython3
+ak.Array([np.array([1, 2, 3], dtype=np.int32), np.array([4, 5], dtype=np.int32)])
+```
+
 All floating-point Awkward types are converted to Python's `float`, all integral Awkward types are converted to Python's `int`, and Awkward's boolean type is converted to Python's `bool`.
 
 ```{code-cell} ipython3

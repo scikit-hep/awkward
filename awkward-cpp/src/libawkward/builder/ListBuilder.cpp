@@ -133,6 +133,19 @@ namespace awkward {
   }
 
   const BuilderPtr
+  ListBuilder::number(const NumberValue& x) {
+    if (!begun_) {
+      BuilderPtr out = UnionBuilder::fromsingle(options_, shared_from_this());
+      out.get()->number(x);
+      return out;
+    }
+    else {
+      maybeupdate(content_.get()->number(x));
+      return nullptr;
+    }
+  }
+
+  const BuilderPtr
   ListBuilder::datetime(int64_t x, const std::string& unit) {
     if (!begun_) {
       BuilderPtr out = UnionBuilder::fromsingle(options_, shared_from_this());

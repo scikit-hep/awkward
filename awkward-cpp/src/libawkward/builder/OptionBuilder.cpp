@@ -134,6 +134,19 @@ namespace awkward {
   }
 
   const BuilderPtr
+  OptionBuilder::number(const NumberValue& x) {
+    if (!content_.get()->active()) {
+      int64_t length = content_.get()->length();
+      maybeupdate(content_.get()->number(x));
+      index_.append(length);
+    }
+    else {
+      content_.get()->number(x);
+    }
+    return shared_from_this();
+  }
+
+  const BuilderPtr
   OptionBuilder::datetime(int64_t x, const std::string& unit) {
     if (!content_.get()->active()) {
       int64_t length = content_.get()->length();
