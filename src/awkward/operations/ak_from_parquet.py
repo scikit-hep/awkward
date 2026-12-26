@@ -167,25 +167,25 @@ def metadata(
                 "Requested selection of row-groups, but not scanning metadata"
             )
 
-        path_rgs = {}
-        rgs_path = {}
-        subrg = []
-        col_counts = []
-        for i in range(metadata.num_row_groups):
-            fp = metadata.row_group(i).column(0).file_path
-            path_rgs.setdefault(fp, []).append(i)
-            rgs_path[i] = fp
-
-        actual_paths = []
-        for select in row_groups:
-            path = rgs_path[select]
-            path2 = next(_ for _ in all_paths if _.endswith(path))
-            if path2 not in actual_paths:
-                actual_paths.append(path2)
-                subrg.append([path_rgs[path].index(select)])
-            else:
-                subrg[-1].append(path_rgs[path].index(select))
-            col_counts.append(metadata.row_group(select).num_rows)
+            selected = set(row_groups)
+            path_counts = {}
+            file_indices = {}
+            actual_paths = []
+            subrg = []
+            col_counts = []
+            for i in range(metadata.num_row_groups):
+                fp = metadata.row_group(i).column(0).file_path
+                local_idx = path_counts.get(fp, 0)
+                path_counts[fp] = local_idx + 1
+                if i not in selected:
+                    continue
+                path2 = _resolve_metadata_path(fp, all_paths)
+                if path2 not in file_indices:
+                    file_indices[path2] = len(actual_paths)
+                    actual_paths.append(path2)
+                    subrg.append([])
+                subrg[file_indices[path2]].append(local_idx)
+                col_counts.append(metadata.row_group(i).num_rows)
     else:
         if can_sub:
             col_counts = [
@@ -414,3 +414,20 @@ def _all_and_metadata_paths(path, fs, paths, ignore_metadata=False, scan_files=T
         raise ValueError(f"no *.parquet or *.parq matches for path {path!r}")
 
     return all_paths, path_for_metadata, can_sub
+
+
+def _resolve_metadata_path(fp, all_paths):
+    if not fp:
+        return all_paths[0]
+    norm_fp = fp.replace("\\", "/")
+    trimmed = norm_fp.lstrip("/")
+    for candidate in all_paths:
+        norm_candidate = candidate.replace("\\", "/")
+        if norm_candidate == norm_fp or norm_candidate.endswith(f"/{trimmed}"):
+            return candidate
+    for candidate in all_paths:
+        if candidate.endswith(fp):
+            return candidate
+    raise FileNotFoundError(
+        f"Parquet metadata references {fp!r}, which does not match any file in {all_paths!r}"
+    )
