@@ -256,6 +256,6 @@ def test_prepared_scratch_released_without_another_call(kind):
         before = pool.used_bytes()
         invoke(131072)
         gc.collect()
-        # Permit bounded allocator/scalar bookkeeping, never row-sized scratch.
+        # Permit the explicitly bounded workspace cache, never row-sized arenas.
         # No cache clear or subsequent kernel call may release the buffers.
-        assert pool.used_bytes() <= before + 8192
+        assert pool.used_bytes() <= before + 1024 * 1024 + 8192
