@@ -159,90 +159,11 @@ class JaxKernel(CTypesKernel):
             )
 
 
-class CupyKernel(BaseKernel):
-    def __init__(self, impl: Callable[..., Any], key: KernelKeyType):
-        super().__init__(impl, key)
-
-        self._cupy = Cupy.instance()
-
-    def max_length(self, args):
-        max_length = metadata.iinfo(metadata.int64).min
-        # TODO should kernels strip nplike wrapper? Probably
-        for array in args:
-            if self._cupy.is_own_array(array):
-                max_length = max(max_length, array.size)
-        return max_length
-
-    def calc_grid(self, length):
-        # CUDA blocks are limited to 1024 threads per block, so to
-        # have more than one block, we have at least `length // 1024` blocks
-        # of size 1024.
-        return (length // 1024) + 1, 1, 1
-
-    def calc_blocks(self, length):
-        # CUDA blocks are limited to 1024 threads per block
-        # Number of threads are given by `length`
-        return min(length, 1024), 1, 1
-
-    def __call__(self, *args) -> None:
-        import awkward._connect.cuda as ak_cuda
-
-        args = maybe_materialize(*args)
-
-        cupy = ak_cuda.import_cupy("Awkward Arrays with CUDA")
-        maxlength = self.max_length(args)
-        grid, blocks = self.calc_grid(maxlength), self.calc_blocks(maxlength)
-        cupy_stream_ptr = cupy.cuda.get_current_stream().ptr
-
-        if cupy_stream_ptr not in ak_cuda.cuda_streamptr_to_contexts:
-            ak_cuda.cuda_streamptr_to_contexts[cupy_stream_ptr] = (
-                cupy.array(ak_cuda.NO_ERROR),
-                [],
-            )
-        elif (
-            len(ak_cuda.cuda_streamptr_to_contexts[cupy_stream_ptr][1])
-            >= ak_cuda.MAX_PENDING_INVOCATIONS
-        ):
-            # Bound the pending-invocation list: workloads that never call
-            # synchronize_cuda would otherwise accumulate Invocations (and
-            # the buffers their ErrorContexts reference) without limit. One
-            # stream synchronization per MAX_PENDING_INVOCATIONS launches is
-            # amortized noise; pending errors surface here, which only makes
-            # them earlier than the next explicit synchronization.
-            ak_cuda.synchronize_cuda(cupy.cuda.get_current_stream())
-        assert len(args) == len(self._impl.is_ptr)
-
-        # a CuPy kernel takes the arrays themselves, so there is nothing to convert
-        assert all(
-            self._cupy.is_c_contiguous(x)
-            for x, is_ptr in zip(args, self._impl.is_ptr, strict=True)
-            if is_ptr and self._cupy.is_own_array(x)
-        ), "kernel expects contiguous arrays"
-
-        # The first arg is the invocation index which raises itself by 8 in the kernel if there was no error before.
-        # The second arg is the error_code.
-        args = (
-            *args,
-            len(ak_cuda.cuda_streamptr_to_contexts[cupy_stream_ptr][1]),
-            ak_cuda.cuda_streamptr_to_contexts[cupy_stream_ptr][0],
-        )
-        ak_cuda.cuda_streamptr_to_contexts[cupy_stream_ptr][1].append(
-            ak_cuda.Invocation(
-                name=self.key[0],
-                error_context=ak._errors.ErrorContext.cuda_primary(),
-            )
-        )
-
-        self._impl(grid, blocks, args)
-
-
 class CudaComputeKernel(BaseKernel):
     """
     Kernel implementation using cuda.compute library.
 
-    When the CUDA backend is used, this kernel is used for operations
-    that have ``cuda.compute`` implementations. For other operations,
-    the ``CupyKernel`` is used.
+    Every kernel supported by the CUDA backend is dispatched through this class.
     """
 
     def __init__(self, impl: Callable[..., Any], key: KernelKeyType):
@@ -268,7 +189,12 @@ class CudaComputeKernel(BaseKernel):
             len(ak_cuda.cuda_streamptr_to_contexts[cupy_stream_ptr][1])
             >= ak_cuda.MAX_PENDING_INVOCATIONS
         ):
-            # See CupyKernel.__call__: bound the pending-invocation list.
+            # Bound the pending-invocation list: workloads that never call
+            # synchronize_cuda would otherwise accumulate Invocations (and
+            # the buffers their ErrorContexts reference) without limit. One
+            # stream synchronization per MAX_PENDING_INVOCATIONS launches is
+            # amortized noise; pending errors surface here, which only makes
+            # them earlier than the next explicit synchronization.
             ak_cuda.synchronize_cuda(cupy.cuda.get_current_stream())
         invocation = ak_cuda.Invocation(
             name=self.key[0],
