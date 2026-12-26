@@ -2899,7 +2899,6 @@ def awkward_ListArray_getitem_next_at(tocarry, fromstarts, fromstops, lenstarts,
 
 
 # kSliceNone sentinel value (matches C++ kMaxInt64 + 1 = 2**63 - 1)
-# also used in raw CUDA (at src/awkward/_connect/cuda/cuda_kernels/cuda_common.cu#L60)
 _kSliceNone = 9223372036854775807
 
 
@@ -2911,7 +2910,7 @@ def _int64_device_params(*values):
     return cp.asarray(np.array([int(v) for v in values], dtype=np.int64))
 
 
-# an analogy of what is used in raw cuda kernels (awkward_regularize_rangeslice() inside cuda_common.cu)
+# Same regularization as awkward_regularize_rangeslice in the CPU kernels.
 def _make_count_row(fromstarts, fromstops, slice_params, dtype):
     # slice_params is a 3-element int64 device array (start, stop, step): the
     # slice is read at run time so each distinct slice reuses the same build
@@ -4258,8 +4257,8 @@ def _atomic_umin_u64(word, value):
 
 def _async_error_slot(kernel_name, messages):
     """Return (error_word, error_value) for reporting a kernel error
-    asynchronously through the per-stream error word, like the raw CUDA
-    kernels do (``atomicMin(err_code, invocation_index << ERROR_BITS | code)``).
+    asynchronously through the per-stream error word, as the atomic minimum of
+    ``invocation_index << ERROR_BITS | code``.
 
     ``error_value`` is a 1-element device array (captured arrays don't trigger
     a cuda.compute rebuild; captured ints are keyed by value). Returns
@@ -4357,7 +4356,7 @@ def awkward_IndexedArray_flatten_nextcarry(
 
     def cond(j):
         if j >= bound[0]:
-            # Reported at the next synchronize_cuda(), like raw CUDA kernels.
+            # Reported at the next synchronize_cuda().
             # Out-of-range entries are not selected (as before), so tocarry is
             # never written past the number of in-range entries.
             _atomic_umin_u64(error_word, error_value[0])
@@ -4834,3 +4833,30 @@ def awkward_ListOffsetArray_reduce_nonlocal_outstartsstops_64(
     return _listoffsetarray.nonlocal_ranges(
         outstarts, outstops, distincts, lendistincts, outlength
     )
+
+
+def awkward_ListOffsetArray_reduce_nonlocal_nextshifts_64(
+    nummissing,
+    missing,
+    nextshifts,
+    offsets,
+    length,
+    starts,
+    outer_offsets,
+    outlength,
+    maxcount,
+    nextlen,
+    nextcarry,
+):
+    from awkward._connect.cuda._listoffsetarray import _Stream
+    from awkward._connect.cuda._prepared_gather import (
+        gather_offsets,
+        nonlocal_missing,
+    )
+
+    stream = _Stream()
+    nonlocal_missing(
+        nummissing, missing, offsets, outer_offsets, outlength, maxcount, stream
+    )
+    # nextshifts[i] = missing[nextcarry[i]], after ``missing`` is complete.
+    gather_offsets(nextshifts, nextcarry, missing, nextlen, stream)
