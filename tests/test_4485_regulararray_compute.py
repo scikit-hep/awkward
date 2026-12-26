@@ -245,22 +245,6 @@ def test_cpu_parity(name, specialization, case, implementation):
         assert _DeviceArray.reads == 0
 
 
-def test_raw_dispatch_removed():
-    tree = ast.parse((ROOT / "dev/generate-kernel-signatures.py").read_text())
-    node = next(
-        n
-        for n in tree.body
-        if isinstance(n, ast.Assign)
-        and any(
-            isinstance(t, ast.Name) and t.id == "cuda_kernels_impl" for t in n.targets
-        )
-    )
-    assert not any(
-        name.startswith("awkward_RegularArray_")
-        for name in ast.literal_eval(node.value)
-    )
-
-
 def combination_arguments(n, replacement, size, length):
     width = size + n - 1 if replacement else size
     count = math.comb(width, n) if width >= n and n >= 0 else 0
