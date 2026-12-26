@@ -66,17 +66,22 @@ def fallback_input(kind):
 def test_ineligible_layouts_use_masked_reduction(
     monkeypatch, kind, operation, mask_identity, keepdims
 ):
-    import awkward._complex_nan as dense
+    from awkward._backends.numpy import NumpyBackend
 
     array = fallback_input(kind)
     options = {"axis": -1, "mask_identity": mask_identity, "keepdims": keepdims}
     ordinary = ak.sum if operation is ak.nansum else ak.mean
     expected = ordinary(ak.nan_to_none(array), **options)
 
-    def forbidden(*args, **kwargs):
-        raise AssertionError("ineligible layout entered the dense sum path")
+    original = NumpyBackend.__getitem__
 
-    monkeypatch.setattr(dense, "_row_sums", forbidden)
+    def forbid_fused_kernel(self, key):
+        assert key[0] != "awkward_reduce_nansum_count_complex", (
+            "ineligible layout entered the fused sum path"
+        )
+        return original(self, key)
+
+    monkeypatch.setattr(NumpyBackend, "__getitem__", forbid_fused_kernel)
     actual = operation(array, **options)
     assert actual.layout.form == expected.layout.form
     assert actual.attrs == expected.attrs
