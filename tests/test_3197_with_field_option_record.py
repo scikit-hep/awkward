@@ -39,3 +39,19 @@ def test_record_behind_a_nullable_index_keeps_its_own_fields():
     assert str(array.type) == "1 * var * ?{x: float64, y: float64, r: ?float64}"
     assert ak.to_list(array.y) == [[10.0, 20.0, 30.0]]
     assert ak.to_list(array.r) == [[100.0, None, 300.0]]
+
+
+def test_record_behind_an_unmasked_array_keeps_its_own_fields():
+    layout = record.layout
+    array = ak.Array(
+        ak.contents.ListOffsetArray(
+            layout.offsets, ak.contents.UnmaskedArray(layout.content)
+        )
+    )
+    assert ak.to_list(array.y) == [[10.0, 20.0, 30.0]]
+
+    array["r"] = new_field
+
+    assert str(array.type) == "1 * var * ?{x: float64, y: float64, r: ?float64}"
+    assert ak.to_list(array.y) == [[10.0, 20.0, 30.0]]
+    assert ak.to_list(array.r) == [[100.0, None, 300.0]]

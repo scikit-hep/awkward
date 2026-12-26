@@ -122,11 +122,7 @@ def _impl(base, what, where, highlevel, behavior, attrs):
             backend = base.backend
             mask = None
 
-            if (
-                base.is_option
-                and not isinstance(base, ak.contents.UnmaskedArray)
-                and base.content.is_record
-            ):
+            if base.is_option and base.content.is_record:
                 # Broadcasting moves an option outward, which would merge the
                 # missing values of `what` into the record's own mask and make
                 # every other field read as None there. Set the field behind the
