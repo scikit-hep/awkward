@@ -548,6 +548,51 @@ def has_issue_4316(a: ak.Array) -> bool:
     return False
 
 
+def has_issue_4554(a: ak.Array) -> bool:
+    """Return `True` if a categorical node is or lies below an option.
+
+    `from_arrow` raises `TypeError` on an option-type categorical array:
+    with the default `categorical_as_dictionary=False`, `to_arrow`
+    writes the projected values but keeps `__array__: "categorical"` in
+    the extension type's `mask_parameters`, and the `BitMaskedArray` (or
+    `UnmaskedArray`) that `from_arrow` builds with them rejects it. A
+    table conversion moves an option over a record into each field, so
+    a categorical node below any option is affected too. Each node on
+    the stack carries `under_option`, which tracks whether an option
+    node encloses the node. Reported:
+    https://github.com/scikit-hep/awkward/issues/4554
+    """
+    stack = [(a.layout, False)]
+    while stack:
+        node, under_option = stack.pop()
+        under_option = under_option or node.is_option
+        if under_option and node.parameter("__array__") == "categorical":
+            return True
+        stack.extend((x, under_option) for x in _children(node))
+    return False
+
+
+def has_issue_4555(a: ak.Array) -> bool:
+    """Return `True` if an indexed node with parameters has empty content.
+
+    `to_arrow` raises `TypeError` on an indexed node with parameters
+    over a zero-length content: `IndexedArray._to_arrow` then converts
+    only the content and copies the node's parameters onto it, and the
+    content rejects them (an `EmptyArray` accepts no parameters, and a
+    `ListOffsetArray` or `NumpyArray` rejects `__array__:
+    "categorical"`, so every categorical array with no categories
+    fails). Reported:
+    https://github.com/scikit-hep/awkward/issues/4555
+    """
+    stack = [a.layout]
+    while stack:
+        node = stack.pop()
+        if node.is_indexed and node.content.length == 0 and node.parameters:
+            return True
+        stack.extend(_children(node))
+    return False
+
+
 def _is_variable_length_list(form: ak.forms.Form) -> bool:
     """Return `True` if the node has `var` type.
 

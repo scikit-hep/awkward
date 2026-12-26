@@ -58,11 +58,6 @@ jobs:
             cc: clang
             cxx: clang++
             generator: Ninja
-          - os: macos-15
-            compiler: AppleClang
-            cc: clang
-            cxx: clang++
-            generator: Ninja
           - os: windows-2022
             compiler: MSVC
             cc: ""
@@ -74,7 +69,7 @@ jobs:
       CMAKE_GENERATOR: ${{ matrix.generator }}
       CMAKE_BUILD_PARALLEL_LEVEL: "2"
 
-    steps:
+    steps: &evaluate-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
@@ -161,3 +156,17 @@ jobs:
           subprocess.run([
               sys.executable, "-m", "pytest", "-q", "tests/test_4270_cpp_layout_types.py",
           ], check=True, env=env)
+
+  # macOS runners are scarce, so pull requests skip this
+  evaluate-macos:
+    name: C++23 (AppleClang)
+    if: github.event_name != 'pull_request'
+    runs-on: macos-latest
+    timeout-minutes: 40
+    env:
+      CC: clang
+      CXX: clang++
+      CMAKE_GENERATOR: Ninja
+      CMAKE_BUILD_PARALLEL_LEVEL: "2"
+
+    steps: *evaluate-steps
