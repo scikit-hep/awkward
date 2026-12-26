@@ -356,7 +356,8 @@ def _array_ufunc_string_likes(
     possible = nplike.logical_and(out, counts1)
     possible_counts = counts1[possible]
 
-    if len(possible_counts) > 0:
+    # typetracers have no lengths to check, so always follow the comparison
+    if not nplike.known_data or possible_counts.shape[0] > 0:
         onepossible = left[possible]
         twopossible = right[possible]
         reduced = ak.operations.all(
