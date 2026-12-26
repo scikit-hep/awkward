@@ -4,6 +4,11 @@ labels: ["bug (unverified)"]
 assignees: []
 
 body:
+  - type: markdown
+    attributes:
+      value: |
+        **Want to fix this yourself?** If this issue gets the `good first issue` or `help wanted` label, please do not open a pull request until a maintainer has assigned the issue to you. Comment with your diagnosis of the root cause and your planned approach first. Pull requests from non-assigned authors on these issues are closed automatically. See [CONTRIBUTING.md](https://github.com/scikit-hep/awkward/blob/main/CONTRIBUTING.md#before-opening-a-pull-request).
+
   - type: input
     id: version
     attributes:
