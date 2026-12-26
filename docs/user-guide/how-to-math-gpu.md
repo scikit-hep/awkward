@@ -148,3 +148,35 @@ signature can incur compilation cost.
 The cuda.compute backend uses the legacy default stream. Applications using
 non-blocking CuPy streams must explicitly order their producers and consumers
 with that stream.
+
+## Optional persistent compilation artifacts
+
+Set `AWKWARD_CUDA_CACHE_DIR` before starting a worker to reuse prepared
+`IndexedArray_fill` transforms across Python processes:
+
+```bash
+export AWKWARD_CUDA_CACHE_DIR="$HOME/.cache/awkward-cuda"
+```
+
+This experimental cache is disabled by default and currently covers only
+`IndexedArray_fill`, not all CUDA kernels. It requires a `cuda.compute` version
+with serialization support. The first use builds and saves an artifact;
+compatible later processes load the compiled code and bind their own device
+arrays and runtime scalar state. Initial CUDA context setup and device-code
+loading still occur.
+
+Entries are keyed by implementation source, input/output dtypes, GPU compute
+capability, Python and CUDA runtime versions, and relevant compiler/package
+versions. Changing runtime values, lengths or buffer pointers does not create
+new entries. Noncontiguous arrays use normal compilation. Parameter updates and launches on a shared prepared transform remain
+serialized by its host lock and ordered on the legacy default stream.
+
+Missing artifacts, immediate deserialization failures, and cache filesystem
+errors fall back to normal compilation. Deferred loading errors raised on the
+first launch currently propagate; automatic repair of that case is pending. Writes use atomic replacement. Build and execution errors
+still propagate normally. The cache does not evict old entries; remove the
+cache directory to reclaim space or force a rebuild in new workers. Unsetting
+`AWKWARD_CUDA_CACHE_DIR` disables disk reuse but keeps normal in-process caching.
+Use a private directory you control: artifacts contain compiled device code.
+Shared caches between accounts are not supported. These are
+disposable artifacts rather than a stable distribution format.
