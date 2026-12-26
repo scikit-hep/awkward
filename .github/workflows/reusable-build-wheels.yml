@@ -72,7 +72,7 @@ jobs:
       SOURCE_DATE_EPOCH: ${{ needs.determine-source-date-epoch.outputs.source-date-epoch }}
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-15, macos-15-intel]
+        os: [ubuntu-latest, macos-latest, macos-26-intel]
         arch: [auto64]
 
         include:
