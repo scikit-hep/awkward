@@ -10,7 +10,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 import awkward as ak
-from tests.properties.operations import known_issues
+from tests.properties.operations import known_issues, util
 
 pytest.importorskip("pyarrow.parquet")
 
@@ -39,6 +39,10 @@ def parquet_dtype(dtype: np.dtype) -> bool:
     if dtype.kind == "f" and dtype.itemsize == 16:
         # pyarrow cannot write extended-precision floats, which exist on
         # some platforms (e.g. float128 on Linux)
+        return False
+    if dtype.kind in "mM" and np.datetime_data(dtype)[1] != 1:
+        # Arrow units have no multiplier: `to_arrow` converts e.g. "2us"
+        # to "us", which keeps the values but not the type
         return False
     if dtype.kind == "M":
         # Only "ns" roundtrips: coarser units are unsupported or coerced
@@ -104,13 +108,16 @@ def has_issues(a: ak.Array) -> bool:
     """
     if known_issues.has_issue_4221(a):
         return True
+    if known_issues.has_issue_4554(a):
+        return True
+    if known_issues.has_issue_4555(a):
+        return True
     return False
 
 
 @no_deadline
 @given(
     a=st_ak.constructors.arrays(
-        allow_categorical=False,
         dtypes=parquet_dtypes(),
         # a bare unknown type cannot be written ("A null type field may
         # not be non-nullable"), and one nested in a record or regular
@@ -129,13 +136,12 @@ def test_roundtrip(a: ak.Array) -> None:
     path = parquet_path()
     ak.to_parquet(a, path)
     returned = ak.from_parquet(path)
-    assert ak.array_equal(a, returned, equal_nan=True)
+    assert ak.array_equal(util.without_categorical(a), returned, equal_nan=True)
 
 
 @no_deadline
 @given(
     a=st_ak.constructors.arrays(
-        allow_categorical=False,
         dtypes=parquet_dtypes(),
         allow_empty=False,
         # an option directly over a `RegularArray` cannot be written
@@ -154,7 +160,9 @@ def test_roundtrip_masked(a: ak.Array) -> None:
     path = parquet_path()
     ak.to_parquet(a, path)
     returned = ak.from_parquet(path)
-    assert ak.array_equal(a, returned, equal_nan=True, same_content_types=False)
+    assert ak.array_equal(
+        util.without_categorical(a), returned, equal_nan=True, same_content_types=False
+    )
 
 
 @no_deadline
