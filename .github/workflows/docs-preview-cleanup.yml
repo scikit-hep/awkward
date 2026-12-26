@@ -54,3 +54,16 @@ jobs:
         if grep --quiet --line-regexp "PR${PR_NUMBER}/" <<< "${previews}"; then
           rclone purge "r2:${S3_BUCKET}/PR${PR_NUMBER}/"
         fi
+    # Wheels are only published for pull requests that change the C++ code
+    - name: Remove wheels
+      env:
+        PR_NUMBER: ${{ github.event.number }}
+      run: |
+        previews="$(rclone lsf --dirs-only "r2:${S3_BUCKET}/")"
+        if ! grep --quiet --line-regexp "wheels/" <<< "${previews}"; then
+          exit 0
+        fi
+        wheels="$(rclone lsf --dirs-only "r2:${S3_BUCKET}/wheels/")"
+        if grep --quiet --line-regexp "PR${PR_NUMBER}/" <<< "${wheels}"; then
+          rclone purge "r2:${S3_BUCKET}/wheels/PR${PR_NUMBER}/"
+        fi
