@@ -115,6 +115,7 @@ type_to_dtype = {
     "uint64": "uint64",
     "float": "float32",
     "double": "float64",
+    "long double": "longdouble",
 }
 
 
@@ -132,7 +133,7 @@ def split_type(typename):
 def type_to_pytype(typename):
     """The ctypes expression for a specification type."""
     element, count = split_type(typename)
-    return ("POINTER(" * count) + ("c_" + element) + (")" * count)
+    return ("POINTER(" * count) + ("c_" + element.replace(" ", "")) + (")" * count)
 
 
 def signature_key(spec, childfunc):
@@ -184,6 +185,7 @@ from ctypes import (
     c_uint64,
     c_float,
     c_double,
+    c_longdouble,
     c_char_p,
 )
 
@@ -199,6 +201,7 @@ from numpy import (
     uint64,
     float32,
     float64,
+    longdouble,
 )
 
 class ERROR(Structure):
@@ -279,6 +282,7 @@ from numpy import (
     uint64,
     float32,
     float64,
+    longdouble,
 )
 
 # Every signature in the specification. CupyBackend rejects any other, and maps
@@ -289,6 +293,10 @@ from numpy import (
         file.write("kernel_signatures = frozenset({\n")
         for spec in specification["kernels"]:
             for childfunc in spec["specializations"]:
+                # CUDA has no extended-precision floating type. Do not register
+                # a long-double signature that would silently run as double.
+                if any("long double" in arg["type"] for arg in childfunc["args"]):
+                    continue
                 file.write(f"    ({signature_key(spec, childfunc)}),\n")
         file.write("})\n")
 
