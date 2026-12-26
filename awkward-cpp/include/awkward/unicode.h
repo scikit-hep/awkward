@@ -19,6 +19,6 @@
 #define UTF8_REPLACEMENT_CHARACTER 0xFFFD
 
 
-size_t utf8_codepoint_size(const uint8_t byte);
+std::size_t utf8_codepoint_size(const std::uint8_t byte);
 
 #endif // AWKWARD_UNICODE_H_
