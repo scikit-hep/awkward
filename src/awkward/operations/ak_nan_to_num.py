@@ -5,10 +5,12 @@ from functools import reduce
 
 import awkward as ak
 from awkward._dispatch import high_level_function
+from awkward._errors import deprecate
 from awkward._layout import HighLevelContext, ensure_same_backend
 from awkward._namedaxis import NAMED_AXIS_KEY, NamedAxesWithDims, _unify_named_axis
 from awkward._nplikes.numpy_like import NumpyMetadata
 from awkward._typing import Mapping
+from awkward._util import UNSET
 
 __all__ = ("nan_to_num",)
 
@@ -18,7 +20,7 @@ np = NumpyMetadata.instance()
 @high_level_function()
 def nan_to_num(
     array,
-    copy: bool = True,
+    copy=UNSET,
     nan=0.0,
     posinf=None,
     neginf=None,
@@ -34,7 +36,10 @@ def nan_to_num(
 
     Args:
         array: Array-like data (anything #ak.to_layout recognizes).
-        copy (bool): Ignored (Awkward Arrays are immutable).
+        copy (bool): Deprecated and ignored (Awkward Arrays are immutable).
+            Passing this argument emits a `DeprecationWarning`; it will be
+            removed in version 2.17.0. Pass `nan`, `posinf`, and `neginf`
+            by keyword so that code keeps working after the removal.
         nan (int, float, broadcastable array): Value to be used to fill `NaN` values.
         posinf (None, int, float, broadcastable array): Value to be used to fill positive infinity
             values. If None, positive infinities are replaced with a very large number.
@@ -57,12 +62,20 @@ def nan_to_num(
     yield array, nan, posinf, neginf
 
     # Implementation
-    return _impl(array, copy, nan, posinf, neginf, highlevel, behavior, attrs)
+    if copy is not UNSET:
+        deprecate(
+            "the `copy` argument to `ak.nan_to_num` is ignored (Awkward Arrays "
+            "are immutable) and will be removed; stop passing it, and pass "
+            "`nan`, `posinf`, and `neginf` by keyword",
+            "2.17.0",
+            will_be="removed",
+            stacklevel=3,
+        )
+    return _impl(array, nan, posinf, neginf, highlevel, behavior, attrs)
 
 
 def _impl(
     array,
-    copy: bool,
     nan,
     posinf,
     neginf,
@@ -188,4 +201,6 @@ def _impl(
 
 @ak._connect.numpy.implements("nan_to_num")
 def _nep_18_impl(x, copy=True, nan=0.0, posinf=None, neginf=None):
-    return nan_to_num(x, copy=copy, nan=nan, posinf=posinf, neginf=neginf)
+    # `copy` is part of NumPy's signature, so accept it here without a warning;
+    # it has no effect because Awkward Arrays are immutable.
+    return nan_to_num(x, nan=nan, posinf=posinf, neginf=neginf)
