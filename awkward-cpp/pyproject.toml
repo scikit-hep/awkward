@@ -7,7 +7,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "awkward_cpp"
-version = "59"
+version = "60"
 dependencies = [
     "numpy>=2.0.0"
 ]
