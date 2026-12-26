@@ -80,6 +80,10 @@ def num(
         >>> ak.num(array, axis=0)
         3
 
+        Strings and bytestrings are scalar elements, not lists of characters.
+        Counting along an axis inside a string raises an ``AxisError``. To count
+        string lengths instead, use #ak.str.length.
+
         This function is useful for ensuring that slices do not raise errors. For
         instance, suppose that we want to select the first element from each
         of the outermost nested lists of `array`. One of these lists is empty, so
@@ -133,11 +137,11 @@ def _impl(
     def action(layout, depth, **kwargs):
         posaxis = maybe_posaxis(layout, axis, depth)
 
-        if posaxis == depth and layout.is_list:
-            return ak.contents.NumpyArray(layout.stops.data - layout.starts.data)
-
-        elif layout.is_leaf:
+        if layout.is_leaf or layout.parameter("__array__") in ("string", "bytestring"):
             raise AxisError(f"axis={axis} exceeds the depth of this array ({depth})")
+
+        elif posaxis == depth and layout.is_list:
+            return ak.contents.NumpyArray(layout.stops.data - layout.starts.data)
 
     out = ak._do.recursively_apply(layout, action, numpy_to_regular=True)
 
