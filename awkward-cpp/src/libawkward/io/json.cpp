@@ -3,6 +3,8 @@
 #define FILENAME(line) FILENAME_FOR_EXCEPTIONS("src/libawkward/io/json.cpp", line)
 
 #include <complex>
+#include <limits>
+#include <stdexcept>
 
 #include "rapidjson/document.h"
 #include "rapidjson/reader.h"
@@ -19,6 +21,22 @@
 #include "awkward/io/json.h"
 
 namespace rj = rapidjson;
+
+namespace {
+  // JSON integers above INT64_MAX arrive through Uint64 and used to be
+  // wrapped into negative int64 values; refuse them instead of corrupting data.
+  inline int64_t uint64_to_int64_or_throw(uint64_t x) {
+    if (x > (uint64_t)std::numeric_limits<int64_t>::max()) {
+      throw std::invalid_argument(
+        std::string("JSON integer ") + std::to_string(x)
+        + std::string(" does not fit in int64 (maximum ")
+        + std::to_string(std::numeric_limits<int64_t>::max())
+        + std::string("); integers this large cannot be read as int64")
+        + FILENAME(__LINE__));
+    }
+    return (int64_t)x;
+  }
+}
 
 namespace awkward {
   class Handler: public rj::BaseReaderHandler<rj::UTF8<>, Handler> {
@@ -75,7 +93,7 @@ namespace awkward {
 
     bool Uint64(uint64_t x) {
       moved_ = true;
-      builder_.integer((int64_t)x);
+      builder_.integer(uint64_to_int64_or_throw(x));
       return true;
     }
 
@@ -594,7 +612,7 @@ namespace awkward {
           specializedjson_->step_backward();
           return schema_okay_ = out;
         case FillInteger:
-          specializedjson_->write_int64(specializedjson_->argument1(), (int64_t)x);
+          specializedjson_->write_int64(specializedjson_->argument1(), uint64_to_int64_or_throw(x));
           return true;
         case FillNumber:
           specializedjson_->write_float64(specializedjson_->argument1(), (double)x);
