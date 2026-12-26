@@ -184,6 +184,79 @@ def nonlocal_offsets(starts, stops, source, length, groups, stream):
         setup(stops, starts, source, groups, width, stream)
 
 
+class _Missing(_Gather):
+    # One work item per (group, column). ``nummissing`` is bound to ``maxcount``
+    # entries and ``outer`` to ``outlength + 1``, so both sizes are read from
+    # those shapes. Rows of a group stay in order, as in the CPU kernel.
+    def __init__(self, nummissing_dtype, missing_dtype, offsets_dtype, outer_dtype):
+        self.nummissing = nummissing = _ArrayState(nummissing_dtype)
+        self.missing = missing = _ArrayState(missing_dtype)
+        self.offsets = offsets = _ArrayState(offsets_dtype)
+        self.outer = outer = _ArrayState(outer_dtype)
+
+        def count(i):
+            maxcount = len(nummissing)
+            group = i // maxcount
+            column = i % maxcount
+            total = np.int64(0)
+            for row in range(outer[group], outer[group + 1]):
+                start = offsets[row]
+                if column < offsets[row + 1] - start:
+                    # Assignment targets the device array substituted by CCCL.
+                    # pylint: disable-next=unsupported-assignment-operation
+                    missing[start + column] = total
+                else:
+                    total += 1
+            if group == len(outer) - 2:
+                # Only the final group's totals are canonical output.
+                # pylint: disable-next=unsupported-assignment-operation
+                nummissing[column] = total
+            return np.int8(0)
+
+        self.operation = None
+        self.gather = count
+        self.iterator = CountingIterator(np.int64(0))
+        self.prepared = None
+        self.discard = DiscardIterator()
+
+    def __call__(
+        self, nummissing, missing, offsets, outer, outlength, maxcount, stream
+    ):
+        self.nummissing.bind(nummissing, maxcount)
+        self.missing.bind(missing)
+        self.offsets.bind(offsets)
+        self.outer.bind(outer, outlength + 1)
+        try:
+            self._launch(self.discard, outlength * maxcount, stream)
+        finally:
+            self.nummissing.clear()
+            self.missing.clear()
+            self.offsets.clear()
+            self.outer.clear()
+
+
+@lru_cache(maxsize=16)
+def _missing_setup(
+    device, context, nummissing_dtype, missing_dtype, offsets_dtype, outer_dtype
+):
+    return _Missing(nummissing_dtype, missing_dtype, offsets_dtype, outer_dtype)
+
+
+def nonlocal_missing(nummissing, missing, offsets, outer, outlength, maxcount, stream):
+    if not outlength * maxcount:
+        return
+    with _lock:
+        setup = _missing_setup(
+            cp.cuda.runtime.getDevice(),
+            cp.cuda.driver.ctxGetCurrent(),
+            nummissing.dtype.str,
+            missing.dtype.str,
+            offsets.dtype.str,
+            outer.dtype.str,
+        )
+        setup(nummissing, missing, offsets, outer, outlength, maxcount, stream)
+
+
 def _first_error(left, right):
     # Zero is success; magnitude orders rows and sign preserves the error kind.
     # row + 1 fits int64 because a row precedes the final declared offset.
