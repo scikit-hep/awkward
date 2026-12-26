@@ -1391,9 +1391,11 @@ kernels:
           - {name: fromstops, type: "Const[List[uint32_t]]", dir: in, role: ListArray2-stops}
           - {name: contentlen, type: "int64_t", dir: in, role: ListArray2-length}
     description: |
-      CPU and CUDA preserve the canonical sequential result, including output
-      prefixes written before the first failure. Inputs and outputs must have
-      capacity for the declared lengths and all indices read by the reference.
+      Each index must satisfy -count <= index < count for its own source list,
+      including empty lists. CPU and CUDA preserve the canonical sequential
+      result, including output prefixes written before the first failure.
+      Inputs and outputs must have capacity for the declared lengths and all
+      indices read by the reference.
     definition: |
       def awkward_ListArray_getitem_jagged_apply(
           tooffsets,
