@@ -21,6 +21,7 @@ from awkward._nplikes.jax import Jax
 from awkward._nplikes.numpy import Numpy
 from awkward._nplikes.numpy_like import NumpyMetadata
 from awkward._nplikes.shape import ShapeItem, unknown_length
+from awkward._nplikes.virtual import VirtualNDArray
 from awkward._parameters import (
     parameters_are_empty,
     parameters_are_equal,
@@ -353,6 +354,51 @@ def broadcast_regular_dim_size(contents: Sequence[ak.contents.Content]) -> Shape
             else:
                 dim_size = max(dim_size, x.size)
     return dim_size
+
+
+def _validate_regular_shapes(inputs, options):
+    """Reject known inner-shape conflicts without expanding regular contents.
+
+    Only plain regular numeric layouts are eligible. Other structures and
+    nominal types need the normal recursive dispatch before they can be checked.
+    """
+    shapes = []
+    for layout in inputs:
+        if not isinstance(layout, Content):
+            continue
+        shape = []
+        while isinstance(layout, RegularArray):
+            if any(
+                layout.parameter(key) is not None
+                for key in ("__array__", "__list__", "__record__")
+            ):
+                return
+            shape.append(layout.size)
+            layout = layout.content
+        if not isinstance(layout, NumpyArray) or any(
+            layout.parameter(key) is not None
+            for key in ("__array__", "__list__", "__record__")
+        ):
+            return
+        # Resolving a virtual buffer's unknown shape can materialize data.
+        if isinstance(layout.data, VirtualNDArray) and not layout.data.is_materialized:
+            return
+        shape.extend(layout.inner_shape)
+        shapes.append(shape)
+    if len(shapes) < 2 or not all(len(shape) == len(shapes[0]) for shape in shapes):
+        return
+    for sizes in zip(*shapes, strict=True):
+        known = [size for size in sizes if size is not unknown_length]
+        # Preserve existing regular broadcasting: a zero dimension wins.
+        if not known or 0 in known:
+            continue
+        dim_size = max(known)
+        for size in known:
+            if size not in (1, dim_size):
+                raise ValueError(
+                    "cannot broadcast RegularArray of size "
+                    f"{size} with RegularArray of size {dim_size}{in_function(options)}"
+                )
 
 
 def broadcast_to_offsets_avoiding_carry(
