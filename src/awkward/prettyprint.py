@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import functools
 import io
 import math
 import re
@@ -283,12 +282,18 @@ def valuestr_horiz(
         return len(out), [out]
 
 
-def _format_complex(data: complex, precision: int) -> str:
-    return f"{data.real:.{precision}g}+{data.imag:.{precision}g}j"
+def _make_complex_formatter(precision: int) -> FormatterType:
+    def format_complex(data: complex) -> str:
+        return f"{data.real:.{precision}g}+{data.imag:.{precision}g}j"
+
+    return format_complex
 
 
-def _format_real(data: float, precision: int) -> str:
-    return f"{data:.{precision}g}"
+def _make_real_formatter(precision: int) -> FormatterType:
+    def format_real(data: float) -> str:
+        return f"{data:.{precision}g}"
+
+    return format_real
 
 
 class Formatter:
@@ -305,8 +310,7 @@ class Formatter:
             self._cache[type(obj)] = impl
         return impl(obj)
 
-    # The implementations end up in self._cache, so the defaults are partials of
-    # module-level functions: bound methods would make a reference cycle
+    # Cached defaults capture precision without retaining this Formatter.
     def _find_formatter_impl(self, cls: type) -> FormatterType:
         if issubclass(cls, np.bool_):
             try:
@@ -325,7 +329,7 @@ class Formatter:
             except KeyError:
                 return self._formatters.get(
                     "float_kind",
-                    functools.partial(_format_real, precision=self._precision),
+                    _make_real_formatter(self._precision),
                 )
         elif issubclass(cls, np.complexfloating):
             key = (
@@ -338,7 +342,7 @@ class Formatter:
             except KeyError:
                 return self._formatters.get(
                     "complex_kind",
-                    functools.partial(_format_complex, precision=self._precision),
+                    _make_complex_formatter(self._precision),
                 )
         elif issubclass(cls, np.datetime64):
             try:
