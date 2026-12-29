@@ -1353,9 +1353,9 @@ class RecordArray(RecordMeta[Content], Content):
             and self.is_tuple == other.is_tuple
             and set(self.fields) == set(other.fields)
             and all(
-                content._is_equal_to(
+                self.content(field)._is_equal_to(
                     other.content(field), index_dtype, numpyarray, all_parameters
                 )
-                for field, content in zip(self.fields, self._contents, strict=True)
+                for field in self.fields
             )
         )
