@@ -15,3 +15,8 @@ def test():
         result = ak.from_arrow(pyarrow.chunked_array([], type=type_))
         assert result.to_list() == []
         assert result.type.content == array.type.content
+
+
+def test_null_type():
+    result = ak.from_arrow(pyarrow.chunked_array([], type=pyarrow.null()))
+    assert str(result.type) == "0 * ?unknown"
