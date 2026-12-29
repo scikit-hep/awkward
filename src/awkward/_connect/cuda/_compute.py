@@ -790,57 +790,36 @@ def awkward_unique_offsets(tooffsets, length, fromoffsets, starts, startslength)
 def awkward_IndexedArray_unique_next_index_and_offsets_64(
     toindex, tooffsets, fromoffsets, fromnulls, startslength
 ):
-    # The null marker is indexed by the evolving output position, so whether
-    # row i gets a null depends on all earlier rows: that recurrence (one
-    # dependent load per row) stays on one device work item. Everything else
-    # (per-row value counts, their prefix sums, and every write) is parallel.
+    tooffsets[:1] = fromoffsets[:1]
+    if startslength == 0:
+        return
+
     offsets = fromoffsets[: startslength + 1]
+    nulls = (fromnulls[:startslength] == 1).astype(cp.int64)  # 1 if row i gets a null
     counts = cp.empty(startslength, dtype=cp.int64)
     ends = cp.empty(startslength, dtype=cp.int64)  # values written after row i
     shifts = cp.empty(startslength, dtype=cp.int64)  # nulls written after row i
 
-    if startslength != 0:
+    def count(i):
+        c = offsets[i + 1] - offsets[i]
+        if c < 0:
+            c = np.int64(0)
+        return c
 
-        def count(i):
-            c = offsets[i + 1] - offsets[i]
-            if c < 0:
-                c = np.int64(0)
-            return c
-
-        unary_transform(
-            d_in=CountingIterator(np.int64(0)),
-            d_out=counts,
-            op=count,
-            num_items=startslength,
-        )
+    unary_transform(
+        d_in=CountingIterator(np.int64(0)),
+        d_out=counts,
+        op=count,
+        num_items=startslength,
+    )
+    for d_in, d_out in ((counts, ends), (nulls, shifts)):
         inclusive_scan(
-            d_in=counts,
-            d_out=ends,
+            d_in=d_in,
+            d_out=d_out,
             op=OpKind.PLUS,
             init_value=np.asarray(0, dtype=np.int64),
             num_items=startslength,
         )
-
-    def recurrence(_):
-        toindex[0] = 0
-        tooffsets[0] = offsets[0]
-        shift = np.int64(0)
-        i = 0
-        while i < ends.size:
-            if fromnulls[ends[i] + shift] == 1:
-                shift += 1
-            shifts[i] = shift
-            i += 1
-        return np.int8(0)
-
-    unary_transform(
-        d_in=CountingIterator(np.int64(0)),
-        d_out=DiscardIterator(),
-        op=recurrence,
-        num_items=1,
-    )
-    if startslength == 0:
-        return
 
     def row_writes(i):
         before = np.int64(0)
