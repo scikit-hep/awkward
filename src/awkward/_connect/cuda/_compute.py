@@ -795,13 +795,12 @@ def awkward_IndexedArray_unique_next_index_and_offsets_64(
         return
 
     offsets = fromoffsets[: startslength + 1]
-    nulls = cp.empty(startslength, dtype=cp.int64)  # 1 if row i gets a null
+    nulls = (fromnulls[:startslength] == 1).astype(cp.int64)  # 1 if row i gets a null
     counts = cp.empty(startslength, dtype=cp.int64)
     ends = cp.empty(startslength, dtype=cp.int64)  # values written after row i
     shifts = cp.empty(startslength, dtype=cp.int64)  # nulls written after row i
 
     def count(i):
-        nulls[i] = np.int64(1) if fromnulls[i] == 1 else np.int64(0)
         c = offsets[i + 1] - offsets[i]
         if c < 0:
             c = np.int64(0)
