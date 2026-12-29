@@ -50,7 +50,7 @@ def expected_unique(rows):
     ],
 )
 def test_missing_values_stay_in_their_list(rows):
-    layout = ak.to_backend(option_lists(rows), "cuda")
+    layout = option_lists(rows).to_backend("cuda")
     assert ak._do.unique(layout, axis=-1).to_list() == expected_unique(rows)
 
 
@@ -61,5 +61,5 @@ def test_random_lists():
             [None if x == 0 else int(x) for x in rng.integers(0, 4, rng.integers(0, 6))]
             for _ in range(rng.integers(1, 8))
         ]
-        layout = ak.to_backend(option_lists(rows), "cuda")
+        layout = option_lists(rows).to_backend("cuda")
         assert ak._do.unique(layout, axis=-1).to_list() == expected_unique(rows)
