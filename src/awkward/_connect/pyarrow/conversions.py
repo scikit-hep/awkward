@@ -853,7 +853,12 @@ def handle_arrow(obj, generate_bitmasks=False, pass_empty_field=False):
             # zero chunks, or every chunk empty: build a length-zero array
             # following the input type (concatenate([]) would raise).
             awkwardarrow_type, storage_type = to_awkwardarrow_storage_types(obj.type)
-            return form_popbuffers(awkwardarrow_type, storage_type).length_zero_array()
+            form = form_popbuffers(awkwardarrow_type, storage_type)
+            out = form.length_zero_array()
+            if is_revertable(form):
+                return revertable(out, form_remove_optiontype(form).length_zero_array())
+            else:
+                return out
         elif len(layouts) == 1:
             return layouts[0]
         elif any(is_revertable(arr) for arr in layouts):
