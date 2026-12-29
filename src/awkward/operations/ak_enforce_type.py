@@ -282,7 +282,7 @@ def _layout_has_type(layout: ak.contents.Content, type_: ak.types.Type) -> bool:
             return False
 
         if layout.is_tuple:
-            return all(
+            return len(layout.contents) == len(type_.contents) and all(
                 _layout_has_type(c, t)
                 for c, t in zip(layout.contents, type_.contents, strict=True)
             )
@@ -532,7 +532,7 @@ def _type_is_enforceable(
                 type_contents = iter(type_.contents)
                 contents_enforceable = [
                     _type_is_enforceable(c, t)
-                    for c, t in zip(layout.contents, type_contents, strict=True)
+                    for c, t in zip(layout.contents, type_contents, strict=False)
                 ]
                 # Anything left in `type_contents` are the types of new slots
                 for next_type in type_contents:
