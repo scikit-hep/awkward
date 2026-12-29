@@ -1388,6 +1388,14 @@ class ListArray(ListMeta[Content], Content):
             if posaxis is not None and posaxis + 1 == depth:
                 return self._pad_none_axis0(target, clip)
             elif posaxis is not None and posaxis + 1 == depth + 1:
+                if (
+                    self._starts.length is not unknown_length
+                    and self._starts.length == 0
+                ):
+                    # awkward_ListArray_min_range always reads the first list
+                    return self.to_ListOffsetArray64(True)._pad_none(
+                        target, axis, depth, clip
+                    )
                 _min = ak.index.Index64.empty(1, self._backend.nplike)
                 assert (
                     _min.nplike is self._backend.nplike
