@@ -94,6 +94,20 @@ def prepare_advanced_indexing(items, backend: Backend):
     Raises a ValueError if an invalid-style index is used, and a TypeError if an invalid
     index item type is given.
     """
+    # NumPy broadcasts the positions that a boolean array selects, not the array
+    nplike = backend.nplike
+    expanded = []
+    for item in items:
+        if (
+            nplike.is_own_array(item)
+            and np.issubdtype(item.dtype, np.bool_)
+            and item.ndim != 0
+        ):
+            expanded.extend(nplike.nonzero(item))
+        else:
+            expanded.append(item)
+    items = expanded
+
     # First identify which items need to be broadcast
     broadcastable_index = []
     broadcastable = []
@@ -130,7 +144,6 @@ def prepare_advanced_indexing(items, backend: Backend):
         )
 
     # Then broadcast the index items
-    nplike = backend.nplike
     broadcasted = nplike.broadcast_arrays(*[nplike.asarray(x) for x in broadcastable])
 
     # And re-assemble the index with the broadcasted items
@@ -154,14 +167,6 @@ def prepare_advanced_indexing(items, backend: Backend):
                 )
             )
             prepared[-1].metadata["shape"] = x.shape
-        elif np.issubdtype(x.dtype, np.bool_):
-            if len(x.shape) == 1:
-                current = ak.index.Index64(nplike.nonzero(x)[0])
-                prepared.append(current)
-                prepared[-1].metadata["shape"] = current.data.shape
-            else:
-                for w in nplike.nonzero(x):
-                    prepared.append(ak.index.Index64(w))
         else:
             raise TypeError(
                 "array slice must be an array of integers or booleans, not\n\n    {}".format(
