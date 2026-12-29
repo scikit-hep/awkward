@@ -802,11 +802,9 @@ kernels:
           - {name: fromnulls, type: "Const[List[int64_t]]", dir: in, role: reducer-starts}
           - {name: startslength, type: "int64_t", dir: in, role: reducer-startslength}
     description: |
-      Construct unique-value indices and insert at most one null per row,
-      testing fromnulls at the evolving output position after that row.
-      Null insertion happens after the row, including an empty row.
-      All input/output buffers must cover the positions accessed by the
-      sequential recurrence; unused output capacity is unchanged.
+      Construct unique-value indices and append one null to each row i that
+      has fromnulls[i] equal to 1, including an empty row. fromnulls has one
+      entry per row; unused output capacity is unchanged.
     definition: |
       def awkward_IndexedArray_unique_next_index_and_offsets_64(
           toindex, tooffsets, fromoffsets, fromnulls, startslength
@@ -814,14 +812,13 @@ kernels:
           k = 0
           ll = 0
           shift = 0
-          toindex[0] = ll
           tooffsets[0] = fromoffsets[0]
           for i in range(startslength):
               for _j in range(fromoffsets[i], fromoffsets[i + 1]):
                   toindex[k] = ll
                   k += 1
                   ll += 1
-              if fromnulls[k] == 1:
+              if fromnulls[i] == 1:
                   toindex[k] = -1
                   k += 1
                   shift += 1

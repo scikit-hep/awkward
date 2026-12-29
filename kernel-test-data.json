@@ -29837,15 +29837,11 @@
             "fromoffsets": [
               0
             ],
-            "fromnulls": [
-              0
-            ],
+            "fromnulls": [],
             "startslength": 0
           },
           "outputs": {
-            "toindex": [
-              0
-            ],
+            "toindex": [],
             "tooffsets": [
               0
             ]
@@ -29862,8 +29858,7 @@
             ],
             "fromnulls": [
               1,
-              1,
-              0
+              1
             ],
             "startslength": 2
           },
@@ -29891,12 +29886,9 @@
               3
             ],
             "fromnulls": [
-              0,
-              0,
               1,
               0,
-              1,
-              0
+              1
             ],
             "startslength": 3
           },

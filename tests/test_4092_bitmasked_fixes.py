@@ -60,5 +60,5 @@ def test_unique_bitmasked_flat_axis_minus_one():
     # matching the axis=-1 expectation in test_0404_array_validity_check, and the
     # option type is preserved.
     assert bm_result.minmax_depth == (1, 1)
-    assert ak.to_list(bm_result) == [1.0, 2.0, 3.0]
+    assert ak.to_list(bm_result) == [1.0, 2.0, 3.0, None]
     assert "?" in str(bm_result.form.type)

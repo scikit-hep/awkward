@@ -35,7 +35,7 @@ def test_parallel_unique_matches_cpu(monkeypatch, seed, kind):
                 np.full(total + rows + 3, -99, dtype=np.int64),
                 np.full(rows + 3, -99, dtype=np.int64),
                 offsets,
-                rng.integers(0, 2, total + rows + 2, dtype=np.int64),
+                rng.integers(0, 2, rows, dtype=np.int64),
             ]
             name = "awkward_IndexedArray_unique_next_index_and_offsets_64"
             scalars = [(4, rows)]

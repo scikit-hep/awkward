@@ -1043,13 +1043,14 @@ class IndexedOptionArray(IndexedOptionMeta[Content], Content):
 
         index_length = self._index.length
 
-        next, nextoffsets, _numnull, _outindex = self._rearrange_prepare_next(
+        next, nextoffsets, numnull, _outindex = self._rearrange_prepare_next(
             offsets, outlength
         )
 
+        # The rows start at different positions once missing values are dropped.
         out = next._unique(
             negaxis,
-            starts,
+            nextoffsets[:-1],
             nextoffsets,
             outlength,
         )
@@ -1083,33 +1084,38 @@ class IndexedOptionArray(IndexedOptionMeta[Content], Content):
                 nextoutindex, out, parameters=self._parameters
             )
 
-        if isinstance(out, ak.contents.ListOffsetArray):
-            newnulls = ak.index.Index64.empty(self._index.length, self._backend.nplike)
-            _len_newnulls = ak.index.Index64.empty(1, self._backend.nplike)
-            assert (
-                newnulls.nplike is self._backend.nplike
-                and _len_newnulls.nplike is self._backend.nplike
-                and self._index.nplike is self._backend.nplike
+        if (
+            negaxis is not None
+            and isinstance(out, (ak.contents.NumpyArray, ak.contents.EmptyArray))
+            and out.length is not unknown_length
+            and out.length == 0
+        ):
+            # Without any values, the content returns itself instead of a list
+            # per row. Restore the rows, so that each can get its missing value.
+            out = ak.contents.ListOffsetArray(
+                ak.index.Index64.zeros(outlength + 1, self._backend.nplike), out
             )
-            self._backend.maybe_kernel_error(
-                self._backend[
-                    "awkward_IndexedArray_numnull_parents",
-                    newnulls.dtype.type,
-                    _len_newnulls.dtype.type,
-                    self._index.dtype.type,
-                ](
-                    newnulls.data,
-                    _len_newnulls.data,
-                    self._index.data,
-                    index_length,
-                )
-            )
-            len_newnulls = self._backend.nplike.index_as_shape_item(_len_newnulls[0])
 
+        out_is_string = out.is_list and out.parameter("__array__") in (
+            "string",
+            "bytestring",
+        )
+
+        if isinstance(out, ak.contents.ListOffsetArray) and not out_is_string:
+            nplike = self._backend.nplike
+            # A row has a missing value if it lost entries when they were dropped.
+            newnulls = ak.index.Index64(
+                nplike.astype(
+                    offsets.data[1:] - offsets.data[:-1]
+                    != nextoffsets.data[1:] - nextoffsets.data[:-1],
+                    np.int64,
+                ),
+                nplike=nplike,
+            )
+
+            # Each row gets at most one missing value.
             newindex = ak.index.Index64.empty(
-                self._backend.nplike.index_as_shape_item(out._offsets[-1])
-                + len_newnulls,
-                self._backend.nplike,
+                nplike.index_as_shape_item(out._offsets[-1]) + outlength, nplike
             )
             newoffsets = ak.index.Index64.empty(
                 out._offsets.length, self._backend.nplike
@@ -1132,7 +1138,7 @@ class IndexedOptionArray(IndexedOptionMeta[Content], Content):
                     newoffsets.data,
                     out._offsets.data,
                     newnulls.data,
-                    starts.length,
+                    outlength,
                 )
             )
 
@@ -1143,7 +1149,7 @@ class IndexedOptionArray(IndexedOptionMeta[Content], Content):
                 newoffsets, out, parameters=self._parameters
             )
 
-        if isinstance(out, ak.contents.NumpyArray):
+        if isinstance(out, ak.contents.NumpyArray) or out_is_string:
             nextoutindex = ak.index.Index64.empty(
                 out.length + 1,
                 self._backend.nplike,
@@ -1158,6 +1164,8 @@ class IndexedOptionArray(IndexedOptionMeta[Content], Content):
                     out.length,
                 )
             )
+            if numnull is not unknown_length and numnull == 0:
+                nextoutindex = nextoutindex[:-1]
 
             return ak.contents.IndexedOptionArray.simplified(
                 nextoutindex, out, parameters=self._parameters
