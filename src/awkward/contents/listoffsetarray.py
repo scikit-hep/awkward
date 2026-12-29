@@ -1220,6 +1220,20 @@ class ListOffsetArray(ListOffsetMeta[Content], Content):
         keepdims,
         behavior,
     ):
+        if self.parameter("__array__") in (
+            "string",
+            "bytestring",
+        ) and reducer.name not in (
+            "count",
+            "count_nonzero",
+            "any",
+            "all",
+        ):
+            raise TypeError(
+                f"cannot use reducer {reducer.name!r} with string or bytestring values; "
+                "use ak.without_parameters to reduce the encoded bytes explicitly"
+            )
+
         nplike = self._backend.nplike
 
         if self._offsets.dtype != np.dtype(np.int64) or (

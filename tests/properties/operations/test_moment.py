@@ -164,9 +164,8 @@ def _should_not_raise(form: ak.forms.Form, kwargs: Kwargs) -> bool:
       `True`, whatever the axis.
     - On an accepted form: `axis=None` (reduce everything) always
       succeeds, and an integer axis is `True` when it resolves to
-      `0 <= axis < depth`. No level type is excluded: a string is a
-      reducible leaf — `ak.moment` runs over its characters, and
-      `minmax_depth` counts it as one level.
+      `0 <= axis < depth`. Strings and bytestrings are refused by
+      `_reducible`; their encoded characters are not numeric input.
     """
     if not _reducible(form):
         return False
@@ -235,6 +234,8 @@ def _reducible(form: ak.forms.Form) -> bool:
     """
     node = form
     while True:
+        if node.parameter("__array__") in ("string", "bytestring"):
+            return False
         if node.is_record or node.is_union:
             return False
         if node.is_numpy:
