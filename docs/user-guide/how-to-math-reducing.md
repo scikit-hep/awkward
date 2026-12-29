@@ -257,3 +257,42 @@ tags: [raises-exception]
 ---
 ak.sum(ak.Array([{"x": 1.1, "y": [1]}, {"x": 2.2, "y": [1, 2]}]), axis=-1)
 ```
+
+## Strings and encoded bytes
+
+Numeric and statistical reductions do not interpret strings as numbers. Applying
+{func}`ak.sum`, {func}`ak.prod`, {func}`ak.min`, {func}`ak.max`,
+{func}`ak.argmin`, {func}`ak.argmax`, {func}`ak.mean`, {func}`ak.var`,
+{func}`ak.std`, or {func}`ak.ptp` to string or bytestring values raises a
+`TypeError`. The same restriction applies to their NaN-aware variants and NumPy
+reduction calls on Awkward Arrays. It also applies to empty arrays whose type
+is string or bytestring.
+
+This changes earlier behavior, which reduced the encoded bytes at corresponding
+positions and returned numeric results. Strings retain their contiguous UTF-8
+buffers and offsets; the restriction concerns the meaning of the reduction.
+Use {func}`ak.sort` to order whole strings and {func}`ak.str.join` to concatenate
+them explicitly. The existing behavior of {func}`ak.count`,
+{func}`ak.count_nonzero`, {func}`ak.any`, and {func}`ak.all` is unchanged.
+
+To operate on the encoded bytes numerically, explicitly remove the string
+parameters. This shares the original UTF-8 data buffer:
+
+```{code-cell} ipython3
+strings = ak.Array(["abc", "d"])
+encoded_bytes = ak.without_parameters(strings)
+encoded_bytes
+```
+
+These are now ordinary lists of `uint8` values. As with other numeric lists,
+`axis=-1` reduces within each list and `axis=0` reduces corresponding positions:
+
+```{code-cell} ipython3
+ak.sum(encoded_bytes, axis=-1)
+```
+
+```{code-cell} ipython3
+ak.sum(encoded_bytes, axis=0)
+```
+
+For UTF-8 strings, these are sums of encoded bytes, not Unicode character values.

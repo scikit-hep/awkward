@@ -1005,6 +1005,20 @@ class RegularArray(RegularMeta[Content], Content):
         keepdims,
         behavior,
     ):
+        if self.parameter("__array__") in (
+            "string",
+            "bytestring",
+        ) and reducer.name not in (
+            "count",
+            "count_nonzero",
+            "any",
+            "all",
+        ):
+            raise TypeError(
+                f"cannot use reducer {reducer.name!r} with string or bytestring values; "
+                "use ak.without_parameters to reduce the encoded bytes explicitly"
+            )
+
         nplike = self._backend.nplike
         branch, depth = self.branch_depth
         nextlen = self.length * self._size

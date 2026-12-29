@@ -262,9 +262,9 @@ def reduce(
         else:
             (layout,) = parts
 
-        # Strings and bytestrings are not flattened by `remove_structure`; the
-        # reduction passes through their lists and has one output per character
-        # position, which the axis=None specializations do not support.
+        # Strings and bytestrings are not flattened by `remove_structure`.
+        # Their layout nodes reject numeric reducers and preserve the existing
+        # byte-position count/truth reductions, so do not use scalar specializations.
         inner = layout
         while inner.is_option or inner.is_indexed:
             inner = inner.content
