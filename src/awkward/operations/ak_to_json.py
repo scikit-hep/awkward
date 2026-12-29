@@ -275,6 +275,8 @@ def _dumps(jsondata, indent, separators, convert_other):
         default=convert_other,
         sort_keys=False,
     )
+    if out.isascii() and "\x7f" not in out:
+        return out
     return _non_ascii.sub(_escape_non_ascii, out)
 
 
