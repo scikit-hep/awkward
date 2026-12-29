@@ -107,13 +107,16 @@ static thread_local int builder_fromiter_depth = 0;
 static const int builder_fromiter_max_depth = 1000;
 
 struct builder_fromiter_depth_guard {
-  builder_fromiter_depth_guard() {
+  static void check() {
     if (builder_fromiter_depth >= std::min(Py_GetRecursionLimit(), builder_fromiter_max_depth)) {
       PyErr_SetString(PyExc_RecursionError, (
         std::string("maximum recursion depth exceeded in ak.from_iter")
         + FILENAME(__LINE__)).c_str());
       throw py::error_already_set();
     }
+  }
+  builder_fromiter_depth_guard() {
+    check();
     builder_fromiter_depth++;
   }
   ~builder_fromiter_depth_guard() {
@@ -121,9 +124,8 @@ struct builder_fromiter_depth_guard {
   }
 };
 
-void
-builder_fromiter(ak::ArrayBuilder& self, const py::handle& obj) {
-  builder_fromiter_depth_guard guard;
+static bool
+builder_fromiter_scalar(ak::ArrayBuilder& self, const py::handle& obj) {
   if (obj.is(py::none())) {
     self.null();
   }
@@ -145,7 +147,55 @@ builder_fromiter(ak::ArrayBuilder& self, const py::handle& obj) {
   else if (py::isinstance<py::str>(obj)) {
     self.string(obj.cast<std::string>());
   }
-  else if (py::isinstance<py::tuple>(obj)) {
+  else {
+    return false;
+  }
+  return true;
+}
+
+// The GIL keeps exact-list contents stable across the eligibility scan and
+// conversion. Free-threaded builds retain the iterator path.
+#ifndef Py_GIL_DISABLED
+// Exact terminal scalars cannot invoke Python conversion or iteration hooks.
+// Their child depth is constant, so check the limit once.
+static bool
+builder_fromiter_scalar_list(ak::ArrayBuilder& self, const py::handle& obj) {
+  if (!PyList_CheckExact(obj.ptr())) {
+    return false;
+  }
+  const Py_ssize_t length = PyList_GET_SIZE(obj.ptr());
+  for (Py_ssize_t i = 0; i < length; i++) {
+    PyObject* value = PyList_GET_ITEM(obj.ptr(), i);
+    if (!(value == Py_None || PyBool_Check(value) || PyLong_CheckExact(value)
+          || PyFloat_CheckExact(value) || PyComplex_CheckExact(value)
+          || PyBytes_CheckExact(value) || PyUnicode_CheckExact(value))) {
+      return false;
+    }
+  }
+  self.beginlist();
+  if (length != 0) {
+    builder_fromiter_depth_guard::check();
+  }
+  for (Py_ssize_t i = 0; i < length; i++) {
+    builder_fromiter_scalar(self, py::handle(PyList_GET_ITEM(obj.ptr(), i)));
+  }
+  self.endlist();
+  return true;
+}
+#endif
+
+void
+builder_fromiter(ak::ArrayBuilder& self, const py::handle& obj) {
+  builder_fromiter_depth_guard guard;
+  if (builder_fromiter_scalar(self, obj)) {
+    return;
+  }
+#ifndef Py_GIL_DISABLED
+  if (builder_fromiter_scalar_list(self, obj)) {
+    return;
+  }
+#endif
+  if (py::isinstance<py::tuple>(obj)) {
     py::tuple tup = obj.cast<py::tuple>();
     self.begintuple(tup.size());
     for (size_t i = 0;  i < tup.size();  i++) {
