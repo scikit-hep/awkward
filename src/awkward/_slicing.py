@@ -13,7 +13,12 @@ from awkward._nplikes.jax import Jax
 from awkward._nplikes.numpy_like import NumpyMetadata
 from awkward._nplikes.shape import unknown_length
 from awkward._nplikes.typetracer import is_unknown_scalar
-from awkward._regularize import is_array_like, is_integer_like, is_sized_iterable
+from awkward._regularize import (
+    is_array_like,
+    is_integer,
+    is_integer_like,
+    is_sized_iterable,
+)
 from awkward._typing import TYPE_CHECKING, Sequence, TypeAlias, TypeVar
 
 if TYPE_CHECKING:
@@ -24,6 +29,10 @@ np = NumpyMetadata.instance()
 
 
 SliceItem: TypeAlias = "int | slice | str | Ellipsis | ArrayLike | Content | None"
+
+
+def _clip(x, limit):
+    return max(-limit, min(x, limit)) if is_integer(x) else x
 
 
 def normalize_slice(slice_: slice, *, nplike: NumpyLike) -> slice:
@@ -53,7 +62,13 @@ def normalize_slice(slice_: slice, *, nplike: NumpyLike) -> slice:
                 raise ValueError("slice step cannot be zero")
 
     if nplike.known_data:
-        return slice_
+        # kernels take 64-bit integers, of which the largest one means None, and add
+        # the step to positions
+        return slice(
+            _clip(start, ak._util.kMaxInt64),
+            _clip(stop, ak._util.kMaxInt64),
+            _clip(step, ak._util.kMaxInt64 // 2),
+        )
     # Unknown lengths mean that the slice index is unknown
     else:
         start = nplike.shape_item_as_index(start) if start is unknown_length else start
