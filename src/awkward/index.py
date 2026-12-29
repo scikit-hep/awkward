@@ -72,7 +72,7 @@ class Index:
             raise TypeError("Index data must be one-dimensional")
 
         dtype = self._data.dtype
-        if dtype.num == _longlong_num:
+        if dtype.num == _longlong_num and dtype.isnative:
             assert np.dtype(np.longlong).itemsize == 8, (
                 "longlong is always 64-bit, right?"
             )
