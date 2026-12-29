@@ -22,7 +22,7 @@ def test_concatenate():
 
 def test_out():
     array = VirtualNDArray(
-        Numpy.instance(), (3,), np.dtype(np.int64), lambda: np.arange(3)
+        Numpy.instance(), (3,), np.dtype(np.float64), lambda: np.arange(3.0)
     )
     array += 1
     assert array.tolist() == [1, 2, 3]
