@@ -416,7 +416,12 @@ class VirtualNDArray(NDArrayOperatorsMixin, MaterializableArray):
 
     @property
     def __array_interface__(self) -> dict[str, Any]:
-        return self.materialize().__array_interface__  # type: ignore[attr-defined]
+        array = self.materialize()
+        if self.is_materialized:
+            return array.__array_interface__  # type: ignore[attr-defined]
+        # nothing else keeps the array alive, so pass it on instead of its pointer
+        array = self._nplike.ascontiguousarray(array)
+        return {**array.__array_interface__, "data": array.view(np.uint8)}  # type: ignore[attr-defined]
 
     @property
     def __cuda_array_interface__(self) -> dict[str, Any]:
