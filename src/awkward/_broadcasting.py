@@ -380,8 +380,13 @@ def _validate_regular_shapes(inputs, options):
             for key in ("__array__", "__list__", "__record__")
         ):
             return
-        # Resolving a virtual buffer's unknown shape can materialize data.
-        if isinstance(layout.data, VirtualNDArray) and not layout.data.is_materialized:
+        # Resolving a virtual buffer's unknown shape can materialize data, but a
+        # one-dimensional buffer has no inner shape to resolve.
+        if (
+            isinstance(layout.data, VirtualNDArray)
+            and not layout.data.is_materialized
+            and layout.data.ndim > 1
+        ):
             return
         shape.extend(layout.inner_shape)
         shapes.append(shape)

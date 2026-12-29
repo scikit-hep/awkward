@@ -105,9 +105,25 @@ def test_preflight_does_not_materialize_virtual_buffers():
     def forbidden():
         raise AssertionError("shape validation must not materialize data")
 
+    # Reading the inner shape of this buffer would call its generator.
     buffer = VirtualNDArray(
-        Numpy.instance(), (unknown_length,), np.dtype(np.float64), forbidden
+        Numpy.instance(), (unknown_length, 3), np.dtype(np.float64), forbidden
     )
     content = ak.contents.NumpyArray(buffer)
-    _validate_regular_shapes([content, ak.to_layout(np.ones(3))], {})
+    _validate_regular_shapes([content, ak.to_layout(np.ones((3, 2)))], {})
     assert not buffer.is_materialized
+
+
+def test_virtual_regular_shapes_fail_before_expansion(monkeypatch):
+    def forbidden(*args, **kwargs):
+        raise AssertionError("shape mismatch must be checked without data or expansion")
+
+    form, length, buffers = ak.to_buffers(
+        ak.from_numpy(np.ones((10, 3)), regulararray=True)
+    )
+    array = ak.from_buffers(form, length, dict.fromkeys(buffers, forbidden))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Numpy, "repeat", forbidden)
+        with pytest.raises(ValueError, match="cannot broadcast RegularArray"):
+            array * np.ones(10)
