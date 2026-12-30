@@ -192,7 +192,11 @@ def _impl(x, y, weight, axis, keepdims, mask_identity, highlevel, behavior, attr
                 behavior=None,
                 attrs=None,
             )
-            out = sumwxy / sumw
+            # axis=None with mask_identity=True and no (x, y) pairs: sum is None
+            out = None if sumwxy is None else sumwxy / sumw
+        elif axis is None and not keepdims:
+            # axis=None with mask_identity=True and no x or y values
+            out = None
         else:
             xp = promote_integral_to_float64(x)
             yp = promote_integral_to_float64(y)

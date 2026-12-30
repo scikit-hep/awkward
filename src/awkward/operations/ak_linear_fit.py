@@ -164,6 +164,9 @@ def _impl(x, y, weight, axis, keepdims, mask_identity, highlevel, behavior, attr
             sumwy = _sum(yp * weight)
             sumwxx = _sum(xp * xp * weight)
             sumwxy = _sum(xp * yp * weight)
+        if sumwxy is None:
+            # axis=None with mask_identity=True and no (x, y) pairs: sums are None
+            return None
         delta = (sumw * sumwxx) - (sumwx * sumwx)
         intercept = ((sumwxx * sumwy) - (sumwx * sumwxy)) / delta
         slope = ((sumw * sumwxy) - (sumwx * sumwy)) / delta
