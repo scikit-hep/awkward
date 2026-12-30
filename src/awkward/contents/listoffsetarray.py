@@ -1528,6 +1528,10 @@ class ListOffsetArray(ListOffsetMeta[Content], Content):
         if posaxis is not None and posaxis + 1 == depth:
             return self._pad_none_axis0(target, clip)
         if posaxis is not None and posaxis + 1 == depth + 1:
+            if self.parameter("__array__") in ("string", "bytestring"):
+                raise AxisError(
+                    f"axis={axis} exceeds the depth of this array ({depth})"
+                )
             if not clip:
                 # The canonical length kernel requires matching input/output
                 # offset types. Padding produces int64 offsets, so widen the

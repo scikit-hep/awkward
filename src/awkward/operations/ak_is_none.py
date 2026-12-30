@@ -77,7 +77,13 @@ def _impl(array, axis, highlevel, behavior, attrs):
     def action(layout, depth, backend, lateral_context, **kwargs):
         posaxis = maybe_posaxis(layout, axis, depth)
 
-        if posaxis is not None and posaxis + 1 == depth:
+        if posaxis == depth and layout.parameter("__array__") in (
+            "string",
+            "bytestring",
+        ):
+            raise AxisError(f"axis={axis} exceeds the depth of this array ({depth})")
+
+        elif posaxis is not None and posaxis + 1 == depth:
             if layout.is_union or layout.is_record:
                 return None
 

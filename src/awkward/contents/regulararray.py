@@ -36,6 +36,7 @@ from awkward.contents.content import (
     RemoveStructureOptions,
     ToArrowOptions,
 )
+from awkward.errors import AxisError
 from awkward.forms.form import Form, FormKeyPathT
 from awkward.forms.regularform import RegularForm
 from awkward.index import Index
@@ -1169,6 +1170,10 @@ class RegularArray(RegularMeta[Content], Content):
             return self._pad_none_axis0(target, clip)
 
         elif posaxis is not None and posaxis + 1 == depth + 1:
+            if self.parameter("__array__") in ("string", "bytestring"):
+                raise AxisError(
+                    f"axis={axis} exceeds the depth of this array ({depth})"
+                )
             if not clip:
                 if target < self._size:
                     return self
