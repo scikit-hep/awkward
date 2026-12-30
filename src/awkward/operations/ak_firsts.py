@@ -99,6 +99,11 @@ def _impl(array, axis, highlevel, behavior, attrs):
         else:
             out = layout[slicer[[1]]][0]
 
+        # a string or bytestring is returned as str or bytes, as array[0] does
+        out = ak.highlevel.prepare_layout(out)
+        if isinstance(out, (str, bytes)):
+            return out
+
     else:
 
         def action(layout, depth, backend, **kwargs):
