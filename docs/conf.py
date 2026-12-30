@@ -170,6 +170,10 @@ if report_analytics:
 
 # Don't show version for offline builds by default
 if show_version_switcher:
+    if version_match == "main":
+        # The theme otherwise treats main as stable when the release numbers match.
+        release = f"{release} (development)"
+    html_theme_options["show_version_warning_banner"] = True
     html_theme_options["switcher"] = {
         "json_url": "https://awkward-array.org/doc/switcher.json",
         "version_match": version_match,

@@ -1,14 +1,15 @@
 [
     {
-        "name": "stable",
+        "version": "stable",
         "url": "https://awkward-array.org/doc/stable/"
     },
     {
-        "name": "main",
+        "version": "main",
         "url": "https://awkward-array.org/doc/main/"
     },
     {
         "version": "2.16",
+        "preferred": true,
         "url": "https://awkward-array.org/doc/2.16/"
     },
     {

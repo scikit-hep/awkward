@@ -415,8 +415,16 @@ jobs:
             echo "path=/doc/$version/" >> $GITHUB_OUTPUT
             exit 0
           fi
+          # The release tag can predate the new switcher entry. Only promote
+          # this version once its numbered docs are available.
+          jq --arg version "$version" --arg url "$PRODUCTION_URL/doc/$version/" '
+            if any(.[]; .version == $version) then .
+            else map(if .preferred then {version: $version, url: $url}, . else . end)
+            end
+            | map(if .version == $version then .preferred = true else del(.preferred) end)
+          ' docs/switcher.json > "$RUNNER_TEMP/switcher.json"
           rclone copyto --checksum \
-            docs/switcher.json "r2:${S3_BUCKET}/doc/switcher.json"
+            "$RUNNER_TEMP/switcher.json" "r2:${S3_BUCKET}/doc/switcher.json"
           rclone sync --checksum --transfers 16 \
             built-docs/ "r2:${S3_BUCKET}/doc/stable/"
           echo "path=/doc/stable/" >> $GITHUB_OUTPUT
