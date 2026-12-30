@@ -128,6 +128,7 @@ def test_zero_width_regular_segments():
 def test_regular_numeric_caller_supplies_exact_size(monkeypatch):
     import awkward as ak
     import awkward._connect.cuda._segment_hint as hints
+    from awkward._backends.cupy import CupyBackend
     from awkward._backends.numpy import NumpyBackend
 
     calls = []
@@ -137,8 +138,8 @@ def test_regular_numeric_caller_supplies_exact_size(monkeypatch):
         return nullcontext()
 
     # Exercise the caller with real layout traversal and CPU kernels. Only
-    # select its CUDA hint branch; no GPU execution is claimed by this test.
-    monkeypatch.setattr(NumpyBackend, "name", "cuda")
+    # select its CUDA execution hook; no GPU execution is claimed here.
+    monkeypatch.setattr(NumpyBackend, "reduce_regular", CupyBackend.reduce_regular)
     monkeypatch.setattr(hints, "regular_segment_size", capture)
     array = ak.Array(ak.contents.RegularArray(ak.contents.NumpyArray(np.arange(6)), 2))
     assert ak.sum(array, axis=-1).to_list() == [1, 5, 9]

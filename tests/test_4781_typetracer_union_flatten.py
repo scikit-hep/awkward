@@ -7,6 +7,8 @@ import awkward as ak
 from awkward._nplikes.cupy import Cupy
 from awkward._nplikes.shape import unknown_length
 
+pytestmark = pytest.mark.thread_unsafe
+
 
 def union_layout(kind="lists"):
     if kind == "nested":

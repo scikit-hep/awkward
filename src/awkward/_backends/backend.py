@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 from abc import ABC, abstractmethod
 
 import awkward as ak
@@ -23,6 +24,7 @@ KernelType: TypeAlias = "Callable[..., KernelError | None]"
 
 class Backend(PublicSingleton, ABC, metaclass=NominalMeta):
     name: str
+    supports_fused_centered_sumofsquares: bool = False
 
     def __init__(self):
         self._kernels: dict[KernelKeyType, KernelType] = {}
@@ -66,6 +68,120 @@ class Backend(PublicSingleton, ABC, metaclass=NominalMeta):
             where[negative] += cast(int, length)
 
         return where, bool(self.nplike.any(where >= length))
+
+    def simplify_index(self, result, index, inner):
+        """Compose indices, preserving this backend's validation boundary."""
+        self.maybe_kernel_error(
+            self[
+                "awkward_IndexedArray_simplify",
+                result.dtype.type,
+                index.dtype.type,
+                inner.dtype.type,
+            ](result.data, index.data, index.length, inner.data, inner.length)
+        )
+        return result
+
+    def regularize_list_offsets(self, offsets, content):
+        """Validate regular offsets and return the trimmed content and width."""
+        start, stop = (
+            offsets[0],
+            offsets[self.nplike.shape_item_as_index(offsets.length - 1)],
+        )
+        content = content._getitem_range(start, stop)
+        size = ak.index.Index64.empty(1, self.nplike)
+        assert size.nplike is self.nplike and offsets.nplike is self.nplike
+        self.maybe_kernel_error(
+            self[
+                "awkward_ListOffsetArray_toRegularArray",
+                size.dtype.type,
+                offsets.dtype.type,
+            ](size.data, offsets.data, offsets.length)
+        )
+        return content, self.nplike.index_as_shape_item(size[0])
+
+    def drop_none_offsets(self, result, offsets, none_indexes):
+        """Rebuild list offsets after dropping missing content."""
+        self.maybe_kernel_error(
+            self[
+                "awkward_ListOffsetArray_drop_none_indexes",
+                result.dtype.type,
+                none_indexes.dtype.type,
+                offsets.dtype.type,
+            ](
+                result.data,
+                none_indexes.data,
+                offsets.data,
+                offsets.length,
+                none_indexes.length,
+            )
+        )
+        return result
+
+    def reduce_regular(
+        self,
+        content,
+        reducer,
+        negaxis,
+        starts,
+        shifts,
+        offsets,
+        outlength,
+        mask,
+        keepdims,
+        behavior,
+        *,
+        size,
+    ):
+        """Reduce regular segments; backends may exploit their exact width."""
+        return content._reduce_next(
+            reducer,
+            negaxis,
+            starts,
+            shifts,
+            offsets,
+            outlength,
+            mask,
+            keepdims,
+            behavior,
+        )
+
+    def prepare_union_offsets(self, offsetsraws):
+        """Adapt a live pointer table to the kernel calling convention."""
+        return offsetsraws.ctypes.data_as(
+            ctypes.POINTER(ctypes.POINTER(ctypes.c_int64))
+        )
+
+    def nonzero_list(self, mask_data, offsets, length):
+        """Translate each list's boolean mask to local integer indices."""
+        nplike = self.nplike
+        # bool and int8 have equal width, so the contiguous buffer is viewed.
+        mask_data = nplike.ascontiguousarray(mask_data).view(np.int8)
+        nextoffsets = ak.index.Index64.empty(offsets.length, nplike)
+        carrylength = nplike.index_as_shape_item(nplike.count_nonzero(mask_data))
+        nextcarry = ak.index.Index64.empty(carrylength, nplike)
+        self.maybe_kernel_error(
+            self[
+                "awkward_ListOffsetArray_getitem_boolmask",
+                nextoffsets.dtype.type,
+                nextcarry.dtype.type,
+                mask_data.dtype.type,
+                offsets.dtype.type,
+            ](
+                nextoffsets.data,
+                nextcarry.data,
+                mask_data,
+                offsets.data,
+                length,
+                carrylength,
+            )
+        )
+        return nextoffsets, nextcarry.data
+
+    def format_slice(self, slicer):
+        """Format an immediate indexing error according to backend constraints."""
+        from awkward._errors import SlicingErrorContext
+
+        return SlicingErrorContext.format_slice(slicer)
 
     def format_kernel_error(
         self,

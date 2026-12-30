@@ -176,25 +176,7 @@ class IndexedArray(IndexedMeta[Content], Content):
                 inner = content.to_IndexedOptionArray64().index
             result = ak.index.Index64.empty(index.length, nplike=backend.nplike)
 
-            if backend.name == "cuda":
-                from awkward._connect.cuda._index_guard import simplify_index
-
-                result = simplify_index(backend, result, index, inner)
-            else:
-                backend.maybe_kernel_error(
-                    backend[
-                        "awkward_IndexedArray_simplify",
-                        result.dtype.type,
-                        index.dtype.type,
-                        inner.dtype.type,
-                    ](
-                        result.data,
-                        index.data,
-                        index.length,
-                        inner.data,
-                        inner.length,
-                    )
-                )
+            result = backend.simplify_index(result, index, inner)
             if isinstance(content, ak.contents.IndexedArray):
                 return ak.contents.IndexedArray(
                     result,

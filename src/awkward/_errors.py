@@ -398,12 +398,12 @@ def index_error(subarray, slicer, details: str | None = None) -> IndexError:
     if details is not None:
         message = f": {details}"
 
-    # CUDA index buffers must not be formatted by reading device values while
-    # unwinding an immediate indexing error.
-    if getattr(getattr(subarray, "backend", None), "name", None) == "cuda":
-        formatted_slice = _cuda_argument(slicer)
-    else:
-        formatted_slice = SlicingErrorContext.format_slice(slicer)
+    backend = getattr(subarray, "backend", None)
+    formatted_slice = (
+        SlicingErrorContext.format_slice(slicer)
+        if backend is None
+        else backend.format_slice(slicer)
+    )
 
     # Note: returns an error for the caller to raise!
     return IndexError(

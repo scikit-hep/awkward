@@ -45,9 +45,13 @@ def test_index_error_formats_cuda_slice_as_metadata(monkeypatch, backend):
     from types import SimpleNamespace
 
     import awkward as ak
+    from awkward._backends.cupy import CupyBackend
     from awkward._errors import SlicingErrorContext, index_error
 
-    subarray = SimpleNamespace(length=4, backend=SimpleNamespace(name=backend))
+    execution_backend = (
+        NumpyBackend.instance() if backend == "cpu" else object.__new__(CupyBackend)
+    )
+    subarray = SimpleNamespace(length=4, backend=execution_backend)
     slicer = ak.index.Index64(np.array([0, 4], dtype=np.int64))
     original = SlicingErrorContext.format_slice
     calls = []
