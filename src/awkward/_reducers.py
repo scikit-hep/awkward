@@ -1029,6 +1029,8 @@ class Max(KernelReducer):
                 np.uint64,
             ):
                 return np.iinfo(dtype).min
+            elif dtype == np.bool_:
+                return False
             else:
                 return -np.inf
 
