@@ -17,6 +17,7 @@ numpy = Numpy.instance()
 @register_backend(Numpy)  # type: ignore[type-abstract]
 class NumpyBackend(Backend):
     name: Final[str] = "cpu"
+    supports_fused_centered_sumofsquares = True
 
     _numpy: Numpy
 

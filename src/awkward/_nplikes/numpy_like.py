@@ -272,6 +272,10 @@ class NumpyLike(PublicSingleton, Protocol[ArrayLikeT]):
     @abstractmethod
     def index_as_shape_item(self, x1: IndexType) -> ShapeItem: ...
 
+    def index_as_scalar(self, value):
+        """Preserve native scalars unless the backend requires extraction."""
+        return value
+
     @abstractmethod
     def derive_slice_for_length(
         self, slice_: slice, length: ShapeItem

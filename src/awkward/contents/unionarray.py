@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import copy
-import ctypes
 from collections.abc import Iterable, Mapping, MutableMapping, Sequence
 
 import awkward as ak
@@ -12,7 +11,6 @@ from awkward._backends.backend import Backend
 from awkward._layout import maybe_posaxis
 from awkward._meta.unionmeta import UnionMeta
 from awkward._nplikes.array_like import ArrayLike, maybe_materialize
-from awkward._nplikes.cupy import Cupy
 from awkward._nplikes.jax import Jax
 from awkward._nplikes.numpy import Numpy
 from awkward._nplikes.numpy_like import IndexType, NumpyMetadata
@@ -965,10 +963,33 @@ class UnionArray(UnionMeta[Content], Content):
                 offsets, flattened = self._contents[i]._offsets_and_flattened(
                     axis, depth
                 )
-                offsetsraws[i] = offsets.ptr
+                if self._backend.nplike.known_data:
+                    offsetsraws[i] = offsets.ptr
                 keep_offsets.append(offsets)
                 contents.append(flattened)
-                has_offsets = offsets.length != 0
+                has_offsets = offsets.length is unknown_length or offsets.length != 0
+
+            if has_offsets and not self._backend.nplike.known_data:
+                # The output length depends on tags, indices, and child offsets.
+                # Record those dependencies without constructing device/host pointers.
+                self._touch_data(recursive=False)
+                for offsets in keep_offsets:
+                    offsets._touch_data()
+                return (
+                    ak.index.Index64.empty(
+                        self._tags.length + 1, nplike=self._backend.nplike
+                    ),
+                    UnionArray(
+                        ak.index.Index8.empty(
+                            unknown_length, nplike=self._backend.nplike
+                        ),
+                        ak.index.Index64.empty(
+                            unknown_length, nplike=self._backend.nplike
+                        ),
+                        contents,
+                        parameters=self._parameters,
+                    ),
+                )
 
             if has_offsets:
                 total_length = ak.index.Index64.empty(1, nplike=self._backend.nplike)
@@ -977,40 +998,22 @@ class UnionArray(UnionMeta[Content], Content):
                     and self._tags.nplike is self._backend.nplike
                     and self._index.nplike is self._backend.nplike
                 )
-                if self._backend.nplike == Numpy.instance():
-                    self._backend.maybe_kernel_error(
-                        self._backend[
-                            "awkward_UnionArray_flatten_length",
-                            total_length.dtype.type,
-                            self._tags.dtype.type,
-                            self._index.dtype.type,
-                            np.int64,
-                        ](
-                            total_length.data,
-                            self._tags.data,
-                            self._index.data,
-                            self._tags.length,
-                            offsetsraws.ctypes.data_as(
-                                ctypes.POINTER(ctypes.POINTER(ctypes.c_int64))
-                            ),
-                        )
+                offsetsraws = self._backend.prepare_union_offsets(offsetsraws)
+                self._backend.maybe_kernel_error(
+                    self._backend[
+                        "awkward_UnionArray_flatten_length",
+                        total_length.dtype.type,
+                        self._tags.dtype.type,
+                        self._index.dtype.type,
+                        np.int64,
+                    ](
+                        total_length.data,
+                        self._tags.data,
+                        self._index.data,
+                        self._tags.length,
+                        offsetsraws,
                     )
-                elif self._backend.nplike == Cupy.instance():
-                    self._backend.maybe_kernel_error(
-                        self._backend[
-                            "awkward_UnionArray_flatten_length",
-                            total_length.dtype.type,
-                            self._tags.dtype.type,
-                            self._index.dtype.type,
-                            np.int64,
-                        ](
-                            total_length.data,
-                            self._tags.data,
-                            self._index.data,
-                            self._tags.length,
-                            offsetsraws,
-                        )
-                    )
+                )
 
                 totags = ak.index.Index8.empty(
                     total_length[0], nplike=self._backend.nplike
@@ -1029,48 +1032,25 @@ class UnionArray(UnionMeta[Content], Content):
                     and self._tags.nplike is self._backend.nplike
                     and self._index.nplike is self._backend.nplike
                 )
-                if self._backend.nplike == Numpy.instance():
-                    self._backend.maybe_kernel_error(
-                        self._backend[
-                            "awkward_UnionArray_flatten_combine",
-                            totags.dtype.type,
-                            toindex.dtype.type,
-                            tooffsets.dtype.type,
-                            self._tags.dtype.type,
-                            self._index.dtype.type,
-                            np.int64,
-                        ](
-                            totags.data,
-                            toindex.data,
-                            tooffsets.data,
-                            self._tags.data,
-                            self._index.data,
-                            self._tags.length,
-                            offsetsraws.ctypes.data_as(
-                                ctypes.POINTER(ctypes.POINTER(ctypes.c_int64))
-                            ),
-                        )
+                self._backend.maybe_kernel_error(
+                    self._backend[
+                        "awkward_UnionArray_flatten_combine",
+                        totags.dtype.type,
+                        toindex.dtype.type,
+                        tooffsets.dtype.type,
+                        self._tags.dtype.type,
+                        self._index.dtype.type,
+                        np.int64,
+                    ](
+                        totags.data,
+                        toindex.data,
+                        tooffsets.data,
+                        self._tags.data,
+                        self._index.data,
+                        self._tags.length,
+                        offsetsraws,
                     )
-                elif self._backend.nplike == Cupy.instance():
-                    self._backend.maybe_kernel_error(
-                        self._backend[
-                            "awkward_UnionArray_flatten_combine",
-                            totags.dtype.type,
-                            toindex.dtype.type,
-                            tooffsets.dtype.type,
-                            self._tags.dtype.type,
-                            self._index.dtype.type,
-                            np.int64,
-                        ](
-                            totags.data,
-                            toindex.data,
-                            tooffsets.data,
-                            self._tags.data,
-                            self._index.data,
-                            self._tags.length,
-                            offsetsraws,
-                        )
-                    )
+                )
                 return (
                     tooffsets,
                     UnionArray(

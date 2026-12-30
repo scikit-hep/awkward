@@ -19,6 +19,7 @@ numpy = Numpy.instance()
 @register_backend(Cupy)  # type: ignore[type-abstract]
 class CupyBackend(Backend):
     name: Final[str] = "cuda"
+    supports_fused_centered_sumofsquares = True
 
     _cupy: Cupy
 
@@ -36,6 +37,90 @@ class CupyBackend(Backend):
         from awkward._connect.cuda._regular_carry_validation import validate_carry
 
         return validate_carry(where, length, copied)
+
+    def simplify_index(self, result, index, inner):
+        from awkward._connect.cuda._index_guard import simplify_index
+
+        return simplify_index(self, result, index, inner)
+
+    def regularize_list_offsets(self, offsets, content):
+        from awkward._connect.cuda._listoffset_boundary import regular_shape
+
+        size, start, stop = regular_shape(self, offsets)
+        return content._getitem_range(start, stop), size
+
+    def drop_none_offsets(self, result, offsets, none_indexes):
+        from awkward._connect.cuda._listoffset_boundary import drop_none_offsets
+
+        return drop_none_offsets(self, result, offsets, none_indexes)
+
+    def reduce_regular(
+        self,
+        content,
+        reducer,
+        negaxis,
+        starts,
+        shifts,
+        offsets,
+        outlength,
+        mask,
+        keepdims,
+        behavior,
+        *,
+        size,
+    ):
+        from awkward._connect.cuda._segment_hint import regular_segment_size
+
+        if content.is_numpy and content.purelist_depth == 1:
+            with regular_segment_size(offsets.data, outlength, size):
+                return content._reduce_next(
+                    reducer,
+                    negaxis,
+                    starts,
+                    shifts,
+                    offsets,
+                    outlength,
+                    mask,
+                    keepdims,
+                    behavior,
+                )
+        return super().reduce_regular(
+            content,
+            reducer,
+            negaxis,
+            starts,
+            shifts,
+            offsets,
+            outlength,
+            mask,
+            keepdims,
+            behavior,
+            size=size,
+        )
+
+    def prepare_union_offsets(self, offsetsraws):
+        return offsetsraws
+
+    def nonzero_list(self, mask_data, offsets, length):
+        nplike = self.nplike
+        cumsum = nplike.empty(mask_data.shape[0] + 1, dtype=np.int64)
+        cumsum[0] = 0
+        nplike.cumsum(mask_data, maybe_out=cumsum[1:])
+        item_offsets = nplike.asarray(offsets.data)
+        nextoffsets_data = cumsum[item_offsets]
+        nextoffsets = ak.index.Index(nextoffsets_data)
+        (selected,) = nplike.nonzero(mask_data)
+        # repeat needs index-sized counts, including on 32-bit platforms.
+        counts = nplike.astype(
+            nextoffsets_data[1:] - nextoffsets_data[:-1], dtype=np.intp, copy=False
+        )
+        nextcontent = selected - nplike.repeat(item_offsets[:-1], counts)
+        return nextoffsets, nextcontent
+
+    def format_slice(self, slicer):
+        from awkward._errors import _cuda_argument
+
+        return _cuda_argument(slicer)
 
     def _new_kernel(self, index: KernelKeyType) -> CudaComputeKernel | NumpyKernel:
         from awkward._connect import cuda

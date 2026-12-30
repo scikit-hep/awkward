@@ -7,7 +7,6 @@ import copy
 import awkward as ak
 from awkward._nplikes import to_nplike
 from awkward._nplikes.array_like import ArrayLike, maybe_materialize
-from awkward._nplikes.cupy import Cupy
 from awkward._nplikes.dispatch import nplike_of_obj
 from awkward._nplikes.jax import Jax
 from awkward._nplikes.numpy import Numpy
@@ -248,10 +247,10 @@ class Index:
         if hasattr(out, "shape") and len(out.shape) != 0:
             # indexing never changes the dtype, so the concrete subclass is known
             return type(self)(out, metadata=self._metadata, nplike=self._nplike)
-        elif (Jax.is_own_array(out) or Cupy.is_own_array(out)) and len(out.shape) == 0:
+        elif Jax.is_own_array(out) and len(out.shape) == 0:
             return out.item()
         else:
-            return out
+            return self._nplike.index_as_scalar(out)
 
     def __setitem__(self, where, what):
         (data, where, what) = maybe_materialize(self._data, where, what)

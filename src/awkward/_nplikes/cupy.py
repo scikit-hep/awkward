@@ -50,6 +50,11 @@ class Cupy(ArrayModuleNumpyLike):
     def ndarray(self):
         return self._module.ndarray
 
+    def index_as_scalar(self, value):
+        if self.is_own_array(value) and len(value.shape) == 0:
+            return value.item()
+        return value
+
     def frombuffer(
         self, buffer, *, dtype: DTypeLike | None = None, count: ShapeItem = -1
     ) -> ArrayLike:

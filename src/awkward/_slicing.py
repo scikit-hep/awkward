@@ -7,7 +7,6 @@ import operator
 import awkward as ak
 from awkward._backends.backend import Backend
 from awkward._nplikes import to_nplike
-from awkward._nplikes.cupy import Cupy
 from awkward._nplikes.dispatch import nplike_of_obj
 from awkward._nplikes.jax import Jax
 from awkward._nplikes.numpy_like import NumpyMetadata
@@ -508,61 +507,12 @@ def _normalise_item_bool_to_int(item: Content, backend: Backend) -> Content:
         and np.issubdtype(item.content.dtype, np.bool_)
     ):
         if item_backend.nplike.known_data:
-            nplike = item_backend.nplike
             item = item.to_ListOffsetArray64(True)
             flat_mask = ak._do.flatten(item, axis=1)
             assert flat_mask.is_numpy
-            # on a GPU, array operations beat a kernel that has to size its output
-            # on the host first
-            if isinstance(nplike, Cupy):
-                mask_data = flat_mask.data
-
-                cumsum = nplike.empty(mask_data.shape[0] + 1, dtype=np.int64)
-                cumsum[0] = 0
-                nplike.cumsum(mask_data, maybe_out=cumsum[1:])
-
-                item_offsets = nplike.asarray(item.offsets.data)
-                nextoffsets_data = cumsum[item_offsets]
-                nextoffsets = ak.index.Index(nextoffsets_data)
-
-                # position of each selected element within its own list: its flat
-                # position minus the start of the list it belongs to
-                (selected,) = nplike.nonzero(mask_data)
-                # `repeat` needs counts it can cast to an index, which is 32-bit on
-                # 32-bit platforms
-                counts = nplike.astype(
-                    nextoffsets_data[1:] - nextoffsets_data[:-1],
-                    dtype=np.intp,
-                    copy=False,
-                )
-                nextcontent = selected - nplike.repeat(item_offsets[:-1], counts)
-
-            else:
-                # bool and int8 have the same width, so this is a view, not a copy
-                mask_data = nplike.ascontiguousarray(flat_mask.data).view(np.int8)
-                offsets = item.offsets
-                nextoffsets = ak.index.Index64.empty(offsets.length, nplike)
-                carrylength = nplike.index_as_shape_item(
-                    nplike.count_nonzero(mask_data)
-                )
-                nextcarry = ak.index.Index64.empty(carrylength, nplike)
-                item_backend.maybe_kernel_error(
-                    item_backend[
-                        "awkward_ListOffsetArray_getitem_boolmask",
-                        nextoffsets.dtype.type,
-                        nextcarry.dtype.type,
-                        mask_data.dtype.type,
-                        offsets.dtype.type,
-                    ](
-                        nextoffsets.data,
-                        nextcarry.data,
-                        mask_data,
-                        offsets.data,
-                        item.length,
-                        carrylength,
-                    )
-                )
-                nextcontent = nextcarry.data
+            nextoffsets, nextcontent = item_backend.nonzero_list(
+                flat_mask.data, item.offsets, item.length
+            )
 
         else:
             item._touch_data(recursive=False)
