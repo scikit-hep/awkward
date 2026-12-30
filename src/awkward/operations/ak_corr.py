@@ -214,7 +214,11 @@ def _impl(x, y, weight, axis, keepdims, mask_identity, highlevel, behavior, attr
                     behavior=ctx.behavior,
                     attrs=ctx.attrs,
                 )
-            out = sumwxy / ufuncs.sqrt(sumwxx * sumwyy)
+            # axis=None with mask_identity=True and no (x, y) pairs: sums are None
+            out = None if sumwxy is None else sumwxy / ufuncs.sqrt(sumwxx * sumwyy)
+        elif axis is None and not keepdims:
+            # axis=None with mask_identity=True and no x or y values
+            out = None
         else:
             if not keepdims:
                 xmean = ak.operations.ak_mean._impl(
