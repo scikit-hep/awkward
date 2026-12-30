@@ -126,8 +126,18 @@ def _numeric_leaf(obj, backend):
 def _impl3(condition, x, y, mergebool, highlevel, behavior, attrs):
     with HighLevelContext(behavior=behavior, attrs=attrs) as ctx:
         layouts = ensure_same_backend(
-            ctx.unwrap(x, allow_record=False, primitive_policy="pass-through"),
-            ctx.unwrap(y, allow_record=False, primitive_policy="pass-through"),
+            ctx.unwrap(
+                x,
+                allow_record=False,
+                primitive_policy="pass-through",
+                string_policy="promote",
+            ),
+            ctx.unwrap(
+                y,
+                allow_record=False,
+                primitive_policy="pass-through",
+                string_policy="promote",
+            ),
             ctx.unwrap(condition, allow_record=False, primitive_policy="error"),
         )
 
