@@ -32,7 +32,10 @@ SliceItem: TypeAlias = "int | slice | str | Ellipsis | ArrayLike | Content | Non
 
 
 def _clip(x, limit):
-    return max(-limit, min(x, limit)) if is_integer(x) else x
+    # most slice items are None, and `is_integer` is slow for them
+    if x is None or not is_integer(x):
+        return x
+    return max(-limit, min(x, limit))
 
 
 def normalize_slice(slice_: slice, *, nplike: NumpyLike) -> slice:
