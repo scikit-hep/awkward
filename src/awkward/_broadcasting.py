@@ -1249,8 +1249,12 @@ def _skip_shared_lists(inputs: Sequence) -> tuple[list, list] | None:
     while all(isinstance(x, ListOffsetArray) for x in contents):
         nplike = contents[0].backend.nplike
         offsets = contents[0].offsets
+        # each of these reads waits for the device on CUDA, so stop at the first one
+        # if that is enough
+        if offsets[0] != 0:
+            break
         stop = offsets[-1]
-        if offsets[0] != 0 or not all(
+        if not all(
             x.parameter("__list__") is None
             and x.parameter("__array__") is None
             and x.content.length == stop
