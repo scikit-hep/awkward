@@ -821,6 +821,17 @@ class ListOffsetArray(ListOffsetMeta[Content], Content):
         branch, depth = self.branch_depth
         nplike = self._backend.nplike
 
+        # Only the argsort kernel for the items of a NumpyArray takes 32-bit offsets.
+        if self._offsets.dtype != np.dtype(np.int64) and not (
+            (branch or negaxis != depth)
+            and shifts is None
+            and self._content.is_numpy
+            and not self._content.inner_shape
+        ):
+            return self.to_ListOffsetArray64(False)._argsort_next(
+                negaxis, starts, shifts, offsets, outlength, ascending, stable
+            )
+
         if (
             self.parameter("__array__") == "string"
             or self.parameter("__array__") == "bytestring"
@@ -869,11 +880,6 @@ class ListOffsetArray(ListOffsetMeta[Content], Content):
                 return ak.contents.NumpyArray(
                     nextcarry.data, parameters=None, backend=self._backend
                 )
-
-        if self._offsets.dtype != np.dtype(np.int64):
-            return self.to_ListOffsetArray64(False)._argsort_next(
-                negaxis, starts, shifts, offsets, outlength, ascending, stable
-            )
 
         if not branch and (negaxis == depth):
             if (
@@ -993,6 +999,11 @@ class ListOffsetArray(ListOffsetMeta[Content], Content):
 
         nplike = self._backend.nplike
 
+        if self._offsets.dtype != np.dtype(np.int64):
+            return self.to_ListOffsetArray64(False)._sort_next(
+                negaxis, starts, offsets, outlength, ascending, stable
+            )
+
         if (
             self.parameter("__array__") == "string"
             or self.parameter("__array__") == "bytestring"
@@ -1033,11 +1044,6 @@ class ListOffsetArray(ListOffsetMeta[Content], Content):
                     )
                 )
                 return self._carry(nextcarry, False)
-
-        if self._offsets.dtype != np.dtype(np.int64):
-            return self.to_ListOffsetArray64(False)._sort_next(
-                negaxis, starts, offsets, outlength, ascending, stable
-            )
 
         if not branch and (negaxis == depth):
             if (
