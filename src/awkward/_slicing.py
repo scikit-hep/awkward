@@ -97,6 +97,7 @@ def prepare_advanced_indexing(items, backend: Backend):
     # NumPy broadcasts the positions that a boolean array selects, not the array
     nplike = backend.nplike
     expanded = []
+    mask_lengths = []
     for item in items:
         if (
             nplike.is_own_array(item)
@@ -104,8 +105,10 @@ def prepare_advanced_indexing(items, backend: Backend):
             and item.ndim != 0
         ):
             expanded.extend(nplike.nonzero(item))
+            mask_lengths.extend(item.shape)
         else:
             expanded.append(item)
+            mask_lengths.append(None)
     items = expanded
 
     # First identify which items need to be broadcast
@@ -148,7 +151,9 @@ def prepare_advanced_indexing(items, backend: Backend):
 
     # And re-assemble the index with the broadcasted items
     prepared = []
-    for i_broadcast, item in zip(broadcastable_index, items, strict=True):
+    for i_broadcast, item, mask_length in zip(
+        broadcastable_index, items, mask_lengths, strict=True
+    ):
         # Non-broadcasted item
         if i_broadcast is None:
             prepared.append(item)
@@ -173,6 +178,10 @@ def prepare_advanced_indexing(items, backend: Backend):
                     repr(x).replace("\n", "\n    ")
                 )
             )
+
+        # The dimension that a boolean array slices has to have the same length
+        if mask_length is not None:
+            prepared[-1].metadata["mask_length"] = mask_length
 
     # Finally, ensure that we don't have an unsupported mode of NumPy indexing
     # We do this here, rather than above the broadcast, because unlike the

@@ -595,6 +595,12 @@ class NumpyArray(NumpyMeta, Content):
         if head is NO_HEAD:
             return self
 
+        # RegularArray compares the lengths of boolean arrays with its size
+        if any(
+            isinstance(x, Index) and "mask_length" in x.metadata for x in (head, *tail)
+        ):
+            return self.to_RegularArray()._getitem_next(head, tail, advanced)
+
         # Pass the raw buffers of any Index in the tail, not the Index itself:
         # indexing with an Index goes through __array_interface__ (see #2749).
         rawtail = tuple(x.data if isinstance(x, Index) else x for x in tail)

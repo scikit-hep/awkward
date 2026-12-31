@@ -296,6 +296,20 @@ class Content(Meta):
             message = self._backend.format_kernel_error(error)
             raise ak._errors.index_error(self, slicer, message)
 
+    def _maybe_mask_length_error(self, mask_length: ShapeItem | None, sizes, slicer):
+        nplike = self._backend.nplike
+        # an empty array selects nothing, whatever its type is
+        if mask_length is None or not nplike.known_data or mask_length == 0:
+            return
+        # `sizes` is one integer or an array
+        differs = sizes != mask_length
+        if differs if isinstance(differs, bool) else nplike.any(differs):
+            raise ak._errors.index_error(
+                self,
+                slicer,
+                f"boolean array of length {mask_length} does not have the length of the dimension that it slices",
+            )
+
     def __array_ufunc__(self, ufunc, method, *inputs, **kwargs):
         raise TypeError(
             "do not apply NumPy functions to low-level layouts (Content subclasses); put them in ak.highlevel.Array"

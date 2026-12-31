@@ -32,3 +32,15 @@ def test(where, regular):
 def test_typetracer():
     array = ak.to_backend(ak.Array([[1, 2, 3], [4, 5, 6]]), "typetracer")
     assert array[[0, 1], mask].ndim == 1
+
+
+@pytest.mark.parametrize("length", [1, 2, 4])
+def test_mask_of_wrong_length(length):
+    array = np.arange(6).reshape(2, 3)
+    mask = np.ones(length, dtype=np.bool_)
+    for x in (ak.Array(array), ak.to_regular(array), ak.Array(array.tolist())):
+        for where in ((0, mask), (np.array([0]), mask), (slice(None), mask)):
+            with pytest.raises(IndexError):
+                array[where]
+            with pytest.raises(IndexError):
+                x[where]
