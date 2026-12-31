@@ -416,10 +416,26 @@ class VirtualNDArray(NDArrayOperatorsMixin, MaterializableArray):
 
     @property
     def __array_interface__(self) -> dict[str, Any]:
-        return self.materialize().__array_interface__  # type: ignore[attr-defined]
+        array = self.materialize()
+        if self.is_materialized:
+            return array.__array_interface__  # type: ignore[attr-defined]
+        # nothing else keeps the array alive, so pass it on instead of its pointer
+        # (`ascontiguousarray` makes zero-dimensional arrays one-dimensional)
+        contiguous = self._nplike.ascontiguousarray(array)
+        return {
+            **contiguous.__array_interface__,  # type: ignore[attr-defined]
+            "shape": array.shape,
+            "data": contiguous.view(np.uint8),
+        }
 
     @property
     def __cuda_array_interface__(self) -> dict[str, Any]:
+        if not self.is_materialized and not self.__enable_caching__:
+            # The interface only has a pointer, and nothing else keeps the array alive.
+            # Without it, CuPy uses `__cupy_get_ndarray__`, which returns the array.
+            raise AttributeError(
+                "virtual arrays without caching have no __cuda_array_interface__"
+            )
         return self.materialize().__cuda_array_interface__  # type: ignore[attr-defined]
 
     def __dlpack_device__(self) -> tuple[int, int]:
