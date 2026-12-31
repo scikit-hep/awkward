@@ -364,9 +364,12 @@ def _normalise_item_nested(item: Content) -> Content:
         item,
         ak.contents.ListOffsetArray,
     ) and issubclass(item.offsets.dtype.type, np.int64):
+        # the lists may cover only a part of the content, e.g. after a range slice;
+        # jagged slicing descends into the whole content, so drop the rest
+        item = item.to_ListOffsetArray64(True)
         return ak.contents.ListOffsetArray(
             item.offsets,
-            _normalise_item_nested(item.content),
+            _normalise_item_nested(item.content[: item.offsets[-1]]),
             parameters=item.parameters,
         )
 
