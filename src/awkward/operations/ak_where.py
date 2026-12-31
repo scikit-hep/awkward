@@ -202,6 +202,7 @@ def _impl3(condition, x, y, mergebool, highlevel, behavior, attrs):
         lateral_context=lateral_context,
         numpy_to_regular=True,
         function_name="ak.where",
+        skip_shared_lists=True,
     )
     # Unify named axes propagated through the broadcast
     out_named_axis = reduce(

@@ -490,6 +490,7 @@ def array_ufunc(ufunc, method: str, inputs, kwargs: dict[str, Any]):
         lateral_context=lateral_context,
         allow_records=False,
         function_name=ufunc.__name__,
+        skip_shared_lists=True,
     )
 
     out_named_axis = functools.reduce(

@@ -259,6 +259,12 @@ def _impl(
         depth_context=depth_context,
         lateral_context=lateral_context,
         right_broadcast=right_broadcast,
+        # records are only made at the leaves, below any list the inputs share
+        skip_shared_lists=depth_limit is None
+        or all(
+            isinstance(x, ak.contents.Content) and x.minmax_depth[0] <= depth_limit
+            for x in layouts
+        ),
     )
     assert isinstance(out, tuple) and len(out) == 1
     out = out[0]

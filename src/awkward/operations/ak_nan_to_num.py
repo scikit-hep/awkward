@@ -167,6 +167,7 @@ def _impl(
             action,
             depth_context=depth_context,
             lateral_context=lateral_context,
+            skip_shared_lists=True,
         )
         assert isinstance(out, tuple) and len(out) == 1
 

@@ -139,6 +139,7 @@ def _impl(array, mask, valid_when, highlevel, behavior, attrs):
         lateral_context=lateral_context,
         numpy_to_regular=True,
         right_broadcast=False,
+        skip_shared_lists=True,
     )
     assert isinstance(out, tuple) and len(out) == 1
 
