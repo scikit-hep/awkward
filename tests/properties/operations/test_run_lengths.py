@@ -132,11 +132,11 @@ def _runs_countable(form: ak.forms.Form) -> bool:
 
     The form must be plain lists (without an `__array__` parameter)
     down to its last two levels. There, `ak.run_lengths` accepts an
-    optional indexed node, then either a string, an unknown type, or
-    a one-dimensional `NumpyArray` (the last level), or a list (the
-    second-to-last level) of strings, or of the same contents behind
-    an optional indexed node. Records, unions, and option nodes other
-    than `IndexedOptionArray` are rejected.
+    optional indexed or option node, then either a string, an unknown
+    type, or a one-dimensional `NumpyArray` (the last level), or a
+    list (the second-to-last level) of the same contents, also behind
+    an optional indexed or option node. Records and unions are
+    rejected.
     """
     node = form
     while True:
@@ -148,16 +148,14 @@ def _runs_countable(form: ak.forms.Form) -> bool:
         if not node.is_list or node.parameter("__array__") is not None:
             return False
         node = node.content
-    if node.is_indexed:
+    if node.is_indexed or node.is_option:
         node = node.content
     if depth == 2:
         if not node.is_list or node.parameter("__array__") is not None:
             return False
         node = node.content
-        if node.parameter("__array__") in ("string", "bytestring"):
-            return True
-        if node.is_indexed:
+        if node.is_indexed or node.is_option:
             node = node.content
-    elif node.parameter("__array__") in ("string", "bytestring"):
+    if node.parameter("__array__") in ("string", "bytestring"):
         return True
     return node.is_unknown or (node.is_numpy and len(node.inner_shape) == 0)
