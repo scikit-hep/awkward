@@ -62,6 +62,12 @@ def run_lengths(array, *, highlevel=True, behavior=None, attrs=None):
         >>> ak.run_lengths(array)
         <Array [[2], [1, 2], [1, 2]] type='3 * var * int64'>
 
+        Consecutive missing values (None) are a run, and missing lists stay missing.
+
+        >>> array = ak.Array([[1.1, 1.1, None, None, 1.1], None, [None, 2.2]])
+        >>> ak.run_lengths(array)
+        <Array [[2, 2, 1], None, [1, 1]] type='3 * option[var * int64]'>
+
         Note that this can be combined with #ak.argsort and #ak.unflatten to compute
         a "group by" operation:
 
@@ -104,7 +110,24 @@ def _impl(array, highlevel, behavior, attrs):
     with HighLevelContext(behavior=behavior, attrs=attrs) as ctx:
         layout = ctx.unwrap(array, allow_record=False, primitive_policy="error")
 
-    def lengths_of(data, offsets):
+    def split_missing(content):
+        # Return the content without its option-type, with arbitrary values in place
+        # of the missing ones, and an array that is True where they are missing
+        if not content.is_option:
+            return content, None
+
+        nplike = content.backend.nplike
+        content = content.to_IndexedOptionArray64()
+        index = content.index.data
+        missing = index < 0
+        if content.content.length is not unknown_length and content.content.length == 0:
+            return ak.contents.NumpyArray(
+                nplike.zeros(content.length, dtype=np.bool_)
+            ), missing
+        nextcarry = ak.index.Index64(nplike.maximum(index, 0))
+        return content.content._carry(nextcarry, False), missing
+
+    def lengths_of(data, offsets, missing):
         backend = layout.backend
 
         if backend.nplike.is_own_array(data):
@@ -116,6 +139,13 @@ def _impl(array, highlevel, behavior, attrs):
             return backend.nplike.empty(0, dtype=np.int64), offsets
         else:
             diffs = backend.nplike.asarray(data[1:] != data[:-1])
+            if missing is not None:
+                # Next to a missing value, only the missingness can differ
+                diffs = backend.nplike.where(
+                    backend.nplike.logical_or(missing[1:], missing[:-1]),
+                    missing[1:] != missing[:-1],
+                    diffs,
+                )
             # Do we have list boundaries to consider?
             if offsets is not None:
                 # When checking to see whether one element equals its following neighbour
@@ -161,6 +191,8 @@ def _impl(array, highlevel, behavior, attrs):
 
     def action(layout, **kwargs):
         if layout.branch_depth == (False, 1):
+            layout, missing = split_missing(layout)
+
             if layout.is_indexed:
                 layout = layout.project()
 
@@ -168,7 +200,7 @@ def _impl(array, highlevel, behavior, attrs):
                 layout.parameter("__array__") == "string"
                 or layout.parameter("__array__") == "bytestring"
             ):
-                nextcontent, _ = lengths_of(ak.highlevel.Array(layout), None)
+                nextcontent, _ = lengths_of(ak.highlevel.Array(layout), None, missing)
                 return ak.contents.NumpyArray(nextcontent)
 
             if layout.is_unknown:
@@ -176,49 +208,42 @@ def _impl(array, highlevel, behavior, attrs):
             elif not layout.is_numpy:
                 raise NotImplementedError("run_lengths on " + type(layout).__name__)
 
-            nextcontent, _ = lengths_of(layout.data, None)
+            nextcontent, _ = lengths_of(layout.data, None, missing)
             return ak.contents.NumpyArray(nextcontent)
 
         elif layout.branch_depth == (False, 2):
+            if layout.is_option:
+                # Descend to the lists, so that the missing ones are kept
+                return None
+
             if layout.is_indexed:
                 layout = layout.project()
 
             if not layout.is_list:
                 raise NotImplementedError("run_lengths on " + type(layout).__name__)
 
-            if (
-                layout.content.parameter("__array__") == "string"
-                or layout.content.parameter("__array__") == "bytestring"
-            ):
-                # We also want to trim the _upper_ bound of content,
-                # so we manually convert the list type to zero-based
-                listoffsetarray = layout.to_ListOffsetArray64(False)
-                content = listoffsetarray.content[
+            # We also want to trim the _upper_ bound of content,
+            # so we manually convert the list type to zero-based
+            listoffsetarray = layout.to_ListOffsetArray64(False)
+            content, missing = split_missing(
+                listoffsetarray.content[
                     listoffsetarray.offsets[0] : listoffsetarray.offsets[-1]
                 ]
-
-                if content.is_indexed:
-                    content = content.project()
-
-                offsets = listoffsetarray.offsets.data
-                nextcontent, nextoffsets = lengths_of(
-                    ak.highlevel.Array(content), offsets - offsets[0]
-                )
-                return ak.contents.ListOffsetArray(
-                    ak.index.Index64(nextoffsets), ak.contents.NumpyArray(nextcontent)
-                )
-
-            listoffsetarray = layout.to_ListOffsetArray64(False)
-            content = listoffsetarray.content[
-                listoffsetarray.offsets[0] : listoffsetarray.offsets[-1]
-            ]
+            )
 
             if content.is_indexed:
                 content = content.project()
 
-            if content.is_unknown:
-                content = content.to_NumpyArray(np.float64)
-            elif not content.is_numpy:
+            if (
+                content.parameter("__array__") == "string"
+                or content.parameter("__array__") == "bytestring"
+            ):
+                data = ak.highlevel.Array(content)
+            elif content.is_unknown:
+                data = content.to_NumpyArray(np.float64).data
+            elif content.is_numpy:
+                data = content.data
+            else:
                 raise NotImplementedError(
                     "run_lengths on "
                     + type(layout).__name__
@@ -227,7 +252,7 @@ def _impl(array, highlevel, behavior, attrs):
                 )
 
             offsets = listoffsetarray.offsets.data
-            nextcontent, nextoffsets = lengths_of(content.data, offsets - offsets[0])
+            nextcontent, nextoffsets = lengths_of(data, offsets - offsets[0], missing)
             return ak.contents.ListOffsetArray(
                 ak.index.Index64(nextoffsets), ak.contents.NumpyArray(nextcontent)
             )
