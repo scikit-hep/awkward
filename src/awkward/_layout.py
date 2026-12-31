@@ -422,6 +422,9 @@ def from_arraylib(
     else:
         mask = None
 
+    # `np.matrix` stays two-dimensional when it is reshaped
+    array = nplike.asarray(array)
+
     if not recordarray or array.dtype.names is None:
         layout = _from_arraylib_layout(array, mask, nplike, regulararray)
 
