@@ -24,3 +24,16 @@ def test(step):
     other = np.zeros(1000, dtype=expected.dtype)
     assert result.tolist() == expected.tolist()
     assert not np.shares_memory(result, other)
+
+
+def test_zero_dimensional():
+    array = VirtualNDArray(
+        Numpy.instance(),
+        (),
+        np.dtype(np.int64),
+        lambda: np.array(5, dtype=np.int64),
+        __enable_caching__=False,
+    )
+    result = np.asarray(array)
+    assert result.shape == ()
+    assert result == 5
