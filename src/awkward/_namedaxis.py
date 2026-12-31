@@ -680,13 +680,14 @@ class NamedAxesWithDims:
         if unwrap_kwargs is not None:
             _unwrap_kwargs.update(unwrap_kwargs)
 
-        _named_axes = []
-        _ndims = []
-        for array in arrays:
-            with HighLevelContext() as ctx:
-                layout = ctx.unwrap(array, **_unwrap_kwargs)
-            _named_axes.append(_get_named_axis(array))
-            _ndims.append(getattr(layout, "minmax_depth", (None, None))[1])
+        _named_axes = [_get_named_axis(array) for array in arrays]
+        _ndims = [None] * len(arrays)
+        # the dimensions are only used to move named axes
+        if any(_named_axes):
+            for i, array in enumerate(arrays):
+                with HighLevelContext() as ctx:
+                    layout = ctx.unwrap(array, **_unwrap_kwargs)
+                _ndims[i] = getattr(layout, "minmax_depth", (None, None))[1]
 
         # depth and lateral contexts must not share storage: apply_step mutates
         # each independently, so each needs its own copies of the lists

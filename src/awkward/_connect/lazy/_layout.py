@@ -178,7 +178,7 @@ def empty_like(array, kind="empty"):
             )
         elif isinstance(content, ak.contents.ListOffsetArray):
             # Copy offsets to avoid sharing buffers between arrays
-            offsets_array = xp.asarray(content.offsets).copy()
+            offsets_array = xp.asarray(content.offsets.data).copy()
             new_offsets = _wrap_index_like(content.offsets, offsets_array)
 
             return ak.contents.ListOffsetArray(
@@ -188,8 +188,8 @@ def empty_like(array, kind="empty"):
             )
         elif isinstance(content, ak.contents.ListArray):
             # Copy starts/stops to avoid sharing buffers
-            starts_array = xp.asarray(content.starts).copy()
-            stops_array = xp.asarray(content.stops).copy()
+            starts_array = xp.asarray(content.starts.data).copy()
+            stops_array = xp.asarray(content.stops.data).copy()
             new_starts = _wrap_index_like(content.starts, starts_array)
             new_stops = _wrap_index_like(content.stops, stops_array)
 
@@ -209,7 +209,7 @@ def empty_like(array, kind="empty"):
             )
         elif isinstance(content, ak.contents.IndexedArray):
             # Copy index to avoid sharing buffers
-            index_array = xp.asarray(content.index).copy()
+            index_array = xp.asarray(content.index.data).copy()
             new_index = _wrap_index_like(content.index, index_array)
 
             return ak.contents.IndexedArray(
@@ -219,7 +219,7 @@ def empty_like(array, kind="empty"):
             )
         elif isinstance(content, ak.contents.IndexedOptionArray):
             # Copy index to avoid sharing buffers
-            index_array = xp.asarray(content.index).copy()
+            index_array = xp.asarray(content.index.data).copy()
             new_index = _wrap_index_like(content.index, index_array)
 
             return ak.contents.IndexedOptionArray(

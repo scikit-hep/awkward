@@ -2,27 +2,24 @@
 
 """The type-string grammar and predicates for its test modules.
 
-The grammar is `studies/type-parser-2/awkward_datashape_grammar.g`,
-the source of `awkward/types/_awkward_datashape_parser.py`.
+The grammar is `awkward/types/_awkward_datashape_grammar.g`, the
+source of `awkward/types/_awkward_datashape_parser.py`.
 
 A predicate for a cause in reading a string takes the parse tree from
 `GRAMMAR`. A predicate for a cause in printing or comparing a type
 takes the type that `ak.types.from_datashape` returns.
 """
 
-import math
 import re
 from collections.abc import Iterator
-from pathlib import Path
+from importlib.resources import files
 
 import lark
 
 import awkward as ak
 from awkward.types.numpytype import is_primitive
 
-GRAMMAR_PATH = (
-    Path(__file__).parents[3] / "studies/type-parser-2/awkward_datashape_grammar.g"
-)
+GRAMMAR_PATH = files("awkward.types") / "_awkward_datashape_grammar.g"
 
 # Without placeholders, an empty `json_object` has no children.
 GRAMMAR = lark.Lark(
@@ -126,59 +123,18 @@ def _datetime_counts(tree: lark.Tree) -> Iterator[int]:
                 yield int(match.group(1))
 
 
-def has_infinite_parameter(type_: ak.types.Type) -> bool:
-    """Return `True` if a parameter value has an infinite number.
-
-    `SIGNED_NUMBER` accepts a number beyond the range of a float, such
-    as `1e400`, and `from_datashape` reads it as `inf`. `str` prints it
-    as `Infinity`, which is not JSON and not in the grammar, so reading
-    the printed string raises `UnexpectedToken` (#4567).
-    """
-    return any(
-        _has_infinity(value)
-        for node in _walk(type_)
-        for value in node.parameters.values()
-    )
-
-
-def _has_infinity(value: object) -> bool:
-    """Return `True` if `value`, a JSON value, has an infinite number in it."""
-    if isinstance(value, float):
-        return math.isinf(value)
-    if isinstance(value, list):
-        return any(_has_infinity(x) for x in value)
-    if isinstance(value, dict):
-        return any(_has_infinity(x) for x in value.values())
-    return False
-
-
-def has_empty_union_with_parameters(type_: ak.types.Type) -> bool:
-    """Return `True` if a union with no contents has parameters.
-
-    `str` prints such a union as `union[, parameters={...}]`, which is
-    not in the grammar, so reading the printed string raises
-    `UnexpectedToken` (#4568).
-    """
-    return any(
-        isinstance(node, ak.types.UnionType)
-        and len(node.contents) == 0
-        and node._str_parameters() is not None
-        for node in _walk(type_)
-    )
-
-
 _STRING_ARRAYS = ("string", "bytestring", "char", "byte")
 
 
-def has_string_with_parameters(type_: ak.types.Type) -> bool:
-    """Return `True` if a string type has other parameters or contents.
+def has_string_with_other_contents(type_: ak.types.Type) -> bool:
+    """Return `True` if a string type has other contents than its keyword.
 
     `str` prints a type whose `__array__` parameter is `"string"`,
     `"bytestring"`, `"char"`, or `"byte"` as the keyword for it, such
-    as `string`, and drops its other parameters (#4566). For `string`
-    and `bytes`, it also drops the content. Reading the printed string
-    gives a type without them. Any type with these values counts,
-    unless it is the type that the keyword reads as.
+    as `string`, with only its parameters added. For `string` and
+    `bytes`, it drops the content. Reading the printed string gives a
+    type without it. Any type with these values counts, unless it is
+    the type that the keyword reads as, with any other parameters.
     """
     return any(
         node.parameter("__array__") in _STRING_ARRAYS and not _is_keyword_type(node)
@@ -186,21 +142,21 @@ def has_string_with_parameters(type_: ak.types.Type) -> bool:
     )
 
 
-def _is_keyword_type(node: ak.types.Type) -> bool:
-    """Return `True` if `node` is the type that a string keyword reads as."""
+def _is_keyword_type(node: ak.types.Type, *, is_content: bool = False) -> bool:
+    """Return `True` if `node` is the type that a string keyword reads as.
+
+    `node` can have other parameters, since `str` prints them. Its content cannot,
+    since `str` does not print the content.
+    """
     array = node.parameter("__array__")
+    if is_content and node.parameters != {"__array__": array}:
+        return False
     if array in ("char", "byte"):
-        return (
-            isinstance(node, ak.types.NumpyType)
-            and node.primitive == "uint8"
-            and node.parameters == {"__array__": array}
-        )
+        return isinstance(node, ak.types.NumpyType) and node.primitive == "uint8"
     if isinstance(node, (ak.types.ListType, ak.types.RegularType)):
         content = {"string": "char", "bytestring": "byte"}[array]
-        return (
-            node.parameters == {"__array__": array}
-            and _is_keyword_type(node.content)
-            and node.content.parameter("__array__") == content
+        return node.content.parameter("__array__") == content and _is_keyword_type(
+            node.content, is_content=True
         )
     return False
 

@@ -9,14 +9,15 @@ import awkward as ak
 
 
 def test_tuple_of_arrays():
-    result = np.histogram(ak.Array([1, 2, 3]), bins=2)
+    # np.histogram is not used here: since #3703, it returns NumPy arrays
+    result = np.unique(ak.Array([1, 1, 2]), return_counts=True)
 
     assert isinstance(result, tuple)
     assert len(result) == 2
     assert isinstance(result[0], ak.Array)
     assert result[0].to_list() == [1, 2]
     assert isinstance(result[1], ak.Array)
-    assert result[1].to_list() == [1.0, 2.0, 3.0]
+    assert result[1].to_list() == [2, 1]
 
 
 def test_list_of_arrays():

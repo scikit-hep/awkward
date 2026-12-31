@@ -2,6 +2,7 @@
 
 
 import json
+import re
 from numbers import Number
 from os import PathLike, fsdecode
 from urllib.parse import urlparse
@@ -205,12 +206,14 @@ def _impl(
             if parsed_url.scheme == "" or parsed_url.netloc == "":
 
                 def opener():
-                    return open(file, "w", encoding="utf8")
+                    return open(file, "w", encoding="utf8", errors="surrogateescape")
 
             else:
 
                 def opener():
-                    return fsspec.open(file, "w", encoding="utf8").open()
+                    return fsspec.open(
+                        file, "w", encoding="utf8", errors="surrogateescape"
+                    ).open()
 
         else:
 
@@ -221,37 +224,14 @@ def _impl(
         if file is None:
             out = []
             for datum in jsondata:
-                out.append(
-                    json.dumps(
-                        datum,
-                        skipkeys=True,
-                        ensure_ascii=True,
-                        check_circular=False,
-                        allow_nan=False,
-                        indent=None,
-                        separators=separators,
-                        default=convert_other,
-                        sort_keys=False,
-                    )
-                )
+                out.append(_dumps(datum, None, separators, convert_other))
                 out.append(line_delimited)
             return "".join(out)
 
         else:
             with opener() as openfile:
                 for datum in jsondata:
-                    json.dump(
-                        datum,
-                        openfile,
-                        skipkeys=True,
-                        ensure_ascii=True,
-                        check_circular=False,
-                        allow_nan=False,
-                        indent=None,
-                        separators=separators,
-                        default=convert_other,
-                        sort_keys=False,
-                    )
+                    openfile.write(_dumps(datum, None, separators, convert_other))
                     openfile.write(line_delimited)
 
     else:
@@ -259,31 +239,43 @@ def _impl(
             jsondata = jsondata[0]
 
         if file is None:
-            return json.dumps(
-                jsondata,
-                skipkeys=True,
-                ensure_ascii=True,
-                check_circular=False,
-                allow_nan=False,
-                indent=num_indent_spaces,
-                separators=separators,
-                default=convert_other,
-                sort_keys=False,
-            )
+            return _dumps(jsondata, num_indent_spaces, separators, convert_other)
         else:
             with opener() as openfile:
-                return json.dump(
-                    jsondata,
-                    openfile,
-                    skipkeys=True,
-                    ensure_ascii=True,
-                    check_circular=False,
-                    allow_nan=False,
-                    indent=num_indent_spaces,
-                    separators=separators,
-                    default=convert_other,
-                    sort_keys=False,
+                openfile.write(
+                    _dumps(jsondata, num_indent_spaces, separators, convert_other)
                 )
+
+
+# Characters that json.dumps escapes with ensure_ascii=True but not with
+# ensure_ascii=False, except U+DC80-U+DCFF: these are the bytes 0x80-0xFF of
+# strings that are not valid UTF-8, decoded with errors="surrogateescape".
+# ak.from_json rejects JSON escapes of lone surrogates such as "\udc80", but it
+# encodes the characters themselves back into the original bytes.
+_non_ascii = re.compile("[\x7f-\udc7f\udd00-\U0010ffff]")
+
+
+def _escape_non_ascii(match):
+    code = ord(match.group(0))
+    if code < 0x10000:
+        return f"\\u{code:04x}"
+    code -= 0x10000
+    return f"\\u{0xD800 | (code >> 10):04x}\\u{0xDC00 | (code & 0x3FF):04x}"
+
+
+def _dumps(jsondata, indent, separators, convert_other):
+    out = json.dumps(
+        jsondata,
+        skipkeys=True,
+        ensure_ascii=False,
+        check_circular=False,
+        allow_nan=False,
+        indent=indent,
+        separators=separators,
+        default=convert_other,
+        sort_keys=False,
+    )
+    return _non_ascii.sub(_escape_non_ascii, out)
 
 
 class _NoContextManager:

@@ -631,9 +631,10 @@ class TypeTracer(NumpyLike[TypeTracerArray], metaclass=NominalMeta):
             return obj.dtype
         elif isinstance(obj, bool):
             return np.dtype(np.bool_)
-        else:
-            assert isinstance(obj, (int, complex, float))
+        elif isinstance(obj, (int, complex, float)):
             return type(obj)
+        else:
+            return np.dtype(type(obj))
 
     def _apply_ufunc_nep_50(
         self,
@@ -839,7 +840,8 @@ class TypeTracer(NumpyLike[TypeTracerArray], metaclass=NominalMeta):
                     dtype = numpy.result_type(*flat_items)
                 return TypeTracerArray._new(dtype, shape=tuple(shape))
             else:
-                raise TypeError
+                as_array = numpy.asarray(obj)
+                return TypeTracerArray._new(as_array.dtype, ())
 
     def ascontiguousarray(
         self, x: TypeTracerArray | PlaceholderArray

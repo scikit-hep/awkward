@@ -193,6 +193,45 @@ def flatten(
     return _impl(array, axis, highlevel, behavior, attrs)
 
 
+def _flatten_axis0(layout):
+    if layout.is_unknown:
+        return _flatten_axis0(ak.contents.NumpyArray(layout.backend.nplike.asarray([])))
+
+    elif layout.is_indexed:
+        return _flatten_axis0(layout.project())
+
+    elif layout.is_union:
+        if not any(
+            x.is_option and not isinstance(x, ak.contents.UnmaskedArray)
+            for x in layout.contents
+        ):
+            return layout
+
+        tags = layout.tags.data
+        index = layout.backend.nplike.asarray(layout.index.data, copy=True)
+        big_mask = layout.backend.nplike.empty(layout.index.length, dtype=np.bool_)
+        for tag, content in enumerate(layout.contents):
+            if content.is_option and not isinstance(content, ak.contents.UnmaskedArray):
+                big_mask[:] = False
+                big_mask[tags == tag] = content.mask_as_bool(valid_when=False).view(
+                    np.bool_
+                )
+                index[big_mask] = -1
+
+        good = index >= 0
+        return ak.contents.UnionArray(
+            ak.index.Index8(tags[good]),
+            ak.index.Index64(index[good]),
+            layout.contents,
+        )
+
+    elif layout.is_option:
+        return layout.project()
+
+    else:
+        return layout
+
+
 def _impl(array, axis, highlevel, behavior, attrs):
     with HighLevelContext(behavior=behavior, attrs=attrs) as ctx:
         layout = ctx.unwrap(array, allow_record=False, primitive_policy="error")
@@ -226,50 +265,7 @@ def _impl(array, axis, highlevel, behavior, attrs):
             out = ak._do.mergemany(out)
 
     elif axis == 0 or maybe_posaxis(layout, axis, 1) == 0:
-
-        def apply(layout):
-            if layout.is_unknown:
-                return apply(ak.contents.NumpyArray(layout.backend.nplike.asarray([])))
-
-            elif layout.is_indexed:
-                return apply(layout.project())
-
-            elif layout.is_union:
-                if not any(
-                    x.is_option and not isinstance(x, ak.contents.UnmaskedArray)
-                    for x in layout.contents
-                ):
-                    return layout
-
-                tags = layout.tags.data
-                index = layout.backend.nplike.asarray(layout.index.data, copy=True)
-                big_mask = layout.backend.nplike.empty(
-                    layout.index.length, dtype=np.bool_
-                )
-                for tag, content in enumerate(layout.contents):
-                    if content.is_option and not isinstance(
-                        content, ak.contents.UnmaskedArray
-                    ):
-                        big_mask[:] = False
-                        big_mask[tags == tag] = content.mask_as_bool(
-                            valid_when=False
-                        ).view(np.bool_)
-                        index[big_mask] = -1
-
-                good = index >= 0
-                return ak.contents.UnionArray(
-                    ak.index.Index8(tags[good]),
-                    ak.index.Index64(index[good]),
-                    layout.contents,
-                )
-
-            elif layout.is_option:
-                return layout.project()
-
-            else:
-                return layout
-
-        out = apply(layout)
+        out = _flatten_axis0(layout)
     else:
         out = ak._do.flatten(layout, axis)
 

@@ -139,10 +139,10 @@ def _impl(array, axis, keepdims, mask_identity, highlevel, behavior, attrs):
 
         if axis is None:
             if not keepdims:
-                out = out[(0,) * out.ndim]
+                out = out[(0,) * layout.purelist_depth]
         else:
             if not keepdims:
-                posaxis = maybe_posaxis(out.layout, axis, 1)
+                posaxis = maybe_posaxis(layout, axis, 1)
                 out = out[(slice(None, None),) * posaxis + (0,)]
 
         wrapped = ctx.without_attr(NAMED_AXIS_KEY).wrap(

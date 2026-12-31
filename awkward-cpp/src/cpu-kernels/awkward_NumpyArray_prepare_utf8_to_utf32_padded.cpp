@@ -14,22 +14,29 @@ ERROR awkward_NumpyArray_prepare_utf8_to_utf32_padded(
   int64_t* __restrict__ outmaxcodepoints) {
 
   *outmaxcodepoints = 0;
-  int64_t i_code_unit = fromoffsets[0];
-  int64_t code_point_width;
 
-  // For each sublist of code units
-  for (auto k_sublist = 0; k_sublist < offsetslength - 1; k_sublist++) {
-    auto n_code_units = fromoffsets[k_sublist + 1] - fromoffsets[k_sublist];
-    auto n_code_point_sublist = 0;
+  // Each row decodes only its own [start, stop) bytes. An invalid leading byte
+  // counts as one (replacement) code point of width 1; a code point truncated
+  // by the end of the row counts as one and consumes the rest of the row.
+  for (int64_t k_sublist = 0; k_sublist < offsetslength - 1; k_sublist++) {
+    int64_t i_code_unit = (int64_t)fromoffsets[k_sublist];
+    int64_t stop = (int64_t)fromoffsets[k_sublist + 1];
+    int64_t n_code_point_sublist = 0;
 
-    // Repeat until we exhaust the code units within this sublist
-    for (auto j_code_unit_last = i_code_unit + n_code_units; i_code_unit < j_code_unit_last;) {
-      code_point_width = utf8_codepoint_size(fromptr[i_code_unit]);
-
-      // Shift the code-unit start index
+    while (i_code_unit < stop) {
+      if (fromptr[i_code_unit] < 0x80) {  // ASCII fast path
+        i_code_unit++;
+        n_code_point_sublist++;
+        continue;
+      }
+      int64_t code_point_width = (int64_t)utf8_codepoint_size(fromptr[i_code_unit]);
+      if (code_point_width == 0) {
+        code_point_width = 1;
+      }
+      else if (code_point_width > stop - i_code_unit) {
+        code_point_width = stop - i_code_unit;
+      }
       i_code_unit += code_point_width;
-
-      // Increment the code-point counter for this sublist
       n_code_point_sublist += 1;
     }
 

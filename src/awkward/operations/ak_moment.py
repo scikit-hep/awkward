@@ -197,6 +197,10 @@ def _impl(
                 attrs=ctx.attrs,
             )
 
+        if sumw is None or sumwxn is None:
+            # mask_identity=True and the reduction gives one value from no values
+            return None
+
         out = sumwxn / sumw
 
         # propagate named axis to output

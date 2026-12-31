@@ -232,6 +232,13 @@ def cartesian(
     )
 
 
+def _add_outer_dimensions(layout: ak.contents.Content, n: int) -> ak.contents.Content:
+    if n == 0:
+        return layout
+    else:
+        return ak.contents.RegularArray(_add_outer_dimensions(layout, n - 1), 1, 0)
+
+
 def _impl(arrays, axis, nested, parameters, with_name, highlevel, behavior, attrs):
     with HighLevelContext(behavior=behavior, attrs=attrs) as ctx:
         if isinstance(arrays, Mapping):
@@ -355,16 +362,6 @@ def _impl(arrays, axis, nested, parameters, with_name, highlevel, behavior, attr
         else:
             nested_as_index = nested
 
-        def add_outer_dimensions(
-            layout: ak.contents.Content, n: int
-        ) -> ak.contents.Content:
-            if n == 0:
-                return layout
-            else:
-                return ak.contents.RegularArray(
-                    add_outer_dimensions(layout, n - 1), 1, 0
-                )
-
         def apply_pad_inner_list(layout, depth, lateral_context, **kwargs):
             """
             Add new dimensions (given by lateral_context["n"]) above innermost list
@@ -372,7 +369,7 @@ def _impl(arrays, axis, nested, parameters, with_name, highlevel, behavior, attr
             n = lateral_context["n"]
             # We want to be above at least one dimension (list)
             if depth == 2:
-                return add_outer_dimensions(layout, n)
+                return _add_outer_dimensions(layout, n)
             else:
                 return None
 
@@ -401,7 +398,7 @@ def _impl(arrays, axis, nested, parameters, with_name, highlevel, behavior, attr
                     apply_pad_inner_list,
                     lateral_context={"n": n_inside},
                 )
-                return add_outer_dimensions(nextlayout, n_outside)
+                return _add_outer_dimensions(nextlayout, n_outside)
             else:
                 return None
 

@@ -262,11 +262,19 @@ def reduce(
         else:
             (layout,) = parts
 
+        # Strings and bytestrings are not flattened by `remove_structure`; the
+        # reduction passes through their lists and has one output per character
+        # position, which the axis=None specializations do not support.
+        inner = layout
+        while inner.is_option or inner.is_indexed:
+            inner = inner.content
+
         # Check if we're running with concrete data and if the reducer has a axis=None specialization.
         # If both are true, we use the specialized reducer. This allows us to use optimized implementations
         # from e.g. NumPy, but also make use of potentially better algorithms, i.e. Kahan summation for sum.
         if (
             layout.backend.nplike.known_data
+            and not inner.is_list
             and (specialization := reducer.axis_none_reducer()) is not None
         ):
             # overwrite reducer if it has an axis=None version

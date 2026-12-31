@@ -99,6 +99,22 @@ def maybe_merge_mappings(primary, secondary):
         return {**primary, **secondary}
 
 
+# the dtypes that ak.from_iter gives to these builtin types
+_BUILTIN_SCALAR_DTYPES = {
+    bool: np.bool_,
+    int: np.int64,
+    float: np.float64,
+    complex: np.complex128,
+}
+
+
+def _primitive_to_layout(obj):
+    dtype = _BUILTIN_SCALAR_DTYPES.get(type(obj))
+    if dtype is not None and (dtype is not np.int64 or -(2**63) <= obj < 2**63):
+        return ak.contents.NumpyArray(numpy.asarray([obj], dtype=dtype))
+    return ak.operations.from_iter([obj], highlevel=False)
+
+
 def _handle_as_primitive(obj, layout, *, primitive_policy):
     assert primitive_policy in ("pass-through", "promote", "error")
 
@@ -227,10 +243,6 @@ def _impl(
         )
     elif ak._util.in_module(obj, "pyarrow"):
         return ak.operations.from_arrow(obj, highlevel=False)
-    elif hasattr(obj, "__dlpack__") and hasattr(obj, "__dlpack_device__"):
-        return ak.operations.from_dlpack(
-            obj, highlevel=False, primitive_policy=primitive_policy
-        )
     # Typed scalars
     elif isinstance(obj, np.generic):
         promoted_layout = ak.operations.from_numpy(
@@ -242,6 +254,10 @@ def _impl(
         )
         return _handle_array_like(
             obj, promoted_layout, primitive_policy=primitive_policy
+        )
+    elif hasattr(obj, "__dlpack__") and hasattr(obj, "__dlpack_device__"):
+        return ak.operations.from_dlpack(
+            obj, highlevel=False, primitive_policy=primitive_policy
         )
     # Scalars
     elif isinstance(obj, (str, bytes)):
@@ -262,15 +278,18 @@ def _impl(
                 f'The permitted values are "pass-through", "as-characters", "promote", and "error".'
             )
     elif isinstance(obj, (datetime, date, time, Number, bool)):
+        # only the "promote" policy uses the layout
         return _handle_as_primitive(
             obj,
-            ak.operations.from_iter([obj], highlevel=False),
+            _primitive_to_layout(obj) if primitive_policy == "promote" else None,
             primitive_policy=primitive_policy,
         )
     elif obj is None:
         return _handle_as_none(
             obj,
-            ak.operations.from_iter([obj], highlevel=False),
+            ak.operations.from_iter([obj], highlevel=False)
+            if none_policy == "promote"
+            else None,
             none_policy=none_policy,
         )
     # Iterables

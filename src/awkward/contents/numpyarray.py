@@ -79,6 +79,54 @@ def _kernel_unsupported_cast(dtype):
     return None
 
 
+def _argsort_rearrange_shifted(backend, nextcarry, shifts, offsets, outlength, starts):
+    """Turn the local positions in ``nextcarry``, which an argsort kernel
+    computed without the missing values that an option node above removed,
+    into positions that count those missing values, in place."""
+    # awkward_NumpyArray_rearrange_shifted's phase-2 loop walks
+    # `shifts.length` (independent of the bin count), and for each
+    # shift index it reads parents[i] to find the outer bin. We
+    # derive parents from offsets here.
+    nplike = backend.nplike
+    # Cast `counts` to np.intp because np.repeat enforces the
+    # 'safe' casting rule on its `repeats` parameter, and on
+    # platforms where np.intp is int32 (32-bit platforms) an int64
+    # counts array would raise
+    # "Cannot cast array data from dtype('int64') to dtype('int32')
+    # according to the rule 'safe'".
+    counts = offsets.data[1:] - offsets.data[:-1]
+    parents_data = nplike.repeat(
+        nplike.arange(nplike.shape_item_as_index(outlength), dtype=np.int64),
+        nplike.astype(counts, np.intp),
+    )
+    parents = ak.index.Index64(parents_data, nplike=nplike)
+    assert (
+        nextcarry.nplike is nplike
+        and shifts.nplike is nplike
+        and offsets.nplike is nplike
+        and parents.nplike is nplike
+        and starts.nplike is nplike
+    )
+    backend.maybe_kernel_error(
+        backend[
+            "awkward_NumpyArray_rearrange_shifted",
+            nextcarry.dtype.type,
+            shifts.dtype.type,
+            offsets.dtype.type,
+            parents.dtype.type,
+            starts.dtype.type,
+        ](
+            nextcarry.data,
+            shifts.data,
+            shifts.length,
+            offsets.data,
+            outlength,
+            parents.data,
+            starts.data,
+        )
+    )
+
+
 def _resolve_cast_ties(original, casted, local, offsets, parents, ascending):
     """Reorder runs of equal cast-down keys by their original values.
 
@@ -117,7 +165,7 @@ def _reduce_extended(reducer, array, offsets, starts, shifts, outlength):
     from awkward import _reducers
 
     backend = array.backend
-    data = array.data
+    (data,) = maybe_materialize(array.data)
     name = reducer.name
 
     if isinstance(
@@ -547,8 +595,12 @@ class NumpyArray(NumpyMeta, Content):
         if head is NO_HEAD:
             return self
 
-        elif is_integer_like(head):
-            where = (slice(None), head, *tail)
+        # Pass the raw buffers of any Index in the tail, not the Index itself:
+        # indexing with an Index goes through __array_interface__ (see #2749).
+        rawtail = tuple(x.data if isinstance(x, Index) else x for x in tail)
+
+        if is_integer_like(head):
+            where = (slice(None), head, *rawtail)
 
             try:
                 out = self._data[where]
@@ -561,7 +613,7 @@ class NumpyArray(NumpyMeta, Content):
                 return out
 
         elif isinstance(head, slice) or head is np.newaxis or head is Ellipsis:
-            where = (slice(None), head, *tail)
+            where = (slice(None), head, *rawtail)
             try:
                 out = self._data[where]
             except IndexError as err:
@@ -577,12 +629,12 @@ class NumpyArray(NumpyMeta, Content):
 
         elif isinstance(head, ak.index.Index64):
             if advanced is None:
-                where = (slice(None), head.data, *tail)
+                where = (slice(None), head.data, *rawtail)
             else:
                 where = (
                     self._backend.nplike.asarray(advanced.data),
                     head.data,
-                    *tail,
+                    *rawtail,
                 )
 
             try:
@@ -593,7 +645,7 @@ class NumpyArray(NumpyMeta, Content):
             return NumpyArray(out, parameters=self._parameters, backend=self._backend)
 
         elif isinstance(head, ak.contents.ListOffsetArray):
-            where = (slice(None), head, *tail)
+            where = (slice(None), head, *rawtail)
             try:
                 out = self._data[where]
             except IndexError as err:
@@ -906,6 +958,16 @@ class NumpyArray(NumpyMeta, Content):
 
             return ak._do.recursively_apply(out, _restore, return_array=True)
 
+        elif negaxis is None and self._data.dtype.kind == "c":
+            # No awkward_sort kernel for complex64/complex128 (reached e.g. by
+            # ak.validity_error on categorical complex content); unique_values
+            # does not need sorted input.
+            return NumpyArray(
+                self._backend.nplike.unique_values(self.to_contiguous()._data),
+                parameters=None,
+                backend=self._backend,
+            )
+
         elif negaxis is None:
             contiguous_self = self.to_contiguous()
 
@@ -1152,49 +1214,8 @@ class NumpyArray(NumpyMeta, Content):
                 )
 
             if shifts is not None:
-                # awkward_NumpyArray_rearrange_shifted's phase-2 loop walks
-                # `shifts.length` (independent of the bin count), and for each
-                # shift index it reads parents[i] to find the outer bin. We
-                # derive parents from offsets here.
-                nplike = self._backend.nplike
-                # Cast `counts` to np.intp because np.repeat enforces the
-                # 'safe' casting rule on its `repeats` parameter, and on
-                # platforms where np.intp is int32 (32-bit platforms) an int64
-                # counts array would raise
-                # "Cannot cast array data from dtype('int64') to dtype('int32')
-                # according to the rule 'safe'".
-                counts = offsets.data[1:] - offsets.data[:-1]
-                parents_data = nplike.repeat(
-                    nplike.arange(
-                        nplike.shape_item_as_index(outlength), dtype=np.int64
-                    ),
-                    nplike.astype(counts, np.intp),
-                )
-                parents = ak.index.Index64(parents_data, nplike=nplike)
-                assert (
-                    nextcarry.nplike is self._backend.nplike
-                    and shifts.nplike is self._backend.nplike
-                    and offsets.nplike is self._backend.nplike
-                    and parents.nplike is self._backend.nplike
-                    and starts.nplike is self._backend.nplike
-                )
-                self._backend.maybe_kernel_error(
-                    self._backend[
-                        "awkward_NumpyArray_rearrange_shifted",
-                        nextcarry.dtype.type,
-                        shifts.dtype.type,
-                        offsets.dtype.type,
-                        parents.dtype.type,
-                        starts.dtype.type,
-                    ](
-                        nextcarry.data,
-                        shifts.data,
-                        shifts.length,
-                        offsets.data,
-                        outlength,
-                        parents.data,
-                        starts.data,
-                    )
+                _argsort_rearrange_shifted(
+                    self._backend, nextcarry, shifts, offsets, outlength, starts
                 )
             out = NumpyArray(nextcarry.data, parameters=None, backend=self._backend)
             return out
@@ -1446,6 +1467,23 @@ class NumpyArray(NumpyMeta, Content):
                 pyarrow, mask_node, validbytes, length, options
             )
         (nparray,) = maybe_materialize(self._raw(numpy))
+
+        if nparray.dtype.kind in "mM":
+            unit, count = np.datetime_data(nparray.dtype)
+            if count != 1:
+                # Arrow units have no multiplier (e.g. "2us"): convert to
+                # the base unit, which keeps the values. NumPy < 2.5 wraps
+                # values that overflow in the conversion, so check them here.
+                base = np.dtype(f"{nparray.dtype.kind}8[{unit}]")
+                ints = nparray.view(np.int64)
+                limit = np.iinfo(np.int64).max // count
+                nat = np.iinfo(np.int64).min
+                if ((ints > limit) | ((ints < -limit) & (ints != nat))).any():
+                    raise OverflowError(
+                        f"cannot convert {nparray.dtype} to {base} for Arrow: "
+                        "values do not fit in int64"
+                    )
+                nparray = nparray.astype(base)
 
         if (
             np.issubdtype(nparray.dtype, np.datetime64)
