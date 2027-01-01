@@ -933,6 +933,12 @@ class ListArray(ListMeta[Content], Content):
             return self._getitem_next_ellipsis(tail, advanced)
 
         elif isinstance(head, ak.index.Index64):
+            if "mask_length" in head.metadata:
+                self._maybe_mask_length_error(
+                    head.metadata["mask_length"],
+                    self.stops.data - self.starts.data,
+                    head.data,
+                )
             lenstarts = self._starts.length
 
             nexthead, nexttail = ak._slicing.head_tail(tail)

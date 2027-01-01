@@ -296,6 +296,20 @@ class Content(Meta):
             message = self._backend.format_kernel_error(error)
             raise ak._errors.index_error(self, slicer, message)
 
+    def _maybe_mask_length_error(self, mask_length: ShapeItem | None, sizes, slicer):
+        nplike = self._backend.nplike
+        # an empty array selects nothing, whatever its type is
+        if mask_length is None or not nplike.known_data or mask_length == 0:
+            return
+        # `sizes` is one integer or an array
+        differs = sizes != mask_length
+        if differs if isinstance(differs, bool) else nplike.any(differs):
+            raise ak._errors.index_error(
+                self,
+                slicer,
+                f"boolean array of length {mask_length} does not have the length of the dimension that it slices",
+            )
+
     def __array_ufunc__(self, ufunc, method, *inputs, **kwargs):
         raise TypeError(
             "do not apply NumPy functions to low-level layouts (Content subclasses); put them in ak.highlevel.Array"
@@ -695,12 +709,14 @@ class Content(Meta):
                 )
             elif np.issubdtype(where.dtype, np.bool_):
                 if len(where.data.shape) == 1:
+                    self._maybe_mask_length_error(
+                        data_as_index.shape[0], self.length, data_as_index
+                    )
                     where = self._backend.nplike.nonzero(data_as_index)[0]
                     carry = Index64(where, nplike=self._backend.nplike)
                     allow_lazy = "copied"  # True, but also can be modified in-place
                 else:
-                    wheres = self._backend.nplike.nonzero(data_as_index)
-                    return self._getitem(wheres, named_axis)
+                    return self._getitem((where,), named_axis)
             else:
                 raise TypeError(
                     "array slice must be an array of integers or booleans, not\n\n    {}".format(
