@@ -190,9 +190,24 @@ without an explicit call to `ak.numba.register_and_check()`. The registered
 array-expression rewrite skips block inspection for functions without
 eligible Awkward views.
 
-This does not implicitly convert whole ragged arrays, optional arrays,
-records, or strings. It also does not introduce arithmetic operators on
-Awkward views inside Numba: use `np.add(a, b)`, for example, or cast explicitly.
+Arithmetic, comparison, and bitwise operators work on flat numeric Awkward
+Arrays in the same way, if Numba supports the operator for NumPy arrays. The
+other operand can be another flat Awkward Array, a NumPy array, or a scalar, and
+the result is a new NumPy array:
+
+```{code-cell} ipython3
+@nb.njit
+def sum_of_squares_above(array, threshold):
+    return np.sum(array**2 * (array > threshold))
+
+sum_of_squares_above(ak.Array([1.0, 2.0, 3.0]), 1.5)
+```
+
+In-place operators such as `array += 1` are rejected, as they are outside of
+Numba.
+
+None of this implicitly converts whole ragged arrays, optional arrays, records,
+or strings.
 
 ```{code-cell} ipython3
 @nb.jit

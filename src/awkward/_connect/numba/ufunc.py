@@ -1,8 +1,9 @@
 # BSD 3-Clause License; see https://github.com/scikit-hep/awkward/blob/main/LICENSE
 
-"""NumPy ufunc conversion for flat Awkward views in Numba.
+"""NumPy ufunc and operator conversion for flat Awkward views in Numba.
 
-Overloads convert standalone calls, including compilation with rewrites disabled.
+Overloads convert standalone ufunc calls and operators, including compilation
+with rewrites disabled.
 Fused array expressions follow Numba's separate native-array lowering path,
 which consumes operand array types directly instead of lowering the ufunc
 overload. The after-inference rewrite inserts the same np.asarray conversion
@@ -11,6 +12,8 @@ into those operands. Both paths reuse the existing zero-copy view conversion.
 Registration runs through Awkward's numba_extensions entry point. The rewrite
 is process-wide and skips block inspection for functions without flat views.
 """
+
+import operator
 
 import numba
 import numpy
@@ -129,6 +132,78 @@ def _register_ufuncs():
 
 
 _register_ufuncs()
+
+
+def _is_operand(value):
+    """Whether an operator may combine a value with a flat Awkward view.
+
+    Everything else is left unresolved, so that record behaviors and other Numba
+    extensions can still define the operator for their own types.
+    """
+    if isinstance(value, numba.types.Optional):
+        value = value.type
+    return is_flat_numpy_view(value) or isinstance(
+        value,
+        (
+            numba.types.Array,
+            numba.types.Number,
+            numba.types.Boolean,
+            numba.types.NPDatetime,
+            numba.types.NPTimedelta,
+        ),
+    )
+
+
+def _register_unary_operator(function):
+    @numba.extending.overload(function)
+    def overload(a):
+        if is_flat_numpy_view(a):
+
+            def impl(a):
+                return function(numpy.asarray(a))
+
+            return impl
+
+
+def _register_binary_operator(function):
+    @numba.extending.overload(function)
+    def overload(a, b):
+        if (is_flat_numpy_view(a) and _is_operand(b)) or (
+            is_flat_numpy_view(b) and _is_operand(a)
+        ):
+
+            def impl(a, b):
+                return function(_as_numpy(a), _as_numpy(b))
+
+            return impl
+
+
+# These are the operators that Numba implements for NumPy arrays. In-place
+# operators are left out because Awkward Arrays reject them outside of Numba.
+for _operator in (operator.pos, operator.neg, operator.invert):
+    _register_unary_operator(_operator)
+
+for _operator in (
+    operator.add,
+    operator.sub,
+    operator.mul,
+    operator.truediv,
+    operator.floordiv,
+    operator.mod,
+    operator.pow,
+    operator.lshift,
+    operator.rshift,
+    operator.and_,
+    operator.or_,
+    operator.xor,
+    operator.eq,
+    operator.ne,
+    operator.lt,
+    operator.le,
+    operator.gt,
+    operator.ge,
+):
+    _register_binary_operator(_operator)
 
 
 def _replace_variables(expression, replacements):
