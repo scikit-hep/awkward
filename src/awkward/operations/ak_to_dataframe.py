@@ -194,14 +194,30 @@ or
         return merged
 
     if how is not None:
+        frames = to_dataframe(array, how=None, levelname=levelname, anonymous=anonymous)
+        # Pandas cannot merge tables with different column depths. Keep field
+        # paths as tuple labels until the row indexes have been aligned.
+        depths = {df.columns.nlevels for df in frames}
+        if len(depths) > 1:
+            for df in frames:
+                df.columns = df.columns.to_flat_index()
+
         out = None
-        for df in to_dataframe(
-            array, how=None, levelname=levelname, anonymous=anonymous
-        ):
+        for df in frames:
             if out is None:
                 out = df
             else:
                 out = _merge_multi_indexed_dfs(out, df, how)
+
+        if len(depths) > 1:
+            # Match the empty-string padding used within a single table.
+            depth = max(depths)
+            paths = (
+                name if isinstance(name, tuple) else (name,) for name in out.columns
+            )
+            out.columns = pandas.MultiIndex.from_tuples(
+                [path + ("",) * (depth - len(path)) for path in paths]
+            )
         return out
 
     def recurse(layout, row_arrays, col_names):
