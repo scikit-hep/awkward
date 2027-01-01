@@ -9,6 +9,8 @@ which is the low-level compute/lower protocol used by the backend-specific
 
 import itertools
 from enum import Enum
+from functools import cached_property
+from weakref import WeakSet
 
 import numpy as np
 
@@ -131,6 +133,17 @@ class InputNode(OpNode):
             # propagate it (e.g. an integer input must not become float64 in
             # the fused output allocation).
             self.dtype = _leaf_numpy_dtype(array)
+
+    @cached_property
+    def readers(self):
+        # An input may be read by multiple executors. Don't keep them alive
+        # (or serialize their caches) just because this leaf is still in use.
+        return WeakSet()
+
+    def __getstate__(self):
+        state = vars(self).copy()
+        state.pop("readers", None)
+        return state
 
     def get_array(self):
         """

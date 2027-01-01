@@ -32,7 +32,7 @@ import numpy as np
 
 import awkward as ak
 from awkward._connect.lazy._fusion import py_scalar_literal
-from awkward._connect.lazy._layout import is_fusible_numeric_list
+from awkward._connect.lazy._layout import is_fusible_numeric_list, wrap_fused_result
 
 
 class FusionUnsupported(Exception):
@@ -194,9 +194,8 @@ def execute_fused_cpu(node, values):
         raise FusionUnsupported(f"cannot compile fused source: {exc}") from exc
     flat_out = op(tuple(contents))  # one pass over the flat content
 
-    return ak.Array(
-        ak.contents.ListOffsetArray(
-            ak.index.Index64(offsets.astype(np.int64, copy=False)),
-            ak.contents.NumpyArray(np.asarray(flat_out)),
-        )
+    layout = ak.contents.ListOffsetArray(
+        ak.index.Index64(offsets.astype(np.int64, copy=False)),
+        ak.contents.NumpyArray(np.asarray(flat_out)),
     )
+    return wrap_fused_result(layout, columns)

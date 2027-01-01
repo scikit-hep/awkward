@@ -101,6 +101,7 @@ class IRExecutor:
     DEFAULT_MAX_BYTES = 256 * 1024**2  # 256 MiB
 
     def __init__(self, max_entries=DEFAULT_MAX_ENTRIES, max_bytes=DEFAULT_MAX_BYTES):
+        self.generation = 0
         self._memo = OrderedDict()  # node_id -> result, LRU order
         self._memo_sizes = {}  # node_id -> estimated bytes
         self._memo_bytes = 0
@@ -110,8 +111,14 @@ class IRExecutor:
         # confirm a real fused kernel ran instead of a silent eager fallback.
         self.fused_hits = {"cuda": 0, "cpu": 0, "eager": 0}
 
+    def __setstate__(self, state):
+        # Rebuild input subscriptions on the first execution after unpickling.
+        self.__dict__.update(state)
+        self.invalidate()
+
     def invalidate(self):
-        """Clear all memoized node results."""
+        """Invalidate wrapper roots as well as the bounded intermediate memo."""
+        self.generation += 1
         self._memo.clear()
         self._memo_sizes.clear()
         self._memo_bytes = 0
@@ -217,6 +224,7 @@ class IRExecutor:
             NotImplementedError: If ``node`` is of an unhandled type.
         """
         if isinstance(node, InputNode):
+            node.readers.add(self)
             return node.get_array()
 
         elif isinstance(node, ConstantNode):

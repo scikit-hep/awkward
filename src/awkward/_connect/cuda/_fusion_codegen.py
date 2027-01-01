@@ -44,7 +44,7 @@ import functools
 import numpy as np
 
 import awkward as ak
-from awkward._connect.lazy._layout import is_fusible_numeric_list
+from awkward._connect.lazy._layout import is_fusible_numeric_list, wrap_fused_result
 
 
 class FusionUnsupported(Exception):
@@ -290,7 +290,7 @@ def execute_fused_cuda(node, values):
             ak.index.Index64(cp.asarray(offsets, dtype=cp.int64)),
             ak.contents.NumpyArray(out_content),
         )
-        return ak.Array(template)
+        return wrap_fused_result(template, columns)
 
     # ---- reduction-terminated: fuse the map into a segmented_reduce --------
     reduce_name = node.reduce_op.value
@@ -318,4 +318,4 @@ def execute_fused_cuda(node, values):
         op=getattr(OpKind, _FUSIBLE_REDUCE[reduce_name]),
         h_init=np.asarray(0, dtype=out_dtype),  # sum identity; empty -> 0 (== ak.sum)
     )
-    return ak.Array(out)
+    return wrap_fused_result(out, columns, reduced=True)

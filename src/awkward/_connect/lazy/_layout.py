@@ -6,9 +6,29 @@ These operate through ``layout._backend.nplike`` so they work for both the
 CPU (NumPy) and CUDA (CuPy) backends.
 """
 
+from functools import reduce
+
 import numpy as np
 
 import awkward as ak
+from awkward._attrs import attrs_of
+from awkward._behavior import behavior_of
+from awkward._namedaxis import NAMED_AXIS_KEY, _remove_named_axis, _unify_named_axis
+
+
+def wrap_fused_result(data, columns, *, reduced=False):
+    """Restore eager metadata after a kernel ran on aligned numeric lists."""
+    attrs = attrs_of(*columns)
+    result = ak.Array(data, attrs=attrs, behavior=behavior_of(*columns))
+    if attrs is None or NAMED_AXIS_KEY not in attrs:
+        return result
+
+    # All columns have aligned offsets, so no broadcasting shifts the axes.
+    named_axis = reduce(_unify_named_axis, (col.named_axis for col in columns))
+    if reduced:
+        # Only CUDA fuses the final axis=-1 reduction into the kernel.
+        named_axis = _remove_named_axis(named_axis, axis=-1, total=columns[0].ndim)
+    return ak.with_named_axis(result, named_axis)
 
 
 def contains_list(layout) -> bool:
