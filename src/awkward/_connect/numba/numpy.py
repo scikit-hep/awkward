@@ -40,7 +40,50 @@ def _register_axis_dtype(function):
             return impl
 
 
+def _register_dot():
+    @numba.extending.overload(numpy.dot)
+    def overload_dot_2(a, b):
+        a_flat = _is_flat_numeric(a)
+        b_flat = _is_flat_numeric(b)
+        if a_flat and b_flat:
+
+            def impl_both(a, b):
+                return numpy.dot(numpy.asarray(a), numpy.asarray(b))
+
+            return impl_both
+        if a_flat and isinstance(b, numba.types.Array):
+
+            def impl_left(a, b):
+                return numpy.dot(numpy.asarray(a), b)
+
+            return impl_left
+        if isinstance(a, numba.types.Array) and b_flat:
+
+            def impl_right(a, b):
+                return numpy.dot(a, numpy.asarray(b))
+
+            return impl_right
+
+    @numba.extending.overload(numpy.dot)
+    def overload_dot_3(a, b, out):
+        if not isinstance(out, numba.types.Array):
+            return None
+        if _is_flat_numeric(a) and isinstance(b, numba.types.Array):
+
+            def impl_left(a, b, out):
+                return numpy.dot(numpy.asarray(a), b, out)
+
+            return impl_left
+        if isinstance(a, numba.types.Array) and _is_flat_numeric(b):
+
+            def impl_right(a, b, out):
+                return numpy.dot(a, numpy.asarray(b), out)
+
+            return impl_right
+
+
 _register_axis_dtype(numpy.sum)
+_register_dot()
 
 for _function in (
     numpy.prod,
