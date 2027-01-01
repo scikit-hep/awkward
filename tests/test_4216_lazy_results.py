@@ -42,6 +42,21 @@ def test_invalidate_other_input_across_executors(fuse):
     assert ak.to_list(expr.compute(fuse=fuse)) == [[11, 10], []]
 
 
+@pytest.mark.parametrize("fuse", [False, True])
+def test_invalidate_separate_wrappers_of_same_array(fuse):
+    base = ak.Array([[1, 2], [], [3]])
+    source = cpu.lazy(base)
+    expr = cpu.lazy(base) + 1
+    independent = cpu.lazy(ak.Array([[1, 2], [], [3]])) + 1
+    cached = independent.compute(fuse=fuse)
+    assert ak.to_list(expr.compute(fuse=fuse)) == [[2, 3], [], [4]]
+
+    base.layout.content.data[0] = 10
+    source.invalidate()
+    assert ak.to_list(expr.compute(fuse=fuse)) == [[11, 3], [], [4]]
+    assert independent.compute(fuse=fuse) is cached
+
+
 def test_pickle_does_not_keep_stale_input_caches():
     left = cpu.lazy(ak.Array([[1, 2]]))
     right = cpu.lazy(ak.Array([[3, 4]]))
