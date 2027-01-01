@@ -709,12 +709,14 @@ class Content(Meta):
                 )
             elif np.issubdtype(where.dtype, np.bool_):
                 if len(where.data.shape) == 1:
+                    self._maybe_mask_length_error(
+                        data_as_index.shape[0], self.length, data_as_index
+                    )
                     where = self._backend.nplike.nonzero(data_as_index)[0]
                     carry = Index64(where, nplike=self._backend.nplike)
                     allow_lazy = "copied"  # True, but also can be modified in-place
                 else:
-                    wheres = self._backend.nplike.nonzero(data_as_index)
-                    return self._getitem(wheres, named_axis)
+                    return self._getitem((where,), named_axis)
             else:
                 raise TypeError(
                     "array slice must be an array of integers or booleans, not\n\n    {}".format(

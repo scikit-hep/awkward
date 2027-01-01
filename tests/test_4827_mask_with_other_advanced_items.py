@@ -44,3 +44,12 @@ def test_mask_of_wrong_length(length):
                 array[where]
             with pytest.raises(IndexError):
                 x[where]
+
+
+@pytest.mark.parametrize("shape", [(1,), (3,), (1, 3), (2, 2), (2, 4)])
+def test_only_a_mask_of_wrong_length(shape):
+    array = np.arange(6).reshape(2, 3)
+    mask = np.ones(shape, dtype=np.bool_)
+    for x in (array, ak.Array(array), ak.Array(array.tolist())):
+        with pytest.raises(IndexError):
+            x[mask]
