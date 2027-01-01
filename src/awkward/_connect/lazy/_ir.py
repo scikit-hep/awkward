@@ -136,8 +136,10 @@ class InputNode(OpNode):
 
     @cached_property
     def readers(self):
-        # An input may be read by multiple executors. Don't keep them alive
-        # (or serialize their caches) just because this leaf is still in use.
+        # Separate InputNodes can wrap the same array. Share weak subscriptions
+        # on that object, outside attrs, so they don't propagate to results.
+        if isinstance(self.array, ak.Array):
+            return vars(self.array).setdefault("_lazy_readers", WeakSet())
         return WeakSet()
 
     def __getstate__(self):
