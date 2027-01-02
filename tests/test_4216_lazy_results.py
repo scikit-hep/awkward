@@ -1,6 +1,8 @@
 # BSD 3-Clause License; see https://github.com/scikit-hep/awkward/blob/main/LICENSE
 
+import gc
 import pickle
+import weakref
 
 import pytest
 
@@ -55,6 +57,34 @@ def test_invalidate_separate_wrappers_of_same_array(fuse):
     source.invalidate()
     assert ak.to_list(expr.compute(fuse=fuse)) == [[11, 3], [], [4]]
     assert independent.compute(fuse=fuse) is cached
+
+
+@pytest.mark.parametrize("fuse", [False, True])
+def test_lazy_input_preserves_record_field_access(fuse):
+    base = ak.zip({"_lazy_readers": [[1, 2], [3]], "x": [[4, 5], [6]]})
+    assert ak.to_list(base._lazy_readers) == [[1, 2], [3]]
+
+    source = cpu.lazy(base)
+    source.compute(fuse=fuse)
+    assert ak.to_list(base._lazy_readers) == ak.to_list(base["_lazy_readers"])
+    source.invalidate()
+    assert ak.to_list(base._lazy_readers) == ak.to_list(base["_lazy_readers"])
+
+
+def test_reader_registry_releases_array():
+    from awkward._connect.lazy._ir import _array_readers
+
+    base = ak.Array([1, 2])
+    key = id(base)
+    base_ref = weakref.ref(base)
+    source = cpu.lazy(base)
+    source.compute()
+    assert key in _array_readers
+
+    del source, base
+    gc.collect()
+    assert base_ref() is None
+    assert key not in _array_readers
 
 
 def test_pickle_does_not_keep_stale_input_caches():

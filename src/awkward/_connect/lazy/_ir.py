@@ -10,7 +10,8 @@ which is the low-level compute/lower protocol used by the backend-specific
 import itertools
 from enum import Enum
 from functools import cached_property
-from weakref import WeakSet
+from threading import RLock
+from weakref import WeakSet, ref
 
 import numpy as np
 
@@ -114,6 +115,29 @@ def _leaf_numpy_dtype(array):
     return np.dtype(dtype) if dtype is not None else None
 
 
+# Arrays are unhashable and compare element-wise, so use identity rather than
+# WeakKeyDictionary. Keep the registry outside the array's field namespace.
+_array_readers = {}
+_array_readers_lock = RLock()
+
+
+def _readers_for_array(array):
+    key = id(array)
+
+    def remove(array_ref):
+        with _array_readers_lock:
+            entry = _array_readers.get(key)
+            if entry is not None and entry[0] is array_ref:
+                del _array_readers[key]
+
+    with _array_readers_lock:
+        entry = _array_readers.get(key)
+        if entry is None or entry[0]() is not array:
+            entry = (ref(array, remove), WeakSet())
+            _array_readers[key] = entry
+        return entry[1]
+
+
 class InputNode(OpNode):
     """Represents an input array.
 
@@ -137,9 +161,9 @@ class InputNode(OpNode):
     @cached_property
     def readers(self):
         # Separate InputNodes can wrap the same array. Share weak subscriptions
-        # on that object, outside attrs, so they don't propagate to results.
+        # by identity, without adding attributes to user arrays.
         if isinstance(self.array, ak.Array):
-            return vars(self.array).setdefault("_lazy_readers", WeakSet())
+            return _readers_for_array(self.array)
         return WeakSet()
 
     def __getstate__(self):
