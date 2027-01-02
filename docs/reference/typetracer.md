@@ -15,7 +15,8 @@ kernelspec:
 
 :::{note}
 This page is for advanced users who need to inspect array structure or track
-buffer access. For everyday array operations, start with the user guide.
+buffer access. For everyday array operations, start with the
+{doc}`user guide </user-guide/index>`.
 :::
 
 Type tracing lets Awkward Array determine the structure and data types of an
@@ -26,7 +27,7 @@ which buffers a computation needs.
 ## Create a typetracer from a form
 
 A form describes an array's layout and data types. Use
-`ak.typetracer.typetracer_from_form` to create a typetracer-backed array from a
+{func}`ak.typetracer.typetracer_from_form` to create a typetracer-backed array from a
 form. The result retains the layout structure, with unknown values.
 
 ```{code-cell} ipython3
@@ -41,7 +42,18 @@ assert traced.layout.form == array.layout.form
 
 ## Track buffer access
 
-Use `ak.typetracer.typetracer_with_report` with a form whose nodes have form keys
-to create a typetracer and a report of which buffers an operation touches.
-The report distinguishes buffers whose shapes are needed from buffers whose
-data are needed.
+Use {func}`ak.typetracer.typetracer_with_report` with a form whose nodes have
+form keys to create a typetracer and a {class}`ak.typetracer.TypeTracerReport`.
+The report distinguishes buffers whose shapes are needed
+({attr}`~ak.typetracer.TypeTracerReport.shape_touched`) from buffers whose data
+are needed ({attr}`~ak.typetracer.TypeTracerReport.data_touched`).
+
+## API reference
+
+```{tableofcontents}
+```
+
+```{py:data} ak.typetracer.unknown_length
+
+Sentinel for an array dimension whose length cannot be determined without data.
+```

@@ -4,6 +4,13 @@
 import re
 
 
+_TYPETRACER_HELPERS = {
+    "awkward.typetracer.length_one_if_typetracer",
+    "awkward.typetracer.length_zero_if_typetracer",
+    "awkward.typetracer.typetracer_from_form",
+}
+
+
 def skip_member(what: str, name: str, skip: bool) -> bool:
     """Return whether autoapi skips an object.
 
@@ -12,6 +19,8 @@ def skip_member(what: str, name: str, skip: bool) -> bool:
     applies unless one of these rules does:
 
     - the top-level ``awkward`` package is documented
+    - typetracer helpers used by name are documented even though they are not
+      exported by ``from awkward.typetracer import *``
     - module-level dunder functions, e.g. ``awkward.__dir__``, are skipped
     - modules and packages with a private component, e.g. ``awkward._do``,
       are skipped; private methods and attributes of public classes are not
@@ -23,6 +32,8 @@ def skip_member(what: str, name: str, skip: bool) -> bool:
     if name == "awkward":
         return False
     if what == "function":
+        if name in _TYPETRACER_HELPERS:
+            return False
         short = name.rsplit(".", 1)[-1]
         if short.startswith("__") and short.endswith("__"):
             return True

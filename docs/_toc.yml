@@ -173,3 +173,22 @@ subtrees:
                         title: "Differentiation using JAX"
 
       - file: reference/index
+        subtrees:
+          - caption: Low-level type tracing
+            entries:
+              - file: reference/typetracer
+                subtrees:
+                  - entries:
+                      - file: reference/generated/ak.typetracer.typetracer_from_form
+                      - file: reference/generated/ak.typetracer.typetracer_with_report
+                      - file: reference/generated/ak.typetracer.touch_data
+                      - file: reference/generated/ak.typetracer.length_zero_if_typetracer
+                      - file: reference/generated/ak.typetracer.length_one_if_typetracer
+                      - file: reference/generated/ak.typetracer.create_unknown_scalar
+                      - file: reference/generated/ak.typetracer.is_unknown_array
+                      - file: reference/generated/ak.typetracer.is_unknown_scalar
+                      - file: reference/generated/ak.typetracer.TypeTracerArray
+                      - file: reference/generated/ak.typetracer.TypeTracerReport
+                      - file: reference/generated/ak.typetracer.PlaceholderArray
+                      - file: reference/generated/ak.typetracer.MaybeNone
+                      - file: reference/generated/ak.typetracer.OneOf
