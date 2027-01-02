@@ -18,11 +18,22 @@ OBJECT_TYPES = [
     "exception",
 ]
 
+TYPETRACER_HELPERS = [
+    "awkward.typetracer.length_one_if_typetracer",
+    "awkward.typetracer.length_zero_if_typetracer",
+    "awkward.typetracer.typetracer_from_form",
+]
+
 
 @pytest.mark.parametrize("what", OBJECT_TYPES)
 @pytest.mark.parametrize("skip", [False, True])
 def test_skip_member_documents_the_awkward_package(what, skip):
     assert skip_member(what, "awkward", skip) is False
+
+
+@pytest.mark.parametrize("name", TYPETRACER_HELPERS)
+def test_skip_member_documents_typetracer_helpers(name):
+    assert skip_member("function", name, True) is False
 
 
 @pytest.mark.parametrize(
@@ -80,5 +91,5 @@ def test_skip_member_skips_names_with_a_private_part(what, name, skip):
 
 @given(st.sampled_from(OBJECT_TYPES), st.one_of(dotted_names, awkward_names))
 def test_skip_member_skips_what_autoapi_skips(what, name):
-    if name != "awkward":
+    if name != "awkward" and (what != "function" or name not in TYPETRACER_HELPERS):
         assert skip_member(what, name, True) is True
