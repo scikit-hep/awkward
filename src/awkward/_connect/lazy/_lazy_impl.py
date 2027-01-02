@@ -38,7 +38,7 @@ class LazyAwkwardArray:
         self.ir_node = ir_node
         self.executor = executor or IRExecutor()
         self._computed_result = None
-        self._computed_fuse = None
+        self._computed_key = None
 
     @classmethod
     def from_array(cls, array: ak.Array, executor: IRExecutor | None = None):
@@ -66,12 +66,14 @@ class LazyAwkwardArray:
 
         Returns the computed ``ak.Array`` (or reduction result).
         """
-        if self._computed_result is None or self._computed_fuse != fuse:
+        # Root results survive LRU eviction, but not explicit invalidation.
+        key = (self.executor.generation, fuse)
+        if self._computed_key != key:
             if fuse:
                 self._computed_result = self.executor.compile_and_execute(self.ir_node)
             else:
                 self._computed_result = self.executor.execute(self.ir_node)
-            self._computed_fuse = fuse
+            self._computed_key = key
         return self._computed_result
 
     def compile(self) -> OpNode:
@@ -97,13 +99,18 @@ class LazyAwkwardArray:
         return _stats(self.ir_node)
 
     def invalidate(self):
-        """Discard cached results (this wrapper's and the executor's memo).
+        """Discard cached results after mutating an input array in place.
 
-        Call this if an input array was mutated in place.
+        Invalidating an input also clears other executors that read it, e.g.
+        when it was the right operand of a binary expression.
         """
         self._computed_result = None
-        self._computed_fuse = None
+        self._computed_key = None
         self.executor.invalidate()
+        if isinstance(self.ir_node, InputNode):
+            for reader in self.ir_node.readers:
+                if reader is not self.executor:
+                    reader.invalidate()
 
     # Arithmetic operations
     def __add__(self, other):
